@@ -11,6 +11,7 @@
 }
 
 :root {
+  scrollbar-gutter: stable;
   --td-font-family: var(--font-sans);
   --td-font-family-medium: var(--font-sans);
   --td-text-color-primary: var(--color-ink);
