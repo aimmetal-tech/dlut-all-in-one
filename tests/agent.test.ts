@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { answerNotices } from "../src/lib/agent/assistant.ts";
+import { academicCalendar, matchesTerm } from "../src/lib/agent/calendar.ts";
 import type { AnswerEvent, ChatInput } from "../src/lib/agent/chat.ts";
 import { ConversationStore } from "../src/lib/agent/conversation.ts";
 import { handleChat } from "../src/lib/agent/http.ts";
@@ -79,6 +80,73 @@ test("空库同步失败不向模型发送问题，部分同步与完整检索�
   });
   const events = await run(empty, async () => assert.fail("空库不调用模型"));
   assert.deepEqual(events, [{ type: "error", text: "暂时无法同步学校通知，请稍后重试。" }]);
+});
+
+test("大工三学期按北京时间切换，跨年不换学期，寒暑假不延长教学周", () => {
+  const at = (iso: string) => academicCalendar(new Date(iso));
+  assert.match(at("2026-08-30T16:00:00Z").prompt, /2026年秋季）.*第1周/);
+  assert.match(at("2026-12-31T16:00:00Z").prompt, /2026年秋季）.*第18周/);
+  assert.match(at("2027-01-10T15:59:59Z").prompt, /第19周（考试周）/);
+  assert.match(at("2027-01-10T16:00:00Z").prompt, /当前为寒假/);
+  assert.match(at("2027-02-21T15:59:59Z").nextName!, /2027年春季/);
+  assert.match(at("2027-02-21T16:00:00Z").prompt, /2027年春季）.*第1周/);
+  assert.match(at("2027-06-20T15:59:59Z").prompt, /第17周（考试周）/);
+  assert.match(at("2027-06-20T16:00:00Z").prompt, /第三学期.*第1周/);
+  assert.match(at("2027-07-18T15:59:59Z").prompt, /第三学期.*第4周/);
+  assert.match(at("2027-07-18T16:00:00Z").prompt, /当前为暑假/);
+  assert.match(at("2027-08-29T16:00:00Z").prompt, /未覆盖/);
+});
+
+test("标题核对同时识别学年与自然年，保留未注明学期和仅含年级的通知", () => {
+  const next = academicCalendar(new Date("2026-12-12T00:00:00Z")).nextName!;
+  assert.equal(matchesTerm("2026—2027学年第一学期选课", next), false);
+  assert.equal(matchesTerm("2026年春季选课", next), false);
+  assert.equal(matchesTerm("2026-2027 学年春季学期选课", next), true);
+  assert.equal(matchesTerm("2027年春季选课", next), true);
+  assert.equal(matchesTerm("2025级选课提醒", next), true);
+});
+
+test("下学期选课按校历定位到下一年春季，只有往年通知时不冒用旧安排", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-12T14:00:00Z") });
+  const { index } = await fixture(t);
+  index.merge([{ source: "courses", status: "ok", notices: [{
+    source: "courses", date: "2025-12-26", title: "2025-2026学年第二学期（春季）本科生选课工作安排",
+    url: noticeRef("courses", "7733")!.url,
+  }] }], false);
+  index.save("courses/7733", "补退选于2026年3月16日结束。", []);
+  // 重放历史中存在错误答案时，模型仍选中往年春季通知的情况。
+  const model = script(call("search_notices", { terms: ["选课"] }), call("read_notice", { keys: ["courses/7733"] }),
+    "下学期选课已结束。[1]");
+  const events = await run(index, args => {
+    assert.match(args.system, /2026-2027学年第一学期（2026年秋季）/);
+    assert.match(args.system, /第15周/);
+    assert.match(args.system, /下学期.*2026-2027学年第二学期（2027年春季）/);
+    assert.match(args.system, /2027-02-22/);
+    return model(args);
+  }, { question: "现在有没有下个学期选课的消息？", history: [{ question: "选课呢？", answer: "下学期是2025-2026学年春季学期。" }] });
+  assert.match(JSON.stringify(events), /2027年春季/);
+  assert.doesNotMatch(JSON.stringify(events), /2025-2026|3月16日|7733/);
+});
+
+test("下学期通知可以提前发布，搜索、读文与回答共用同一份校历", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-12T14:00:00Z") });
+  const { index } = await fixture(t);
+  index.merge([{ source: "courses", status: "ok", notices: [{
+    source: "courses", date: "2026-12-10", title: "2026-2027学年第二学期（春季）模拟选课安排",
+    url: noticeRef("courses", "10001")!.url,
+  }] }], false);
+  index.save("courses/10001", "模拟选课安排。", []);
+  const model = script(call("search_notices", { terms: ["第二学期", "选课"] }),
+    call("read_notice", { keys: ["courses/10001"] }), "下学期为2027年春季，已找到通知。[1]");
+  const prompts: string[] = [];
+  const events = await run(index, args => {
+    prompts.push(args.system);
+    return model(args);
+  }, { question: "下学期的选课通知呢？", history: [] });
+  assert.equal(prompts.length, 3);
+  assert.equal(new Set(prompts).size, 1);
+  assert.match(prompts[0], /下学期.*2027年春季/);
+  assert.match(JSON.stringify(events), /courses\/10001/);
 });
 
 test("检索仅在正文出现的词，换词、读文后只显示最终回答和已核实的出处", async t => {

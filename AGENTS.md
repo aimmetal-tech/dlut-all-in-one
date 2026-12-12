@@ -55,6 +55,7 @@
 |   `-- lib/
 |       |-- agent/
 |       |   |-- chat.ts          # 对话请求、流式事件和引用
+|       |   |-- calendar.ts      # 按北京时间计算当前学期、校历周次和下学期
 |       |   |-- conversation.ts  # 账号隔离的 SQLite 对话记录、上下文和版本校验
 |       |   |-- http.ts          # 站点鉴权、会话检查、取消和超时
 |       |   |-- assistant.ts     # 通知检索、原文选取与引用核对
@@ -96,7 +97,7 @@
 |   |-- agent-startup.test.ts    # 未运行启动钩子时首次问答触发通知同步
 |   |-- agent-conversation.test.ts # 账号隔离、重启恢复、重答和过期写入
 |   |-- agent-model.test.ts      # 模型协议、分片、错误与中断
-|   |-- agent.test.ts            # 多轮检索、引用、账号校验和取消
+|   |-- agent.test.ts            # 校历边界、跨学期问答、多轮检索、引用与会话校验
 |   `-- webvpn.test.ts           # 模拟线路切换、网关单点登录及请求隔离
 |-- package.json                 # pnpm 脚本及依赖
 |-- pnpm-lock.yaml
@@ -134,6 +135,8 @@ TDesign 组件使用 `tdesign-react/lib`，React 19 适配在 `app-shell.tsx` �
 侧栏「智能助手」和首页「问助手」都进入 `/agent`。每个工具箱账号有一个当前对话。服务端在数据目录的 `conversations.sqlite` 中按用户 UUID 保存已完成的问答、通知引用和附件入口。离开页面、刷新、重启服务或重新登录后恢复完整记录。「新对话」经确认后清空当前记录，不影响其他用户。停止和失败不保存半截回答，重新回答成功后才替换最后一轮。首页关键词搜索独立运行。
 
 服务端通过 Anthropic Messages 调用模型。`LLM_MODEL` 默认为 `deepseek-flash`，DeepSeek 官方根地址自动使用 `/anthropic/v1/messages`。未配置时助手不可用，普通通知列表和站内搜索照常使用。
+
+每轮提问按北京时间计算学期和校历周次，检索、读文与回答共用这份时间信息。校历只用于理解相对时间，具体安排仍需对应学期的通知。学校在[学期校历](https://www.dlut.edu.cn/ggfw/xqxl.htm)以图片公布日期，目前 `calendar.ts` 收录 2026–2027 学年的秋、春、夏三学期及寒暑假。新学年校历发布后同步更新日期和边界测试，超出覆盖范围时不沿用旧学期。
 
 生产环境由管理员按[部署说明](docs/DEPLOYMENT.md)安装受限入口及可选的 `/etc/dlut-deploy/agent.env`，仅在创建容器时载入模型配置。构建、测试与健康检查不需要模型密钥。
 
