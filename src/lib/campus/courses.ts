@@ -1,4 +1,5 @@
 import { load } from "cheerio";
+import { cachedRead } from "./cache.ts";
 import { CampusError, type SchoolConnection } from "./connection.ts";
 import type { Catalog, CoursePage, FilterName, Meeting, Offering } from "./types.ts";
 
@@ -113,26 +114,25 @@ export function parseLessons(result: {
   };
 }
 
-async function fetchCatalog(client: SchoolConnection) {
-  const entry = await client.get("/student/for-std/lesson-search");
+const readCatalog = cachedRead(10 * 60_000, 1, async (client, path) => {
+  const [entry, departments] = await Promise.all([
+    client.get(path),
+    client.get("/student/ws/select-department/departments/getAllByIsOpenCourse", true),
+  ]);
   const id = /^\/student\/for-std\/lesson-search\/index\/(\d+)$/.exec(entry.url.pathname)?.[1];
   if (!id) throw new CampusError("未能确定当前登录账号的开课查询入口。");
-  const departments = await client.get("/student/ws/select-department/departments/getAllByIsOpenCourse", true);
   const options = parseCatalog(await entry.response.text(), await departments.response.json());
   return { id, options };
-}
+});
 
-const catalogs = new WeakMap<SchoolConnection, { expires: number; data: Awaited<ReturnType<typeof fetchCatalog>> }>();
+const readLessons = cachedRead(5 * 60_000, 64, async (client, path) => {
+  const { response } = await client.get(path, true);
+  return parseLessons(await response.json());
+});
 
-export async function searchCourses(client: SchoolConnection, input: URLSearchParams): Promise<CoursePage> {
-  let cached = catalogs.get(client);
-  if (!cached || cached.expires < Date.now()) {
-    cached = { data: await fetchCatalog(client), expires: Date.now() + 10 * 60_000 };
-    catalogs.set(client, cached);
-  }
-  const { id, options } = cached.data;
+export async function searchCourses(client: SchoolConnection, input: URLSearchParams, refresh = false): Promise<CoursePage> {
+  const { id, options } = await readCatalog(client, "/student/for-std/lesson-search", refresh);
   const { semester, level, query } = queryParameters(input, options);
   const path = `/student/for-std/lesson-search/semester/${semester}/search/${id}?${query}`;
-  const { response } = await client.get(path, true);
-  return { semester, level, options, ...parseLessons(await response.json()) };
+  return { semester, level, options, ...await readLessons(client, path, refresh) };
 }

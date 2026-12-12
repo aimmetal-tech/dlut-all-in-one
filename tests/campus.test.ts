@@ -3,9 +3,10 @@ import { test } from "node:test";
 import { CookieJar } from "tough-cookie";
 import { login } from "../src/lib/auth/cas.ts";
 import { affairs, affairsLogin, SchoolConnection, teaching, teachingLogin } from "../src/lib/campus/connection.ts";
+import { cachedRead } from "../src/lib/campus/cache.ts";
 import { parseCatalog, queryParameters, parseLessons, searchCourses } from "../src/lib/campus/courses.ts";
-import { parseProgram } from "../src/lib/campus/program.ts";
-import { getAffairs, parseAffairs } from "../src/lib/campus/affairs.ts";
+import { getProgram, parseProgram } from "../src/lib/campus/program.ts";
+import { getAffairs, parseCounters } from "../src/lib/campus/affairs.ts";
 
 const form = `
   <select id="semester">
@@ -94,22 +95,107 @@ test("按登录账号的教务跳转查课，复用业务会话，不传递 CAS 
   assert.equal(jar.getCookieStringSync(teaching + "/student/home"), "");
 });
 
-test("培养方案使用教务总学分和最终检查，不返回身份、成绩或绩点，也不执行脚本", () => {
-  const html = `<script>
+function mockTeaching(read: (url: URL) => Response) {
+  const callback = teaching + teachingLogin;
+  return new SchoolConnection(new CookieJar(), teaching, teachingLogin, async input => {
+    const url = new URL(String(input));
+    if (url.href === callback) return Response.redirect(login + "?service=" + encodeURIComponent(callback));
+    if (url.origin === new URL(login).origin) return Response.redirect(callback + "?ticket=ST-local");
+    if (url.searchParams.has("ticket")) return new Response("首页");
+    return read(url);
+  });
+}
+
+test("容量满时优先保留刚访问过的页，强制刷新也合并同一笔在途请求", async () => {
+  const client = mockTeaching(() => assert.fail("不应发起网络请求"));
+  let loads = 0;
+  const read = cachedRead(1000, 2, async () => ++loads);
+  assert.equal(await read(client, "a"), 1);
+  assert.equal(await read(client, "b"), 2);
+  assert.equal(await read(client, "a"), 1);
+  assert.equal(await read(client, "c"), 3);
+  assert.equal(await read(client, "a"), 1);
+  assert.equal(await read(client, "b"), 4);
+  assert.deepEqual(await Promise.all([read(client, "a", true), read(client, "a")]), [5, 5]);
+  assert.equal(await read(client, "a"), 5);
+});
+
+test("查课按学期、筛选与分页复用，合并并发，空结果也缓存，目录与结果独立过期", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10000 });
+  const calls = { catalog: 0, departments: 0, pages: 0 };
+  const client = mockTeaching(url => {
+    if (url.pathname.endsWith("lesson-search")) {
+      calls.catalog++;
+      return Response.redirect(teaching + "/student/for-std/lesson-search/index/99988");
+    }
+    if (url.pathname.endsWith("index/99988")) return new Response(form);
+    if (url.pathname.endsWith("getAllByIsOpenCourse")) {
+      calls.departments++;
+      return Response.json(departments);
+    }
+    calls.pages++;
+    if (url.searchParams.has("courseNameZhLike")) {
+      return Response.json({ data: [], _page_: { ...pagination, totalRows: 0, totalPages: 0 } });
+    }
+    return Response.json({ data: [{ ...lesson, id: calls.pages }], _page_: pagination });
+  });
+  const search = (query = "", force = false) => searchCourses(client, new URLSearchParams(query), force);
+  const [first, same] = await Promise.all([search(), search("student=other&page=1&semester=12&level=2")]);
+  assert.deepEqual(same, first);
+  assert.deepEqual(calls, { catalog: 1, departments: 1, pages: 1 });
+  await search("page=2");
+  await search("semester=20");
+  assert.equal((await search("name=none")).total, 0);
+  assert.equal((await search("name=%20none%20")).total, 0);
+  await assert.rejects(search("page=-1"), /页码/);
+  assert.deepEqual(await search(), first);
+  assert.equal(calls.pages, 4);
+  t.mock.timers.tick(300000);
+  await search();
+  assert.deepEqual(calls, { catalog: 1, departments: 1, pages: 5 });
+  t.mock.timers.tick(300000);
+  await search();
+  assert.deepEqual(calls, { catalog: 2, departments: 2, pages: 6 });
+  const refreshed = await search("", true);
+  assert.equal(refreshed.offerings[0].id, 7);
+  assert.deepEqual(await search(), refreshed);
+  assert.deepEqual(calls, { catalog: 3, departments: 3, pages: 7 });
+});
+
+const programHtml = `<script>
     var model = {'student':{'nameZh':'private'},'requireInfo':{'credits':160},'completionSummary':{'passedCredits':12,'takingCredits':5},'moduleList':[{'nameZh':'通识课','finalResultType':{'$name':'FAILED'},'requireInfo':{'credits':60},'completionSummary':{'passedCredits':6,'takingCredits':3},'children':[],'courseList':[{'code':'C100','nameZh':'示例课','terms':[{'$name':'TERM_1'}],'credits':3,'compulsory':true,'finalResultType':{'$name':'TAKING'},'systemResultType':{'$name':'FAILED'},'score':95,'gp':4}]}]};
     const opts = {
       termMap: { TERM_1: '1-1' }
     };
     throw Error("site script");
   </script>`;
-  const plan = parseProgram(html);
+test("培养方案使用教务总学分和最终检查，不返回身份、成绩或绩点，也不执行脚本", () => {
+  const plan = parseProgram(programHtml);
   assert.equal(plan.earned, 12);
   assert.equal(plan.modules[0].courses[0].state, "TAKING");
   assert.deepEqual(plan.modules[0].courses[0].terms, ["1-1"]);
   assert.equal(plan.modules[0].courses[0].required, true);
   assert.doesNotMatch(JSON.stringify(plan), /private|score|"gp"|student/);
-  assert.throws(() => parseProgram(html.replace("160", "alert(1)")));
+  assert.throws(() => parseProgram(programHtml.replace("160", "alert(1)")));
   assert.throws(() => parseProgram("<title>登录</title>"), /未找到/);
+});
+
+test("培养方案不缓存解析失败，分连接复用成功结果，支持刷新和过期", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10000 });
+  let calls = 0;
+  const client = mockTeaching(() => new Response(++calls === 1 ? "<html>维护中</html>" : programHtml));
+  await assert.rejects(getProgram(client), /未找到/);
+  await Promise.all([getProgram(client), getProgram(client)]);
+  const other = mockTeaching(() => new Response(programHtml.replace("160", "100")));
+  assert.equal((await getProgram(other)).required, 100);
+  t.mock.timers.tick(299999);
+  assert.equal((await getProgram(client)).required, 160);
+  assert.equal(calls, 2);
+  t.mock.timers.tick(1);
+  await getProgram(client);
+  assert.equal(calls, 3);
+  await getProgram(client, true);
+  assert.equal(calls, 4);
 });
 
 const economics = {
@@ -168,9 +254,11 @@ const notices = { total: 1, pageCount: 1, list: [
 ] };
 const counts = { todoCount: 1, applyCount: 2, draftCount: 0, waitReadCount: 3 };
 
-test("智慧学工只读加载公告和四类统计，过滤远程 HTML，一次登录支持并行查询", async () => {
+test("智慧学工只读加载，公告按页缓存，四类统计跨页复用且单独过期", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10000 });
   const jar = new CookieJar();
   let logins = 0;
+  const calls = { bulletins: 0, counters: 0 };
   const client = new SchoolConnection(jar, affairs, affairsLogin, async (input, init) => {
     const url = new URL(String(input));
     assert.ok(!init?.method || init.method === "GET");
@@ -180,13 +268,26 @@ test("智慧学工只读加载公告和四类统计，过滤远程 HTML，一次
     }
     if (url.pathname === "/cas/login") return Response.redirect(affairs + "/shiro-cas?ticket=ST-demo");
     if (url.pathname === "/shiro-cas") return new Response("ok");
-    return Response.json({ code: 200, data: url.pathname.endsWith("getTzggListByPageNum") ? notices : counts });
+    const bulletin = url.pathname.endsWith("getTzggListByPageNum");
+    if (bulletin) calls.bulletins++;
+    else calls.counters++;
+    return Response.json({ code: 200, data: bulletin ? notices : counts });
   });
-  const data = await getAffairs(client, new URLSearchParams());
+  const read = (page: number, force = false) => getAffairs(client, new URLSearchParams({ page: String(page) }), force);
+  const [data] = await Promise.all([read(1), read(1), read(2)]);
   assert.equal(logins, 1);
+  assert.deepEqual(calls, { bulletins: 2, counters: 1 });
   assert.deepEqual(data.notices[0], { title: "学工公告", text: "正文", date: "2026-12-11" });
   assert.deepEqual(data.counts.map(n => n.value), [1, 2, 0, 3]);
-  assert.throws(() => parseAffairs(notices, { ...counts, draftCount: NaN }));
+  assert.throws(() => parseCounters({ ...counts, draftCount: NaN }));
+  t.mock.timers.tick(30000);
+  await read(1);
+  assert.deepEqual(calls, { bulletins: 2, counters: 2 });
+  t.mock.timers.tick(90000);
+  await read(1);
+  assert.deepEqual(calls, { bulletins: 3, counters: 3 });
+  await read(1, true);
+  assert.deepEqual(calls, { bulletins: 4, counters: 4 });
 });
 
 test("未授权服务和意外重定向不能接收票据", async () => {

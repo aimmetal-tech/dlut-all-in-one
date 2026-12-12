@@ -76,7 +76,7 @@ function ModuleList({ modules, open, root = false }: { modules: Module[]; open: 
 }
 
 export default function ProgramProgress() {
-  const { data, state } = useCampusData<Program>();
+  const { data, state, updating, refreshButton } = useCampusData<Program>();
   const [mode, setMode] = useState<Mode>("全部");
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState(false);
@@ -86,10 +86,12 @@ export default function ProgramProgress() {
   const filtered = mode !== "全部" || !!query.trim();
   return (
     <>
-      <PageHeading title="培养方案完成情况" original="http://jxgl.dlut.edu.cn/student/for-std/program-completion-preview" />
+      <PageHeading title="培养方案完成情况" original="http://jxgl.dlut.edu.cn/student/for-std/program-completion-preview">
+        {refreshButton}
+      </PageHeading>
       {state}
       {data && modules && (
-        <>
+        <div className="campus-results" aria-busy={updating} inert={updating}>
           <section className="rounded-2xl bg-[#edf4ff] p-5 sm:p-7">
             <div className="flex flex-wrap items-end gap-4">
               <div className="mr-auto">
@@ -117,7 +119,7 @@ export default function ProgramProgress() {
           </div>
           <ModuleList key={`${mode}${query}${expanded}`} modules={modules} open={filtered || expanded} root />
           {!modules.length && <p role="status" className="py-10 text-center text-muted">没有匹配的课程</p>}
-        </>
+        </div>
       )}
     </>
   );

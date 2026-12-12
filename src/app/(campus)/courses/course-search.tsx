@@ -104,16 +104,19 @@ function CourseRow({ item }: { item: Offering }) {
 }
 
 export default function CourseSearch() {
-  const { data, params, state } = useCampusData<CoursePage>();
+  const { data, params, state, updating, refreshButton } = useCampusData<CoursePage>();
+  const formKey = new URLSearchParams(params);
+  formKey.delete("page");
   return (
     <>
       <PageHeading title="全校开课查询" original="http://jxgl.dlut.edu.cn/student/for-std/lesson-search">
+        {refreshButton}
         <a href="http://jxgl.dlut.edu.cn/student/for-std/course-select" target="_blank" rel="noopener noreferrer" className="hover:underline">学生选课 ↗</a>
       </PageHeading>
       {state}
       {data && (
-        <>
-          <Search result={data} params={params} key={params.toString()} />
+        <div className="campus-results" aria-busy={updating} inert={updating}>
+          <Search result={data} params={params} key={formKey.toString()} />
           <div className="my-5 flex items-center justify-between">
             <h2 className="font-semibold">教学班 <span className="ml-1.5 text-brand">{data.total.toLocaleString("zh-CN")}</span></h2>
             {data.pages > 0 && <span className="text-sm text-muted">第 {data.page} / {data.pages} 页</span>}
@@ -124,7 +127,7 @@ export default function CourseSearch() {
           {data.offerings.map(item => <CourseRow key={item.id} item={item} />)}
           {!data.offerings.length && <p role="status" className="py-12 text-center text-muted">没有符合条件的教学班</p>}
           <Pager page={data.page} pages={data.pages} />
-        </>
+        </div>
       )}
     </>
   );

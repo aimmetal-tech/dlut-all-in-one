@@ -205,6 +205,29 @@ test("过期清除本机记录，学校要求重登时撤销已保存状态", as
   await assert.rejects(readFile(file), { code: "ENOENT" });
 });
 
+test("会话失效后重新认证不复用旧连接的缓存标识，退出后不再提供会话", async t => {
+  const file = await sessionPath(t);
+  let expired = false;
+  const session = new LocalSession(file, async (url, options) => {
+    if (String(url).startsWith(service)) return portal();
+    return expired && !options?.body ? first() : ticket();
+  });
+  await session.restore();
+  await session.submit({ action: "start" });
+  const original = await session.schoolSession();
+  assert.ok(original);
+  assert.equal(await session.schoolSession(), original);
+  expired = true;
+  await assert.rejects(session.submit({ action: "start" }), /已失效/);
+  assert.equal(await session.schoolSession(), null);
+  await session.submit({ action: "credentials", username: "other", password: "fixture" });
+  const next = await session.schoolSession();
+  assert.ok(next);
+  assert.notEqual(next, original);
+  await session.clear();
+  assert.equal(await session.schoolSession(), null);
+});
+
 test("文件写入失败或缓存损坏不显示成功，仍可清除", async t => {
   const file = await sessionPath(t);
   await writeFile(file, "corrupt");

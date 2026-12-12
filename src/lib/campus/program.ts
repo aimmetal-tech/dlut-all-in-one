@@ -1,4 +1,5 @@
 import JSON5 from "json5";
+import { cachedRead } from "./cache.ts";
 import { CampusError, type SchoolConnection } from "./connection.ts";
 import { statusLabels, type CourseState, type Module, type PlanCourse, type Program } from "./types.ts";
 
@@ -88,7 +89,11 @@ export function parseProgram(html: string): Program {
   return plan;
 }
 
-export async function getProgram(client: SchoolConnection) {
-  const { response } = await client.get("/student/for-std/program-completion-preview");
+const readProgram = cachedRead(5 * 60_000, 1, async (client, path) => {
+  const { response } = await client.get(path);
   return parseProgram(await response.text());
+});
+
+export function getProgram(client: SchoolConnection, refresh = false) {
+  return readProgram(client, "/student/for-std/program-completion-preview", refresh);
 }

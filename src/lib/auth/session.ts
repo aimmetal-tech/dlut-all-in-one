@@ -73,6 +73,8 @@ export class LocalSession {
         const cookies = this.cas.jar.serializeSync();
         await writeFile(temp, JSON.stringify({ flow, cookies }), { mode: 0o600 });
         await rename(temp, this.file);
+        // 重新认证可能换了账号，不能再命中上一次登录的业务连接和缓存。
+        if (flow.stage === "saved") this.cas.jar = CookieJar.deserializeSync(cookies!);
       } finally {
         await rm(temp, { force: true });
       }

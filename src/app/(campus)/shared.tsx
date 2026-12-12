@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import WebVpnLink from "@/components/webvpn-link";
 
 const tabs = [
@@ -37,31 +37,48 @@ export function PageHeading({ title, original, children }: { title: string; orig
   );
 }
 
-type Result<T> = { url: string; data?: T; error?: string; status?: number };
+type Result<T> = { url: string; revision: number; data?: T; error?: string; status?: number };
 
 export function useCampusData<T>() {
   const path = usePathname();
   const params = useSearchParams();
   const url = path + (params.size ? `?${params}` : "");
   const [result, setResult] = useState<Result<T>>();
+  const [revision, setRevision] = useState(0);
+  const sentRevision = useRef(0);
   useEffect(() => {
     const controller = new AbortController();
     async function load() {
-      const res = await fetch(`/api/campus${url}`, { cache: "no-store", signal: controller.signal });
+      const refresh = sentRevision.current !== revision;
+      sentRevision.current = revision;
+      const res = await fetch(`/api/campus${url}`, {
+        cache: "no-store", signal: controller.signal,
+        headers: refresh ? { "X-Campus-Refresh": "1" } : undefined,
+      });
       const payload = await res.json();
       if (!controller.signal.aborted) {
-        setResult(res.ok ? { url, data: payload } : { url, error: payload.error, status: res.status });
+        setResult(res.ok ? { url, revision, data: payload } : { url, revision, error: payload.error, status: res.status });
       }
     }
     queueMicrotask(() => {
       if (!controller.signal.aborted) void load().catch(() => {
-        if (!controller.signal.aborted) setResult({ url, error: "连接工具箱失败，请重新加载。" });
+        if (!controller.signal.aborted) setResult({ url, revision, error: "连接工具箱失败，请重新加载。" });
       });
     });
     return () => controller.abort();
-  }, [url]);
+  }, [url, revision]);
 
-  const current = result?.url === url ? result : undefined;
+  const current = result?.url === url && result.revision === revision ? result : undefined;
+  const updating = !current && !!result?.data;
+  const refreshButton = result?.data && (
+    <button type="button" aria-label="刷新数据" title="从学校重新获取数据" disabled={updating}
+      onClick={() => setRevision(n => n + 1)} className="rounded-lg p-1.5 hover:bg-blue-50">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
+        strokeLinecap="round" strokeLinejoin="round" className={updating ? "size-[18px] motion-safe:animate-spin" : "size-[18px]"}>
+        <path d="M20 11a8 8 0 1 0-2 6.3M20 5v6h-6" />
+      </svg>
+    </button>
+  );
   const showVpn = current?.status === 502 || current?.status === 504;
   const state = current?.error ? (
     <div className="my-9 rounded-2xl bg-[#f5f8ff] px-5 py-12 text-center">
@@ -80,13 +97,15 @@ export function useCampusData<T>() {
         <button className="text-sm font-semibold text-brand" onClick={() => window.location.reload()}>重新加载</button>
       </div>
     </div>
-  ) : !current ? (
+  ) : !current && !updating ? (
     <div role="status" className="flex items-center justify-center gap-3 py-20 text-sm text-muted">
       <span className="size-5 animate-spin rounded-full border-2 border-blue-100 border-t-brand" />
       正在读取学校数据…
     </div>
   ) : null;
-  return { data: current?.data, params, state };
+  // 翻页时沿用上一屏的参数和内容，等新结果到达后一起替换。
+  const shownParams = updating ? new URLSearchParams(result.url.split("?")[1]) : params;
+  return { data: result?.data, params: shownParams, state, updating, refreshButton };
 }
 
 export function updateQuery(params: URLSearchParams) {
@@ -107,7 +126,7 @@ export function Pager({ page, pages }: { page: number; pages: number }) {
   return (
     <div className="mt-6 flex flex-wrap items-center justify-center gap-4 text-sm">
       <button className="secondary" disabled={page <= 1} onClick={() => jump(page - 1)}>上一页</button>
-      <form className="flex items-center gap-2 text-muted" onSubmit={e => {
+      <form key={page} className="flex items-center gap-2 text-muted" onSubmit={e => {
         e.preventDefault();
         jump(Number(new FormData(e.currentTarget).get("page")));
       }}>

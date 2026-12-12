@@ -26,18 +26,22 @@ export async function GET(req: Request, { params }: { params: Promise<{ view: st
     );
     connections.set(origin, school);
     const query = new URL(req.url).searchParams;
-    const data = view === "courses" ? await searchCourses(school, query)
-      : view === "program" ? await getProgram(school) : await getAffairs(school, query);
-    if (await localSession.schoolSession() !== jar) return error("本次登录已结束。", 401);
+    const refresh = req.headers.get("x-campus-refresh") === "1";
+    const request = view === "courses" ? searchCourses(school, query, refresh)
+      : view === "program" ? getProgram(school, refresh) : getAffairs(school, query, refresh);
+    const data = await request.catch(cause => {
+      if (cause instanceof CampusError && (cause.status === 401 || cause.status === 403) &&
+          connections.get(origin) === school) {
+        connections.delete(origin);
+      }
+      throw cause;
+    });
+    if (await localSession.schoolSession() !== jar || connections.get(origin) !== school) {
+      return error("本次登录已结束。", 401);
+    }
     return Response.json(data, { headers });
   } catch (cause) {
-    if (cause instanceof CampusError) {
-      if (cause.status === 401) {
-        const jar = await localSession.schoolSession();
-        if (jar) sessions.get(jar)?.delete(origin);
-      }
-      return error(cause.message, cause.status);
-    }
+    if (cause instanceof CampusError) return error(cause.message, cause.status);
     if (cause instanceof SyntaxError) return error("学校服务返回的格式异常，请重新加载。", 502);
     if (cause instanceof Error && cause.name === "TimeoutError") return error("学校服务响应超时，请稍后重试。", 504);
     return error("暂时无法读取学校数据。", 502);

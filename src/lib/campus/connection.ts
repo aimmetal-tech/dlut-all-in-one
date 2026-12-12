@@ -106,8 +106,9 @@ export class SchoolConnection {
         throw new CampusError("教务会话已失效，请重新登录。", 401);
       }
       if (!response.ok) {
-        if (response.status === 401 || response.status === 403) this.signingIn = undefined;
-        throw new CampusError(`学校服务返回 HTTP ${response.status}，请稍后再试。`, response.status === 401 ? 401 : 502);
+        const denied = response.status === 401 || response.status === 403;
+        if (denied) this.signingIn = undefined;
+        throw new CampusError(`学校服务返回 HTTP ${response.status}，请稍后再试。`, denied ? response.status : 502);
       }
       return { response, url };
     }

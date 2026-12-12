@@ -1,18 +1,19 @@
 "use client";
 
-import type { parseAffairs } from "@/lib/campus/affairs";
+import type { getAffairs } from "@/lib/campus/affairs";
 import { PageHeading, Pager, useCampusData } from "../shared";
 
 export default function AffairsPanel() {
-  const { data, params, state } = useCampusData<ReturnType<typeof parseAffairs>>();
+  const { data, params, state, updating, refreshButton } = useCampusData<Awaited<ReturnType<typeof getAffairs>>>();
   return (
     <>
       <PageHeading title="智慧学工" original="http://dutxg.dlut.edu.cn/">
+        {refreshButton}
         <a className="hover:underline" href="https://portal.dlut.edu.cn/tp/" target="_blank" rel="noopener noreferrer">校园门户 ↗</a>
       </PageHeading>
       {state}
       {data && (
-        <>
+        <div className="campus-results" aria-busy={updating} inert={updating}>
           <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-5">
             {data.counts.map(item => (
               <div key={item.label} className="rounded-2xl bg-[#f4f7fd] px-5 py-4 first:bg-[#edf4ff] sm:p-6">
@@ -26,7 +27,7 @@ export default function AffairsPanel() {
             <span className="text-sm text-muted">共 {data.total} 条</span>
           </div>
           {data.notices.map((notice, index) => (
-            <details key={index} className="group border-b border-line">
+            <details key={`${notice.date}-${notice.title}-${index}`} className="group border-b border-line">
               <summary className="flex cursor-pointer list-none items-center gap-4 py-5 hover:text-brand">
                 <span className="flex-1 text-[15px] leading-relaxed sm:text-base">{notice.title}</span>
                 <time className="text-xs text-muted tabular-nums sm:text-sm">{notice.date}</time>
@@ -41,7 +42,7 @@ export default function AffairsPanel() {
           ))}
           {!data.notices.length && <p role="status" className="py-12 text-center text-muted">暂无学工公告</p>}
           <Pager page={Number(params.get("page") || 1)} pages={data.pages} />
-        </>
+        </div>
       )}
     </>
   );
