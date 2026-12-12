@@ -1,5 +1,7 @@
 export type Exchange = { question: string; answer: string };
 export type ChatInput = { question: string; history: Exchange[] };
+export type SavedTurn = Exchange & { sources: Citation[]; warning?: string };
+export type Conversation = { revision: number; turns: SavedTurn[] };
 
 export type Citation = {
   number: number;
@@ -10,9 +12,10 @@ export type Citation = {
   files: { name: string; href: string }[];
 };
 
-export type ChatEvent =
-  | { type: "status" | "delta" | "error"; text: string }
-  | { type: "done"; sources: Citation[]; warning?: string };
+type MessageEvent = { type: "status" | "delta" | "error"; text: string };
+type Done = { type: "done"; sources: Citation[]; warning?: string };
+export type AnswerEvent = MessageEvent | Done;
+export type ChatEvent = MessageEvent | (Done & { revision: number }) | { type: "conflict"; text: string };
 
 export const questionLimit = 1000;
 export const historyLimit = 6;

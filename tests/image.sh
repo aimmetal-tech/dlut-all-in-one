@@ -36,14 +36,14 @@ const origin = "http://127.0.0.1:3000";
 const login = await fetch(origin + "/login", { redirect: "manual" });
 assert.equal(login.status, 307);
 assert.equal(new URL(login.headers.get("location"), origin).pathname, "/sign-in");
-for (const path of ["/api/auth", "/api/auth/captcha", "/api/campus/profile", "/api/doors", "/api/notices", "/api/network"]) {
+for (const path of ["/api/auth", "/api/auth/captcha", "/api/campus/profile", "/api/doors", "/api/notices", "/api/network", "/api/agent/chat"]) {
   const result = await fetch(origin + path, { headers: { "Sec-Fetch-Site": "same-origin" } });
   assert.equal(result.status, 401, path);
 }
 function chat(cookie) {
   return fetch(origin + "/api/agent/chat", {
     method: "POST", headers: { origin, "content-type": "application/json", cookie },
-    body: JSON.stringify({ question: "最近的通知", history: [] }),
+    body: JSON.stringify({ question: "最近的通知", revision: 0 }),
   });
 }
 assert.equal((await chat("")).status, 401);
@@ -55,6 +55,9 @@ const result = await fetch(origin + "/api/site/register", {
 assert.equal(result.status, 201);
 const cookie = result.headers.get("set-cookie").split(";")[0];
 assert.equal((await chat(cookie)).status, 503);
+const history = await fetch(origin + "/api/agent/chat", { headers: { origin, cookie } });
+assert.equal(history.status, 200);
+assert.deepEqual(await history.json(), { revision: 0, turns: [] });
 const school = await fetch(origin + "/api/auth", { headers: { origin, cookie } });
 assert.equal(school.status, 200);
 assert.equal((await school.json()).stage, "idle");
@@ -71,5 +74,5 @@ docker exec "$container" sh -ec '
 docker rm -f "$container" >/dev/null
 container=
 start
-docker exec "$container" sh -ec 'cd "$HOME/.local/share/DLUT-DevZone-AIO" && test -s accounts.sqlite && test "$(cat .probe)" = ok'
+docker exec "$container" sh -ec 'cd "$HOME/.local/share/DLUT-DevZone-AIO" && test -s accounts.sqlite && test -s conversations.sqlite && test "$(cat .probe)" = ok'
 echo '健康检查、静态资源、非特权运行和重建后数据卷复用均通过'

@@ -36,10 +36,12 @@ test("跳过启动钩子时，直接提问也会补启动一次同步，等正�
   const { siteStore } = await import("../src/lib/site/store.ts");
   const { noticeIndex } = await import("../src/lib/notices/index.ts");
   const { siteCookie } = await import("../src/lib/site/http.ts");
+  const { conversationStore } = await import("../src/lib/agent/conversation.ts");
   const { startNoticeSync } = await import("../src/lib/notices/sync.ts");
   const store = siteStore();
   t.after(async () => {
     store.close();
+    conversationStore().close();
     noticeIndex().close();
     await rm(directory, { recursive: true, force: true });
   });
@@ -47,7 +49,7 @@ test("跳过启动钩子时，直接提问也会补启动一次同步，等正�
   const host = "127.0.0.1:3000", origin = "http://" + host;
   const res = await handleChat(new Request(origin + "/api/agent/chat", {
     method: "POST", headers: { host, origin, "content-type": "application/json", cookie: siteCookie(host) + "=" + token },
-    body: JSON.stringify({ question: "退课会马上释放容量吗？", history: [], revision: 0 }),
+    body: JSON.stringify({ question: "退课会马上释放容量吗？", revision: 0 }),
   }));
   const body = await res.text();
   assert.match(body, /次日释放/);

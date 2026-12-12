@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { answerNotices } from "../src/lib/agent/assistant.ts";
-import type { ChatEvent, ChatInput } from "../src/lib/agent/chat.ts";
+import type { AnswerEvent, ChatInput } from "../src/lib/agent/chat.ts";
+import { ConversationStore } from "../src/lib/agent/conversation.ts";
 import { handleChat } from "../src/lib/agent/http.ts";
 import type { Block, Model } from "../src/lib/agent/model.ts";
 import { noticeRef } from "../src/lib/notices/feed.ts";
@@ -19,8 +20,10 @@ async function fixture(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), "agent-"));
   const index = new NoticeIndex(dir);
   const store = new SiteStore(dir);
+  const conversations = new ConversationStore(dir);
   t.after(async () => {
     store.close();
+    conversations.close();
     index.close();
     await rm(dir, { recursive: true, force: true });
   });
@@ -37,7 +40,7 @@ async function fixture(t: TestContext) {
   index.save("courses/8943", "各学院、书院：\n选课工作安排如下。\n补退选截止到2026年9月14日17:00。", []);
   index.save("campus/9773", "个人缴费12月6日截止，统一缴费11月29日截止。", []);
   index.save("campus/9923", "考试安排见附件。", [{ id: "abc-16", name: "16周.xlsx" }]);
-  return { index, store };
+  return { index, store, conversations };
 }
 
 function call(name: string, input: unknown): Block {
@@ -55,7 +58,7 @@ function script(...steps: (Block | string)[]): Model {
 }
 
 async function run(index: NoticeIndex, model: Model, chat: ChatInput = input) {
-  const events: ChatEvent[] = [];
+  const events: AnswerEvent[] = [];
   await answerNotices(chat, { model, index }, new AbortController().signal, event => events.push(event));
   return events.filter(event => event.type !== "status");
 }
@@ -146,47 +149,100 @@ test("模型不能读取本轮未命中的编号或伪造引用，最多调用�
   assert.doesNotMatch(JSON.stringify(empty), /模型猜测/);
 });
 
-function request(token: string, body: unknown = input, origin = "http://" + host) {
+const prompt = { question: input.question, revision: 0 };
+function request(token: string, body: unknown = prompt, origin = "http://" + host, method = "POST") {
   return new Request("http://" + host + "/api/agent/chat", {
-    method: "POST", headers: { host, origin, "Content-Type": "application/json", cookie: siteCookie(host) + "=" + token },
-    body: JSON.stringify(body),
+    method, headers: { host, origin, "Content-Type": "application/json", cookie: siteCookie(host) + "=" + token },
+    body: method === "GET" ? undefined : JSON.stringify(body),
   });
 }
 
-test("接口只接受已登录的同源请求，限制历史，未配置时返回503，会话退出后终止输出", async t => {
-  const { store, index } = await fixture(t);
+test("登录后恢复已提交问答，追问使用服务端引用，旧页面不能覆盖或清空记录", async t => {
+  const { store, index, conversations } = await fixture(t);
+  let token = await store.register("student", "mock-password", store.issue(null));
+  const execute = (req: Request, model?: Model) => handleChat(req, store,
+    () => model ? { index, model } : null, conversations);
+  const read = async () => (await execute(request(token, undefined, undefined, "GET"))).json();
+  assert.deepEqual(await read(), { revision: 0, turns: [] });
+  const reply = () => script(call("search_notices", { terms: ["补退选"] }),
+    call("read_notice", { keys: ["courses/8943"] }), "9月14日17:00。[1]");
+  const first = await execute(request(token), reply());
+  assert.match(await first.text(), /"revision":1/);
+  store.logout(token);
+  token = await store.login("student", "mock-password");
+  const saved = await read();
+  assert.equal(saved.turns[0].sources[0].href, "/notices/courses/8943");
+  assert.equal(saved.turns[0].answer, "9月14日17:00。[1]");
+  assert.equal((await execute(request(token), reply())).status, 409);
+  assert.equal((await execute(request(token, { revision: 0 }, undefined, "DELETE"))).status, 409);
+  const follow = reply();
+  let context = "";
+  const next = await execute(request(token, { question: "第一条呢？", revision: 1 }), async args => {
+    context = JSON.stringify(args.messages[1]);
+    return follow(args);
+  });
+  assert.match(await next.text(), /"revision":2/);
+  assert.match(context, /2026年秋季本科生选课安排/);
+  assert.equal((await read()).turns.length, 2);
+  const reset = await execute(request(token, { revision: 2 }, undefined, "DELETE"));
+  assert.deepEqual(await reset.json(), { revision: 3, turns: [] });
+  assert.deepEqual(await read(), { revision: 3, turns: [] });
+});
+
+test("接口只接受已登录的同源请求，拒绝客户端历史，未配置时返回503，会话退出后终止输出", async t => {
+  const { store, index, conversations } = await fixture(t);
   const token = await store.register("student", "mock-password", store.issue(null));
-  const check = (req: Request) => handleChat(req, store, () => null);
-  assert.equal((await check(request(""))).status, 401);
-  assert.equal((await check(request(token, input, "https://other.invalid"))).status, 403);
-  assert.equal((await check(request(token, { ...input, history: Array(7).fill({ question: "a", answer: "b" }) }))).status, 400);
+  const check = (req: Request) => handleChat(req, store, () => null, conversations);
+  for (const method of ["GET", "POST", "DELETE"]) {
+    assert.equal((await check(request("", undefined, undefined, method))).status, 401);
+    assert.equal((await check(request(token, prompt, "https://other.invalid", method))).status, 403);
+  }
+  assert.equal((await check(request(token, { ...prompt, history: [{ question: "a", answer: "b" }] }))).status, 400);
   assert.equal((await check(request(token))).status, 503);
   const res = await handleChat(request(token), store, () => ({ index, model: async () => {
     store.logout(token);
     return [call("search_notices", { terms: ["补退选"] })];
-  } }));
+  } }), conversations);
   assert.equal(res.headers.get("Cache-Control"), "private, no-store");
   const data = await res.text();
   assert.match(data, /登录状态已变化/);
   assert.doesNotMatch(data, /"done"/);
 });
 
+test("生成过程中另一个页面新建对话，旧请求只返回冲突，不写回已清空的内容", async t => {
+  const { store, index, conversations } = await fixture(t);
+  const token = await store.register("student", "mock-password", store.issue(null));
+  const userId = store.user(token)!.id;
+  const reply = script(call("search_notices", { terms: ["补退选"] }),
+    call("read_notice", { keys: ["courses/8943"] }), "9月14日17:00。[1]");
+  const response = await handleChat(request(token), store, () => ({ index, model: async args => {
+    const content = await reply(args);
+    if (!args.tools.length) conversations.reset(userId, 0);
+    return content;
+  } }), conversations);
+  const events = await response.text();
+  assert.match(events, /"type":"conflict"/);
+  assert.doesNotMatch(events, /"type":"done"/);
+  assert.deepEqual(conversations.read(userId), { revision: 1, turns: [] });
+});
+
 test("取消读取时中止模型请求，模型故障不暴露第三方响应", async t => {
-  const { store, index } = await fixture(t);
+  const { store, index, conversations } = await fixture(t);
   const token = await store.register("student", "mock-password", store.issue(null));
   let active: AbortSignal | undefined;
   const res = await handleChat(request(token), store, () => ({ index, model: async ({ signal }) => {
     active = signal;
     return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
-  } }));
+  } }), conversations);
   const reader = res.body!.getReader();
   assert.match(new TextDecoder().decode((await reader.read()).value), /检索/);
   await reader.cancel();
   assert.equal(active?.aborted, true);
   const failure = await handleChat(request(token), store, () => ({ index, model: async () => {
     throw new Error("private upstream response");
-  } }));
+  } }), conversations);
   const body = await failure.text();
   assert.match(body, /暂时无法完成/);
   assert.doesNotMatch(body, /private upstream/);
+  assert.deepEqual(conversations.read(store.user(token)!.id), { revision: 0, turns: [] });
 });
