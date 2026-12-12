@@ -1,0 +1,15 @@
+**
+!package.json
+!pnpm-lock.yaml
+!next.config.ts
+!tsconfig.json
+!postcss.config.mjs
+!eslint.config.mjs
+!src/**/*.ts
+!src/**/*.tsx
+!src/**/*.css
+!src/**/*.svg
+!tests/**/*.ts
+!public/**/*.svg
+!public/**/*.png
+**/.env*

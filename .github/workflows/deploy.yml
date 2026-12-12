@@ -1,0 +1,112 @@
+name: Deploy
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dlut-production
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    if: github.repository == 'aimmetal-tech/dlut-all-in-one' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      runner: ${{ steps.server.outputs.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check Rootless Docker and select native runner
+        id: server
+        env:
+          PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: bash scripts/dispatch-deploy.sh check
+
+  build:
+    needs: preflight
+    runs-on: ${{ needs.preflight.outputs.runner }}
+    timeout-minutes: 30
+    outputs:
+      archive: image-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check deployment lifecycle
+        run: bash tests/deploy.sh
+      - name: Test, lint and build standalone image
+        run: |
+          docker build --build-arg "GIT_SHA=$GITHUB_SHA" -t "dlut-devzone-aio:$GITHUB_SHA" .
+          bash tests/image.sh "dlut-devzone-aio:$GITHUB_SHA"
+      - name: Export image
+        shell: bash
+        run: docker save "dlut-devzone-aio:$GITHUB_SHA" | gzip -1 > image.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ github.run_id }}-${{ github.run_attempt }}
+          path: image.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      bundle: proof-${{ github.run_id }}-${{ github.run_attempt }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.archive }}
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: provenance
+        with:
+          subject-path: image.tar.gz
+          create-storage-record: false
+      - name: Prepare offline verification bundle
+        env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: cp -- "$BUNDLE" bundle.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: bundle.jsonl
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    needs: [build, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.archive }}
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.sign.outputs.bundle }}
+          path: release
+      - name: Send signed release to the forced command
+        env:
+          PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: bash scripts/dispatch-deploy.sh release

@@ -6,6 +6,17 @@
 
 ```text
 .
+|-- .github/workflows/deploy.yml # 仅手动发布 main，隔离预检、构建、签名与传输
+|-- .dockerignore                # 镜像构建上下文白名单
+|-- .gitattributes               # 部署文件统一 LF 换行
+|-- Dockerfile                   # Node 24 构建和非 root Standalone 运行镜像
+|-- docs/
+|   |-- DEPLOYMENT.md            # 服务器首次初始化、发布与回滚验收
+|   `-- RESOURCES.md             # 学校服务入口
+|-- scripts/
+|   |-- setup-server.sh          # 管理员安装受限 SSH 入口与可信根
+|   |-- dispatch-deploy.sh       # GitHub Runner 通过固定主机密钥传送发布包
+|   `-- deploy.sh                # deploy 身份校验来源、切换容器及失败回滚
 |-- public/
 |   |-- affairs-icons/           # 智慧学工原站内置 PNG，按分类和图标代码存放
 |   `-- campus.svg               # 侧边栏底部装饰
@@ -21,6 +32,7 @@
 |   |       |-- auth/            # 同源会话接口，含 captcha/ 图形验证码
 |   |       |-- network/         # 独立查询当前校内或 WebVPN 访问线路
 |   |       |-- doors/           # 本机同源门禁列表与用户确认操作
+|   |       |-- health/          # 仅验证应用进程可用，不访问学校
 |   |       |-- notices/         # 历史列表、单篇预览与按通知校验的附件下载
 |   |       `-- campus/[view]/   # 校内服务查询、学生信息与学工应用收藏接口
 |   |-- components/              # 账号状态、WebVPN、首页服务卡片和通知筛选
@@ -48,6 +60,8 @@
 |       `-- auth/                # 认证表单、CAS 请求与本机会话
 |           `-- account.ts       # 账号版本校验、后台刷新与旧响应丢弃
 |-- tests/                       # 模拟认证与门禁、会话恢复、业务查询和缓存隔离
+|   |-- deploy.sh                # 模拟非法命令、证明错误、发布和回滚
+|   |-- image.sh                 # 临时容器健康、权限与卷持久化验证
 |   |-- account.test.ts          # 模拟切回窗口、临时断网、换号和过期
 |   |-- affairs-apps.test.ts     # 学工目录权限、图标缓存和收藏写入校验
 |   |-- notices.test.ts          # 来源合并、分页地址与分栏缓存
@@ -59,6 +73,10 @@
 ```
 
 使用 Node.js 24 和 pnpm 12.6.0。运行 `pnpm install --frozen-lockfile` 后，使用 `pnpm dev` 启动本机开发服务。提交前运行 `pnpm test`、`pnpm lint`、`pnpm build`。构建产物位于 `.next/`，生产模式使用 `pnpm start`。两种模式均只监听 `127.0.0.1`。
+
+服务器使用独立的 Rootless Docker，发布前阅读 [部署说明](docs/DEPLOYMENT.md)。镜像构建时才启用 `DLUT_STANDALONE=1`，宿主机仅发布 `127.0.0.1:3000`。工作流只允许手动运行，禁止提交密钥、会话和环境文件。服务器的受限入口由管理员安装，修改 `scripts/deploy.sh` 后也需要管理员更新已安装的副本。
+
+部署相关修改还需检查 `actionlint .github/workflows/deploy.yml`、`shellcheck -x scripts/*.sh tests/*.sh`、`bash tests/deploy.sh`，并用 `bash tests/image.sh <镜像>` 验收生产镜像。部署模拟和本地验收不触发真实发布。
 
 TDesign 组件使用 `tdesign-react/lib`，React 19 适配在 `app-shell.tsx` 引入，样式由 `globals.css` 统一加载。桌面侧边栏按当前路由高亮，宽度低于 1024px 时从顶栏打开抽屉。
 

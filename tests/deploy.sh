@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# 用临时文件模拟容器和签名，运行真实的命令分派、接收、切换及回滚代码。
+set -euo pipefail
+cd "$(dirname "$0")/.."
+fixture=$(mktemp -d)
+trap 'rm -rf -- "$fixture"' EXIT
+mkdir "$fixture/run" "$fixture/names"
+first=$(printf 'a%.0s' {1..40})
+second=$(printf 'b%.0s' {1..40})
+third=$(printf 'c%.0s' {1..40})
+expected_app=dlut-devzone-aio
+
+fail() {
+  printf '测试失败：%s\n' "$*" >&2
+  cat "$fixture/log" "$fixture/out" >&2
+  exit 1
+}
+
+packet() {
+  printf '%s\n' "$1" | gzip -n > "$fixture/image"
+  sha256sum < "$fixture/image" > "$fixture/bundle"
+  {
+    wc -c < "$fixture/bundle"
+    cat "$fixture/bundle" "$fixture/image"
+  } > "$fixture/packet"
+}
+
+# 模拟验证器只校验参数和测试载荷摘要，不替代真实的 GitHub 签名验证。
+gh() {
+  echo verify >> "$fixture/log"
+  local args=" $* " source=aimmetal-tech/dlut-all-in-one
+  [[ $1 == attestation && $2 == verify && $4 == --bundle ]] || return 1
+  [[ $args == *" --repo $source "* &&
+     $args == *" --signer-workflow $source/.github/workflows/deploy.yml "* &&
+     $args == *" --source-ref refs/heads/main "* &&
+     $args == *" --source-digest ${SSH_ORIGINAL_COMMAND#release } "* &&
+     $args == *" --custom-trusted-root /etc/dlut-deploy/trusted-root.jsonl "* &&
+     $args == *" --predicate-type https://slsa.dev/provenance/v1 "* &&
+     $args == *" --deny-self-hosted-runners "* ]] || return 1
+  sha256sum < "$3" | cmp -s - "$5"
+}
+
+docker() {
+  printf 'docker %s\n' "$*" >> "$fixture/log"
+  local last=${!#} names="$fixture/names" running="$fixture/running"
+  case "$1" in
+    load) gzip -dc "$last" > "$fixture/loaded" ;;
+    image)
+      if [[ $2 == rm ]]; then return 0; fi
+      [[ $2 == inspect && $last == "$app:$(<"$fixture/loaded")" ]] || return 1
+      echo "https://github.com/aimmetal-tech/dlut-all-in-one ${last#*:} node"
+      ;;
+    container)
+      case "$2" in
+        ls)
+          if [[ $last == '{{.Image}}' ]]; then
+            local file
+            for file in "$names"/*; do
+              if [[ -f $file ]]; then echo "$app:$(<"$file")"; fi
+            done
+          else
+            ls -1 "$names"
+          fi
+          ;;
+        inspect) echo "$app:$(<"$names/$last")" ;;
+        *) return 1 ;;
+      esac
+      ;;
+    create)
+      [[ " $* " == *" --publish 127.0.0.1:3000:3000 "* &&
+         " $* " == *" --user node "* && " $* " == *" --cap-drop=ALL "* &&
+         " $* " == *" --security-opt=no-new-privileges "* &&
+         " $* " == *" --mount type=volume,src=$app-data,dst=/home/node/.local/share/DLUT-DevZone-AIO "* ]] || return 1
+      echo "${last#*:}" | tee "$names/${last#*:}"
+      ;;
+    rename)
+      [[ ! -e $names/$3 ]] || return 1
+      mv "$names/$2" "$names/$3"
+      ;;
+    stop) cmp -s "$names/$last" "$running" && rm "$running" ;;
+    start) [[ ! -e $running ]] && cp "$names/$last" "$running" ;;
+    rm)
+      if [[ $2 == -f ]]; then
+        # 按容器 ID 清理已改名的失败候选。
+        local target
+        target=$(grep -lFx "$last" "$names"/*) || return 1
+        if cmp -s "$target" "$running"; then rm "$running"; fi
+        rm "$target"
+      else
+        rm "$names/$last"
+      fi
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+sleep() { :; }
+curl() {
+  [[ ${!#} == http://127.0.0.1:3000/api/health && $(<"$fixture/running") != "$unhealthy" ]] || return 1
+  echo '{"ok":true}'
+}
+
+# 不把 main 放在 if/! 条件中，避免 Bash 隐式禁用脚本内部的 errexit。
+invoke() {
+  local expect=$1 command=$2 unhealthy=${3:-} rc
+  : > "$fixture/log"
+  set +e
+  (
+    set -e
+    source scripts/deploy.sh
+    export XDG_RUNTIME_DIR="$fixture/run" SSH_ORIGINAL_COMMAND="$command"
+    preflight() { echo linux/amd64; }
+    main
+  ) < "$fixture/packet" > "$fixture/out" 2>&1
+  rc=$?
+  set -e
+  if [[ $expect == ok && $rc != 0 || $expect == reject && $rc == 0 ]]; then
+    fail "命令 $command 预期 $expect，实际退出码 $rc"
+  fi
+}
+
+packet "$first"
+# 用真实发送脚本接入模拟 SSH，确保客户端和服务端对输入帧的约定一致。
+mkdir "$fixture/bin" "$fixture/release"
+cat > "$fixture/bin/ssh" <<'MOCK'
+#!/bin/bash
+set -eu
+[[ " $* " == *" StrictHostKeyChecking=yes "* && " $* " == *" deploy@localhost "* ]]
+[[ ! -v PRIVATE_KEY && ! -v SSH_KNOWN_HOSTS ]]
+case "${!#}" in
+  check) echo linux/arm64 ;;
+  "release $GITHUB_SHA") cat ;;
+  *) exit 1 ;;
+esac
+MOCK
+chmod +x "$fixture/bin/ssh"
+cp "$fixture/bundle" "$fixture/release/bundle.jsonl"
+cp "$fixture/image" "$fixture/release/image.tar.gz"
+(
+  sender=$PWD/scripts/dispatch-deploy.sh
+  cd "$fixture"
+  export PATH="$fixture/bin:/usr/bin:/bin" GITHUB_OUTPUT="$fixture/outputs" GITHUB_SHA="$first"
+  export SERVER_PORT=22 SERVER_HOST=localhost PRIVATE_KEY=test SSH_KNOWN_HOSTS=test
+  bash "$sender" check
+  grep -Fxq 'runner=ubuntu-24.04-arm' "$GITHUB_OUTPUT"
+  bash "$sender" release > "$fixture/from-client"
+  cmp "$fixture/packet" "$fixture/from-client"
+)
+invoke ok check
+[[ $(<"$fixture/out") == linux/amd64 ]] || fail "架构输出错误"
+for invalid in '' 'docker ps' 'release main' "release $first extra" "release $first; true"; do
+  invoke reject "$invalid"
+  [[ ! -s $fixture/log ]] || fail "非法命令进入发布流程"
+done
+
+printf 'tampered' >> "$fixture/packet"
+invoke reject "release $first"
+[[ $(<"$fixture/log") == verify ]] || fail "验签失败后仍执行 Docker"
+printf '100\ntruncated' > "$fixture/packet"
+invoke reject "release $first"
+[[ ! -s $fixture/log ]] || fail "截断的证明进入验签流程"
+
+packet "$first"
+invoke reject "release $first" "$first"
+[[ ! -e $fixture/running && ! -e $fixture/names/$expected_app ]] || fail "首次发布失败后候选容器仍存在"
+invoke ok "release $first"
+packet "$second"
+invoke ok "release $second"
+[[ $(<"$fixture/running") == "$second" && $(<"$fixture/names/$expected_app-previous") == "$first" ]] ||
+  fail "正常发布没有保留上一版"
+
+packet "$third"
+invoke reject "release $third" "$third"
+grep -Fxq "docker image rm $expected_app:$third" "$fixture/log" || fail "失败版本的镜像没有清理"
+if grep -Fxq "docker image rm $expected_app:$second" "$fixture/log"; then fail "回滚版本被误删"; fi
+[[ $(<"$fixture/running") == "$second" && $(<"$fixture/names/$expected_app") == "$second" ]] ||
+  fail "健康检查失败后未恢复旧容器"
+echo '部署模拟测试通过'
