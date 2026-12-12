@@ -19,8 +19,13 @@
   --color-danger: #b91c1c;
 }
 
+/* 浏览器已预留滚动条空间。覆盖 TDesign 锁滚动时的宽度补偿，保留 overflow-y。 */
+@supports (scrollbar-gutter: stable) {
+  :root { scrollbar-gutter: stable; }
+  :root > body { width: auto; }
+}
+
 :root {
-  scrollbar-gutter: stable;
   --td-font-family: var(--font-sans);
   --td-font-family-medium: var(--font-sans);
   --td-text-color-primary: var(--color-ink);
