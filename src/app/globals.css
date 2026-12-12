@@ -107,7 +107,7 @@ input[type=search]::-webkit-search-cancel-button { display: none; }
 .nav-target:focus-visible { outline-offset: -3px; }
 .nav-drawer .t-drawer__body { padding: 0; display: flex; flex-direction: column; }
 .campus-lineart {
-  height: clamp(0px, 100dvh - 728px, 130px);
+  height: clamp(0px, 100dvh - 776px, 130px);
   background: url("/campus.svg") center bottom / 100% auto no-repeat;
   mask-image: linear-gradient(transparent, black 20px);
 }

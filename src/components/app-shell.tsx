@@ -9,7 +9,7 @@ import { Button, Drawer, Layout, Menu } from "tdesign-react/lib";
 import {
   ArrowRightUpIcon, BookOpenIcon, CalendarIcon, CloseIcon, CreditcardIcon, EducationIcon, HomeIcon,
   InstitutionIcon, LocationIcon, MenuFoldIcon, MenuUnfoldIcon,
-  NotificationIcon, TaskCheckedIcon, TaskIcon, UsergroupIcon, ViewListIcon,
+  NotificationIcon, TaskCheckedIcon, TaskIcon, UsergroupIcon, ViewListIcon, ViewModuleIcon,
 } from "tdesign-icons-react";
 import icon from "@/app/icon.svg";
 import { services, studentHome, portalHome } from "./service-links";
@@ -25,6 +25,7 @@ const groups = [
   ] },
   { title: "个人生活", items: [
     { ...services.affairs, icon: UsergroupIcon },
+    { ...services.affairsApps, icon: ViewModuleIcon },
     { ...services.door, icon: CreditcardIcon },
   ] },
   { title: "常用网站", items: [

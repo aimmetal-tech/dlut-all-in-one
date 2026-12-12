@@ -69,6 +69,34 @@ export class SchoolConnection {
     return this.visit(url, true, { body, headers });
   }
 
+  async postAffairs(action:
+    | { role: string }
+    | { path: "appManagement/getAllAppInfo" | "CollectAppManagement/insert" | "CollectAppManagement/delete"; body: object },
+  ) {
+    if (this.origin !== affairs) throw new CampusError("学工应用仅支持智慧学工连接。");
+    await this.connect();
+    const response = "role" in action
+      ? await this.postForm("/tryLoginUserInfo?priority=token", new URLSearchParams(), {
+          // 学工公共客户端按业务和角色返回当前用户的应用权限。
+          "Content-Type": "application/x-www-form-urlencoded", Referer: affairs + "/",
+          gatewayAppId: "ly-sm", loginUserRoleIds: action.role,
+        })
+      : await this.visit(new URL("/api/zhxg-fwgl/" + action.path, affairs), true, {
+          headers: { "Content-Type": "application/json;charset=UTF-8", Referer: affairs + "/" },
+          body: JSON.stringify(action.body),
+        });
+    if ([302, 401, 403].includes(response.status)) throw new CampusError("智慧学工会话失效，请重新加载。", 401);
+    if (!response.ok) throw new CampusError(`智慧学工返回 HTTP ${response.status}，请稍后再试。`);
+    const result = await response.json();
+    if ("role" in action) {
+      if (!result?.meta?.success) throw new CampusError("智慧学工会话失效，请重新加载。", 401);
+    } else if (result?.code !== 200) {
+      if ([401, 403].includes(result?.code)) throw new CampusError("智慧学工会话失效，请重新加载。", 401);
+      throw new CampusError("智慧学工未能完成请求，请刷新应用。");
+    }
+    return result.data;
+  }
+
   async querySchedule(resource: "timetable-layout" | "datum", body: object) {
     if (this.origin !== teaching) throw new CampusError("课表仅支持教务连接。");
     await this.connect();

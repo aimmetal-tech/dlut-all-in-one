@@ -10,7 +10,7 @@ export default async function Login({ searchParams }: {
   const params = new URLSearchParams();
   if (source === "campus" || source === "courses") params.set("source", source);
   if (typeof q === "string" && q) params.set("q", q);
-  const home = typeof back === "string" && /^\/(course-table|courses|program|affairs|doors)(\?|$)/.test(back)
+  const home = typeof back === "string" && /^\/(course-table|courses|program|affairs|affairs-apps|doors)(\?|$)/.test(back)
     ? back : params.size ? `/?${params}` : "/";
   return (
     <div className="mx-auto w-full max-w-[420px] pt-4 sm:pt-[min(9vh,100px)]">

@@ -4,6 +4,7 @@ import { affairs, affairsLogin, CampusError, SchoolConnection, teaching, teachin
 import { searchCourses } from "@/lib/campus/courses";
 import { getProgram } from "@/lib/campus/program";
 import { getAffairs } from "@/lib/campus/affairs";
+import { getAffairsApps, setAffairsFavorite } from "@/lib/campus/affairs-apps";
 import { getStudentProfile } from "@/lib/campus/profile";
 import { getTimetable } from "@/lib/campus/timetable";
 
@@ -12,24 +13,29 @@ export const runtime = "nodejs";
 const sessions = new WeakMap<CookieJar, Map<string, SchoolConnection>>();
 const headers = { "Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin" };
 
-export async function GET(req: Request, { params }: { params: Promise<{ view: string }> }) {
+async function handle(req: Request, { params }: { params: Promise<{ view: string }> }) {
   const error = (message: string, status: number) => Response.json({ error: message }, { status, headers });
   if (!permitted(req)) return error("仅允许从本机工具箱访问。", 403);
   const { view } = await params;
-  if (!["courses", "course-table", "program", "affairs", "profile"].includes(view)) return error("未知服务。", 404);
-  const origin = view === "affairs" ? affairs : teaching;
+  if (!["courses", "course-table", "program", "affairs", "affairs-apps", "profile"].includes(view)) return error("未知服务。", 404);
+  const write = req.method === "PATCH";
+  if (write && view !== "affairs-apps") return error("该服务仅支持查询。", 405);
+  if (write && !req.headers.get("content-type")?.startsWith("application/json")) return error("请求格式错误。", 415);
+  const origin = view === "affairs" || view === "affairs-apps" ? affairs : teaching;
   try {
     const jar = await localSession.schoolSession();
     if (!jar) return error("请先使用大工统一身份认证登录。", 401);
     const connections = sessions.get(jar) ?? new Map<string, SchoolConnection>();
     sessions.set(jar, connections);
     const school = connections.get(origin) ?? new SchoolConnection(
-      jar, origin, view === "affairs" ? affairsLogin : teachingLogin,
+      jar, origin, origin === affairs ? affairsLogin : teachingLogin,
     );
     connections.set(origin, school);
     const query = new URL(req.url).searchParams;
     const refresh = req.headers.get("x-campus-refresh") === "1";
-    const request = view === "courses" ? searchCourses(school, query, refresh)
+    const request = write ? setAffairsFavorite(school, await req.json().catch(() => null))
+      : view === "affairs-apps" ? getAffairsApps(school, refresh)
+      : view === "courses" ? searchCourses(school, query, refresh)
       : view === "course-table" ? getTimetable(school, query, refresh)
       : view === "profile" ? getStudentProfile(school, refresh)
       : view === "program" ? getProgram(school, refresh) : getAffairs(school, query, refresh);
@@ -51,3 +57,5 @@ export async function GET(req: Request, { params }: { params: Promise<{ view: st
     return error("暂时无法读取学校数据。", 502);
   }
 }
+
+export { handle as GET, handle as PATCH };

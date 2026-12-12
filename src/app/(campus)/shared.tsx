@@ -10,7 +10,7 @@ export function PageHeading({ title, original, children }: { title: string; orig
   return (
     <div className="mb-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 max-sm:mb-3">
       <h1 className="section-title">{title}</h1>
-      <div className="flex items-center gap-4 text-sm text-brand">
+      <div className="flex flex-wrap items-center gap-4 text-sm text-brand max-sm:gap-3">
         {children}
         <a href={original} className="hover:underline" target="_blank" rel="noopener noreferrer">查看原站 ↗</a>
       </div>
@@ -62,7 +62,7 @@ export function useCampusData<T>() {
       <p role="alert" className="font-medium">{current.error}</p>
       {showVpn && (
         <p className="mt-2 text-sm text-muted">
-          {path === "/affairs"
+          {path === "/affairs" || path === "/affairs-apps"
             ? "校外可从 WebVPN 的「校内资源快速通道」进入智慧学工。"
             : "校外可从 WebVPN 的「校园门户」进入教务系统。"}
         </p>
@@ -81,7 +81,10 @@ export function useCampusData<T>() {
   ) : null;
   // 翻页时沿用上一屏的参数和内容，等新结果到达后一起替换。
   const shownParams = updating ? new URLSearchParams(result.url.split("?")[1]) : params;
-  return { data: result?.data, params: shownParams, state, updating, refreshButton };
+  function replaceData(data: T) {
+    setResult(previous => previous === current ? { url, revision, data } : previous);
+  }
+  return { data: result?.data, params: shownParams, state, updating, refreshButton, replaceData };
 }
 
 export function updateQuery(params: URLSearchParams) {

@@ -8,3 +8,4 @@
 ## 个人生活
 
 1. 门禁：http://menjin.dlut.edu.cn/
+2. [智慧学工 · 学工应用](http://dutxg.dlut.edu.cn/#/index/xgApp)（校内 HTTP，校外通过 [WebVPN](https://webvpn.dlut.edu.cn/) 的「校内资源快速通道」进入智慧学工）
