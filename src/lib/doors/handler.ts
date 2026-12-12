@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { CookieJar } from "tough-cookie";
 import { permitted } from "../auth/http.ts";
 import { CampusError } from "../campus/connection.ts";
-import type { AccessRow, DoorAction, withDoorPage } from "./platform.ts";
+import type { AccessRow, DoorAction, withDoorPanel } from "./platform.ts";
 import type { DoorDevice } from "./types.ts";
 
 const headers = { "Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin" };
@@ -20,7 +20,7 @@ function publish(state: State, rows: AccessRow[]): DoorDevice[] {
   state.expires = Date.now() + 5 * 60_000;
   return rows.map(row => {
     const id = randomUUID();
-    state.references.set(id, row);
+    state.references.set(id, { ...row });
     const { name, online, pinned, canPin, canOpen } = row;
     return { id, name, online, pinned, canPin, canOpen };
   });
@@ -39,7 +39,7 @@ function parseAction(method: string, body: unknown): { id: string; action: DoorA
   throw new CampusError("请选择有效的门禁操作并确认。", 400);
 }
 
-export function createDoorHandler(getSession: () => Promise<CookieJar | null>, visit: typeof withDoorPage) {
+export function createDoorHandler(getSession: () => Promise<CookieJar | null>, visit: typeof withDoorPanel) {
   const states = new WeakMap<CookieJar, State>();
   return async function handle(req: Request) {
     if (!permitted(req)) return error("仅允许从本机工具箱访问。", 403);
@@ -99,7 +99,8 @@ export function createDoorHandler(getSession: () => Promise<CookieJar | null>, v
             latest = await panel.refresh();
           }
           await checkSession();
-          if (latest.find(item => item.code === device.code)?.pinned !== action.pinned) {
+          const updated = latest.filter(item => item.code === device.code);
+          if (updated.length !== 1 || updated[0].name !== selected.name || updated[0].pinned !== action.pinned) {
             throw new CampusError("置顶状态尚未同步，请刷新设备核对。", 409);
           }
           return Response.json({ devices: publish(state, latest) }, { headers });
@@ -109,7 +110,7 @@ export function createDoorHandler(getSession: () => Promise<CookieJar | null>, v
       }
     } catch (cause) {
       if (cause instanceof CampusError) return error(cause.message, cause.status);
-      // 浏览器异常可能带有私有页面地址，不将原始错误返回给客户端。
+      // 上游异常可能带有凭据，不将原始错误返回给客户端。
       if (req.method === "POST") return error("无法确认开门结果，请核对现场状态，未自动重试。", 502);
       return error("无法读取门禁平台，请检查校园网连接并刷新。", 502);
     }

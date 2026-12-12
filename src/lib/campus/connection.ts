@@ -20,7 +20,7 @@ export class CampusError extends Error {
 
 // 各业务站独立维护内存会话，统一认证 Cookie 只发给认证中心。
 export class SchoolConnection {
-  private jar = new CookieJar();
+  protected readonly jar = new CookieJar();
   private sso: CookieJar;
   private origin: string;
   private entry: string;
@@ -34,7 +34,7 @@ export class SchoolConnection {
     this.request = request;
   }
 
-  private async visit(url: URL, json: boolean) {
+  private async visit(url: URL, json: boolean, form?: { headers: Record<string, string>; body: URLSearchParams }) {
     const cas = url.origin === signIn.origin;
     if (url.username || url.password || (cas ? url.pathname !== signIn.pathname : url.origin !== this.origin)) {
       throw new CampusError("学校返回了非预期地址，已停止访问。");
@@ -46,10 +46,16 @@ export class SchoolConnection {
       "Accept-Language": "zh-CN,zh;q=0.9",
     });
     if (json) headers.set("X-Requested-With", "XMLHttpRequest");
+    if (form) {
+      for (const [key, value] of Object.entries(form.headers)) headers.set(key, value);
+      headers.set("Origin", this.origin);
+      headers.set("Referer", new URL(this.entry, this.origin).href);
+    }
     const cookies = jar.getCookieStringSync(url);
     if (cookies) headers.set("Cookie", cookies);
     const response = await this.request(url, {
       cache: "no-store", redirect: "manual", headers, signal: AbortSignal.timeout(15000),
+      ...(form && { method: "POST", body: form.body }),
     });
     for (const cookie of response.headers.getSetCookie()) {
       jar.setCookieSync(cookie, url, { ignoreError: true });
@@ -57,7 +63,13 @@ export class SchoolConnection {
     return response;
   }
 
-  async loginCallback(location: string | null) {
+  protected postForm(path: string, body: URLSearchParams, headers: Record<string, string>) {
+    const url = new URL(path, this.origin);
+    if (url.origin !== this.origin) throw new CampusError("业务请求地址不匹配。");
+    return this.visit(url, true, { body, headers });
+  }
+
+  private async loginCallback(location: string | null) {
     const url = URL.parse(location ?? "", this.origin);
     const callback = URL.parse(url?.searchParams.get("service") ?? "");
     const path = this.origin === affairs ? "/shiro-cas" : this.origin === accessOrigin ? accessEntry : teachingLogin;
