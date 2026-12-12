@@ -101,7 +101,7 @@ export function Pager({ page, pages }: { page: number; pages: number }) {
   return (
     <nav aria-label="分页" className="mt-6 flex flex-wrap items-center justify-center gap-3 text-sm">
       <Button tag="button" theme="default" variant="outline" disabled={page <= 1} onClick={() => jump(page - 1)}>
-        <ChevronLeftIcon size={15} />上一页
+        <span className="flex items-center"><ChevronLeftIcon size={15} aria-hidden />上一页</span>
       </Button>
       <form key={page} className="flex items-center gap-2 text-muted" onSubmit={e => {
         e.preventDefault();
@@ -112,7 +112,7 @@ export function Pager({ page, pages }: { page: number; pages: number }) {
         / {pages}
       </form>
       <Button tag="button" theme="default" variant="outline" disabled={page >= pages} onClick={() => jump(page + 1)}>
-        下一页<ChevronRightIcon size={15} />
+        <span className="flex items-center">下一页<ChevronRightIcon size={15} aria-hidden /></span>
       </Button>
     </nav>
   );
