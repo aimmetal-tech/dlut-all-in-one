@@ -76,6 +76,7 @@ export default function NoticeBoard({ feeds }: { feeds: Feed[] }) {
   const active = source === "campus" || source === "courses" ? source : "all";
   const query = params.get("q") ?? "";
   const [archive, setArchive] = useState<Feed[] | null>();
+  const [outgoing, setOutgoing] = useState<Notice>();
   const list = useRef<HTMLUListElement>(null);
   const previewKey = params.get("notice");
 
@@ -96,6 +97,7 @@ export default function NoticeBoard({ feeds }: { feeds: Feed[] }) {
   const waiting = archive === undefined && requested > 1;
   const visible = waiting ? [] : notices.slice((page - 1) * pageSize, page * pageSize);
   const selected = visible.find(n => noticeKey(n) === previewKey);
+  const preview = selected ?? outgoing;
   const state = new URLSearchParams();
   if (active !== "all") state.set("source", active);
   if (query) state.set("q", query);
@@ -118,6 +120,7 @@ export default function NoticeBoard({ feeds }: { feeds: Feed[] }) {
   }
 
   function open(item: Notice) {
+    setOutgoing(undefined);
     const search = new URLSearchParams(state);
     search.set("notice", noticeKey(item));
     navigate(search, !selected);
@@ -125,8 +128,9 @@ export default function NoticeBoard({ feeds }: { feeds: Feed[] }) {
 
   function close() {
     const row = list.current?.querySelector<HTMLButtonElement>('[aria-expanded="true"]');
+    if (window.matchMedia("(prefers-reduced-motion: no-preference)").matches) setOutgoing(selected);
     navigate(state);
-    requestAnimationFrame(() => row?.focus());
+    requestAnimationFrame(() => row?.focus({ preventScroll: true }));
   }
 
   function jump(n: number) {
@@ -143,10 +147,21 @@ export default function NoticeBoard({ feeds }: { feeds: Feed[] }) {
   useEffect(() => {
     if (!selectedUrl) return;
     const panel = document.getElementById("notice-board")!;
-    panel.scrollIntoView({ block: "start" });
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    panel.scrollIntoView({ block: "start", behavior: reduced ? "instant" : "smooth" });
     panel.querySelector<HTMLElement>(".notice-preview")?.focus({ preventScroll: true });
-    const row = list.current?.querySelector('[aria-expanded="true"]');
-    if (row && list.current?.clientHeight) row.scrollIntoView({ block: "nearest" });
+    const feed = list.current!;
+    const row = feed.querySelector('[aria-expanded="true"]')!;
+    // 分栏收窄时标题会换行，只滚动列表，避免打断外层页面的平滑定位。
+    const observer = new ResizeObserver(() => {
+      if (!feed.clientHeight) return;
+      const bounds = feed.getBoundingClientRect();
+      const item = row.getBoundingClientRect();
+      if (item.top < bounds.top) feed.scrollTop += item.top - bounds.top;
+      else if (item.bottom > bounds.bottom) feed.scrollTop += item.bottom - bounds.bottom;
+    });
+    observer.observe(feed);
+    return () => observer.disconnect();
   }, [selectedUrl]);
 
   return (
@@ -169,7 +184,7 @@ export default function NoticeBoard({ feeds }: { feeds: Feed[] }) {
         } />
       ))}
       {archive === null && <p role="alert" className="my-3 text-sm text-muted">历史通知暂时无法加载，当前仅显示最新通知。</p>}
-      <div className={selected ? "notice-split" : undefined} onKeyDown={e => {
+      <div className={selected ? "notice-layout notice-split" : "notice-layout"} onKeyDown={e => {
         if (selected && e.key === "Escape") close();
       }}>
         <div className="notice-feed">
@@ -195,7 +210,13 @@ export default function NoticeBoard({ feeds }: { feeds: Feed[] }) {
           )}
           {archive !== undefined && <Pager page={page} pages={pages} onJump={jump} />}
         </div>
-        {selected && <Preview key={selected.url} item={selected} query={state.size ? `?${state}` : ""} close={close} />}
+        {preview && (
+          <div className="notice-pane" inert={!selected} onAnimationEnd={event => {
+            if (event.target === event.currentTarget && !selected) setOutgoing(undefined);
+          }}>
+            <Preview key={preview.url} item={preview} query={state.size ? `?${state}` : ""} close={close} />
+          </div>
+        )}
       </div>
     </>
   );
