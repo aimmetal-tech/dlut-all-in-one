@@ -120,9 +120,19 @@ export async function downloadAttachment(article: NoticeArticle, id: string, req
   const result = await request(file.url, {
     headers: { Referer: article.url }, redirect: "error", cache: "no-store", signal: AbortSignal.timeout(60_000),
   });
-  if (!result.ok || !result.body || /text\/html/i.test(result.headers.get("content-type") ?? "")) {
+  if (!result.ok || !result.body) {
     await result.body?.cancel();
     throw new Error("附件不可用");
+  }
+  if (/text\/html/i.test(result.headers.get("content-type") ?? "")) {
+    const $ = load(await result.text());
+    if ($("title").text().trim() !== "附件下载" || !$('input[name="codeValue"]').length) {
+      throw new Error("附件不可用");
+    }
+    // 验证码绑定校方浏览器会话，只使用本篇已核验的附件地址，由用户在原站完成验证。
+    return new Response(null, { status: 303, headers: {
+      Location: file.url, "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
+    } });
   }
   const filename = encodeURIComponent(file.name).replace(/'/g, "%27");
   return new Response(result.body, { headers: {

@@ -8,8 +8,7 @@ import { Alert, Button, Empty, Input, Loading, Radio, Tag } from "tdesign-react/
 import { ArrowRightUpIcon, ChatBubbleSmileIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, FullscreenIcon, SearchIcon } from "tdesign-icons-react";
 import { Pager } from "@/app/(campus)/shared";
 import { filterNotices, noticePath, sources, type Feed, type Notice } from "@/lib/notices/feed";
-import type { NoticeArticle } from "@/lib/notices/article";
-import NoticeContent from "./notice-content";
+import NoticeContent, { useNoticeArticle } from "./notice-content";
 
 const pageSize = 10;
 const filters = [
@@ -23,17 +22,8 @@ function noticeKey(item: Notice) {
 }
 
 function Preview({ item, query, close }: { item: Notice; query: string; close: () => void }) {
-  const [article, setArticle] = useState<NoticeArticle | null>();
   const path = noticePath(item.url);
-  useEffect(() => {
-    if (!path) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    siteFetch("/api" + path, { signal }).then(res => res.ok ? res.json() : null)
-      .then(data => { if (!signal.aborted) setArticle(data); })
-      .catch(() => { if (!signal.aborted) setArticle(null); });
-    return () => controller.abort();
-  }, [path]);
+  const article = useNoticeArticle(path);
 
   return (
     <section className="notice-preview" aria-label="通知预览" tabIndex={-1}>

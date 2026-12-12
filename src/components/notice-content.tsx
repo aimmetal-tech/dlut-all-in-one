@@ -1,10 +1,25 @@
 "use client";
 
-import { createElement, type ReactNode } from "react";
+import { createElement, useEffect, useState, type ReactNode } from "react";
 import { ArrowRightUpIcon, DownloadIcon, FileIcon } from "tdesign-icons-react";
 import type { NoticeArticle, NoticeNode } from "@/lib/notices/article";
 import { sources } from "@/lib/notices/feed";
+import { siteFetch } from "@/lib/site/navigation";
 import styles from "./notice-content.module.css";
+
+export function useNoticeArticle(path: string | null) {
+  const [article, setArticle] = useState<NoticeArticle | null>();
+  useEffect(() => {
+    if (!path) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    siteFetch("/api" + path, { signal }).then(res => res.ok ? res.json() : null)
+      .then(data => { if (!signal.aborted) setArticle(data); })
+      .catch(() => { if (!signal.aborted) setArticle(null); });
+    return () => controller.abort();
+  }, [path]);
+  return article;
+}
 
 function renderNode(node: NoticeNode, key: number): ReactNode {
   if (typeof node === "string") return node;
@@ -31,10 +46,31 @@ function renderNode(node: NoticeNode, key: number): ReactNode {
   }, children);
 }
 
-export default function NoticeContent({ article, compact = false }: { article: NoticeArticle; compact?: boolean }) {
+export function NoticeAttachmentList({ article }: { article: NoticeArticle }) {
+  return (
+    <ul className="divide-y divide-line rounded-lg border border-line bg-subtle">
+      {article.attachments.map(file => (
+        <li key={file.id} className="flex items-center gap-2.5 px-3 py-2.5 text-sm">
+          <FileIcon size={18} aria-hidden className="shrink-0 text-muted" />
+          <span className="min-w-0 flex-1 wrap-anywhere">{file.name}</span>
+          <a className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-control bg-surface px-2.5 text-brand hover:border-brand"
+            href={`/api/notices/${article.source}/${article.id}?file=${encodeURIComponent(file.id)}`}
+            target="_blank" rel="noopener noreferrer" title="如需验证码，请在学校页面完成验证"
+            aria-label={`下载 ${file.name}（如需验证将打开学校页面）`}>
+            <DownloadIcon size={16} aria-hidden />下载
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export default function NoticeContent({ article, compact = false, showAttachments = true }: {
+  article: NoticeArticle; compact?: boolean; showAttachments?: boolean;
+}) {
   const Heading = compact ? "h3" : "h1";
   const Section = compact ? "h4" : "h2";
-  const { source, id, title, date, url, body, attachments, stale } = article;
+  const { source, title, date, url, body, attachments, stale } = article;
   return (
     <article className="min-w-0 text-ink">
       <header className="border-b border-line pb-4">
@@ -57,22 +93,10 @@ export default function NoticeContent({ article, compact = false }: { article: N
       {body.length > 0 && (
         <div className={`${styles.body} ${compact ? "text-[15px]" : "text-base"}`}>{body.map(renderNode)}</div>
       )}
-      {attachments.length > 0 && (
+      {showAttachments && attachments.length > 0 && (
         <section className="mt-6">
           <Section className="mb-2 text-base font-semibold">附件</Section>
-          <ul className="divide-y divide-line rounded-lg border border-line bg-subtle">
-            {attachments.map(file => (
-              <li key={file.id} className="flex items-center gap-2.5 px-3 py-2.5 text-sm">
-                <FileIcon size={18} aria-hidden className="shrink-0 text-muted" />
-                <span className="min-w-0 flex-1 wrap-anywhere">{file.name}</span>
-                <a className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-control bg-surface px-2.5 text-brand hover:border-brand"
-                  href={`/api/notices/${source}/${id}?file=${encodeURIComponent(file.id)}`}
-                  download={file.name} aria-label={`下载 ${file.name}`}>
-                  <DownloadIcon size={16} aria-hidden />下载
-                </a>
-              </li>
-            ))}
-          </ul>
+          <NoticeAttachmentList article={article} />
         </section>
       )}
     </article>

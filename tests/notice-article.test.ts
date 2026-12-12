@@ -56,6 +56,19 @@ test("下载使用原始文件名和响应字节，原站错误页不会被当�
     new Response("<html>校验失败</html>", { headers: { "content-type": "text/html;charset=UTF-8" } })), /附件不可用/);
 });
 
+test("校方要求手动验证时只打开当前附件的学校入口，不使用 HTML 给出的地址", async () => {
+  const article = parseArticle(html, ref);
+  const response = await downloadAttachment(article, "example-id", async () => new Response(
+    '<title>附件下载</title><h1>请输入验证码下载附件</h1><input name="codeValue"><a href="https://example.org/">下载</a>',
+    { headers: { "content-type": "text/html;charset=UTF-8", "set-cookie": "JSESSIONID=mock" } },
+  ));
+  assert.equal(response.status, 303);
+  assert.equal(response.headers.get("Location"), article.attachments[0].url);
+  assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+  assert.equal(response.headers.has("Set-Cookie"), false);
+  assert.equal(response.headers.has("Content-Disposition"), false);
+});
+
 test("正文并发请求合并，十分钟过期后失败回退，首次失败不缓存", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: 1000 });
   let calls = 0;

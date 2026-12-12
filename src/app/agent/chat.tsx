@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Dialog, Loading } from "tdesign-react/lib";
-import { ArrowUpIcon, ChatAddIcon, DownloadIcon, RefreshIcon, StopIcon } from "tdesign-icons-react";
+import { ArrowUpIcon, AttachIcon, ChatAddIcon, ChevronRightIcon, RefreshIcon, StopIcon } from "tdesign-icons-react";
 import { siteFetch } from "@/lib/site/navigation";
 import { questionLimit, type ChatEvent, type Citation, type Conversation, type SavedTurn } from "@/lib/agent/chat";
+import CitationPreview from "./citation-preview";
 import styles from "./chat.module.css";
 
 type Turn = SavedTurn & { status?: string; error?: string };
@@ -19,21 +20,17 @@ function Mark() {
   );
 }
 
-function Attachments({ files }: { files: Citation["files"] }) {
-  const links = files.map(file => (
-    <a key={file.href} href={file.href} download={file.name} className={styles.file}>
-      <DownloadIcon size={16} aria-hidden />{file.name}
-    </a>
-  ));
-  return files.length <= 1 ? links : (
-    <details className={styles.attachments}>
-      <summary>{files.length} 个附件</summary>
-      {links}
-    </details>
-  );
-}
+function Answer({ turn, selected, open }: {
+  turn: Turn; selected?: Citation; open: (item: Citation, trigger: HTMLButtonElement) => void;
+}) {
+  function trigger(source: Citation) {
+    return {
+      "aria-expanded": selected === source,
+      "aria-controls": selected === source ? "citation-preview" : undefined,
+      onClick: (event: React.MouseEvent<HTMLButtonElement>) => open(source, event.currentTarget),
+    };
+  }
 
-function Answer({ turn }: { turn: Turn }) {
   return (
     <div className={styles.answer}>
       <Mark />
@@ -44,8 +41,8 @@ function Answer({ turn }: { turn: Turn }) {
             {turn.answer.split(/(\[\d+\])/g).map((part, i) => {
               if (i % 2 === 0) return part;
               const source = turn.sources.find(item => item.number === Number(part.slice(1, -1)));
-              return source && <a key={i} href={source.href} className={styles.number} target="_blank"
-                rel="noopener noreferrer" title={source.title} aria-label={`引用 ${source.number}，${source.title}`}>{source.number}</a>;
+              return source && <button key={i} type="button" className={styles.number} {...trigger(source)}
+                title={source.title} aria-label={`引用 ${source.number}，${source.title}`}>{source.number}</button>;
             })}
           </p>
         )}
@@ -54,13 +51,15 @@ function Answer({ turn }: { turn: Turn }) {
           <ol className={styles.sources} aria-label="引用通知">
             {turn.sources.map(source => (
               <li key={source.number}>
-                <a className={styles.source} href={source.href} target="_blank" rel="noopener noreferrer">
+                <button className={styles.source} type="button" {...trigger(source)}>
                   <span className={styles.number}>{source.number}</span>
                   <span className="font-medium">{source.title}</span>
-                  <time dateTime={source.date}>{source.date}</time>
-                  {source.snippet && <span className={styles.snippet}>{source.snippet}</span>}
-                </a>
-                <Attachments files={source.files} />
+                  <span className={styles.meta}>
+                    <time dateTime={source.date}>{source.date}</time>
+                    {source.files.length > 0 && <span><AttachIcon aria-hidden size={15} />{source.files.length} 个附件</span>}
+                  </span>
+                  <ChevronRightIcon size={17} aria-hidden />
+                </button>
               </li>
             ))}
           </ol>
@@ -76,6 +75,8 @@ export default function Chat({ available }: { available: boolean }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState<"GET" | "POST" | "DELETE" | null>("GET");
   const [notice, setNotice] = useState("");
+  const [selected, setSelected] = useState<Citation>();
+  const opener = useRef<HTMLButtonElement>(null);
   const [confirming, setConfirming] = useState(false);
   const current = useRef<AbortController | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -110,6 +111,7 @@ export default function Chat({ available }: { available: boolean }) {
     current.current = controller;
     setBusy("GET");
     setNotice(message);
+    setSelected(undefined);
     setConversation(undefined);
     setDraft(undefined);
     try {
@@ -144,6 +146,7 @@ export default function Chat({ available }: { available: boolean }) {
       if (!response.ok) throw new Error();
       const result: Conversation = await response.json();
       if (controller.signal.aborted) return;
+      setSelected(undefined);
       setConversation(result);
       setText("");
       setDraft(undefined);
@@ -165,6 +168,7 @@ export default function Chat({ available }: { available: boolean }) {
     if (!repeat) setText("");
     // 只有重新生成已保存的最后一轮才替换原回答。中断的新问题仍按首次提问提交。
     const retry = repeat && !draft;
+    if (retry && selected && conversation.turns.at(-1)?.sources.includes(selected)) setSelected(undefined);
     let turn: Turn = { question, answer: "", sources: [], status: "正在检索通知…" };
     function update(change: Partial<Turn>) {
       if (current.current !== controller) return;
@@ -226,9 +230,28 @@ export default function Chat({ available }: { available: boolean }) {
     }
   }
 
+  function closePreview() {
+    setSelected(undefined);
+    requestAnimationFrame(() => opener.current?.focus({ preventScroll: true }));
+  }
+
+  function preview(source: Citation, trigger: HTMLButtonElement) {
+    if (selected === source) {
+      setSelected(undefined);
+      return;
+    }
+    opener.current = trigger;
+    const top = trigger.getBoundingClientRect().top;
+    setSelected(source);
+    // 分栏收窄时正文会重新换行，让正在阅读的引用留在原位置。
+    if (!selected) requestAnimationFrame(() => {
+      if (log.current && trigger.isConnected) log.current.scrollTop += trigger.getBoundingClientRect().top - top;
+    });
+  }
+
   if (!conversation) return (
-    <section className={styles.chat} data-empty="true" aria-label="智能助手" aria-busy={!!busy}>
-      <div className="flex flex-col items-center gap-3">
+    <section className={styles.workspace} aria-label="智能助手" aria-busy={!!busy}>
+      <div className={`${styles.chat} items-center`} data-empty="true">
         {notice && <p className="text-sm text-secondary" role="alert">{notice}</p>}
         {busy ? <Loading text="正在加载对话…" size="small" /> : (
           <button type="button" className="text-sm text-brand" onClick={() => void load()}>重新加载</button>
@@ -241,57 +264,65 @@ export default function Chat({ available }: { available: boolean }) {
     ? [...(draft.retry ? conversation.turns.slice(0, -1) : conversation.turns), draft]
     : conversation.turns;
   const empty = !turns.length;
+  const sources = selected && turns.find(turn => turn.sources.includes(selected))?.sources;
   return (
-    <section className={styles.chat} data-empty={empty} aria-label="智能助手">
-      <header className={styles.heading}>
-        {empty && <Mark />}
-        <h1>{empty ? "想查什么通知？" : "智能助手"}</h1>
+    <section className={styles.workspace} aria-label="智能助手" onKeyDown={event => {
+      if (event.key === "Escape" && selected && !confirming) closePreview();
+    }}>
+      <div className={styles.chat} data-empty={empty}>
+        <header className={styles.heading}>
+          {empty && <Mark />}
+          <h1>{empty ? "想查什么通知？" : "智能助手"}</h1>
+          {!empty && (
+            <button type="button" disabled={!!busy} onClick={() => setConfirming(true)}>
+              <ChatAddIcon aria-hidden size={18} />新对话
+            </button>
+          )}
+        </header>
         {!empty && (
-          <button type="button" disabled={!!busy} onClick={() => setConfirming(true)}>
-            <ChatAddIcon aria-hidden size={18} />新对话
-          </button>
+          <div ref={log} className={styles.log} role="log" aria-label="对话记录" aria-busy={!!busy}
+            onScroll={e => {
+              const el = e.currentTarget;
+              follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+            }}>
+            {turns.map((turn, i) => (
+              <div key={i} className={styles.turn}>
+                <p className={styles.question}>{turn.question}</p>
+                <Answer turn={turn} selected={selected} open={preview} />
+                {available && !busy && i === turns.length - 1 && (
+                  <button type="button" className={styles.retry} onClick={() => submit(turn.question, true)}>
+                    <RefreshIcon aria-hidden size={15} />{turn.error ? "重试" : "重新回答"}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
         )}
-      </header>
-      {!empty && (
-        <div ref={log} className={styles.log} role="log" aria-label="对话记录" aria-busy={!!busy}
-          onScroll={e => {
-            const el = e.currentTarget;
-            follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-          }}>
-          {turns.map((turn, i) => (
-            <div key={i} className={styles.turn}>
-              <p className={styles.question}>{turn.question}</p>
-              <Answer turn={turn} />
-              {available && !busy && i === turns.length - 1 && (
-                <button type="button" className={styles.retry} onClick={() => submit(turn.question, true)}>
-                  <RefreshIcon aria-hidden size={15} />{turn.error ? "重试" : "重新回答"}
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
+        {notice && <p className="text-center text-sm text-secondary" role="alert">{notice}</p>}
+        <form className={styles.composer} onSubmit={e => { e.preventDefault(); void submit(text.trim()); }}>
+          <textarea aria-label="向智能助手提问" rows={empty ? 2 : 1} ref={input} value={text} maxLength={questionLimit}
+            disabled={!available || busy === "DELETE"} placeholder={!available ? "智能助手尚未配置" : empty ? "例如，这学期本科生补退选什么时候结束？" : "继续提问…"}
+            onChange={e => setText(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                if (!busy) void submit(text.trim());
+              }
+            }} />
+          {busy === "POST" ? (
+            <button key="stop" type="button" aria-label="停止回答" title="停止回答" onClick={() => current.current?.abort()}>
+              <StopIcon aria-hidden size={20} />
+            </button>
+          ) : (
+            <button key="send" type="submit" aria-label="发送" title="发送" disabled={!text.trim() || !available || !!busy}>
+              <ArrowUpIcon aria-hidden size={21} />
+            </button>
+          )}
+        </form>
+      </div>
+      {selected && sources && (
+        <CitationPreview source={selected} sources={sources} select={setSelected} close={closePreview} />
       )}
-      {notice && <p className="text-center text-sm text-secondary" role="alert">{notice}</p>}
-      <form className={styles.composer} onSubmit={e => { e.preventDefault(); void submit(text.trim()); }}>
-        <textarea aria-label="向智能助手提问" rows={empty ? 2 : 1} ref={input} value={text} maxLength={questionLimit}
-          disabled={!available || busy === "DELETE"} placeholder={!available ? "智能助手尚未配置" : empty ? "例如，这学期本科生补退选什么时候结束？" : "继续提问…"}
-          onChange={e => setText(e.target.value)}
-          onKeyDown={e => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              if (!busy) void submit(text.trim());
-            }
-          }} />
-        {busy === "POST" ? (
-          <button key="stop" type="button" aria-label="停止回答" title="停止回答" onClick={() => current.current?.abort()}>
-            <StopIcon aria-hidden size={20} />
-          </button>
-        ) : (
-          <button key="send" type="submit" aria-label="发送" title="发送" disabled={!text.trim() || !available || !!busy}>
-            <ArrowUpIcon aria-hidden size={21} />
-          </button>
-        )}
-      </form>
       <Dialog visible={confirming} header="开始新对话" theme="warning" width="min(400px, calc(100vw - 32px))"
         confirmOnEnter={false} closeBtn={false} confirmLoading={busy === "DELETE"}
         focusable={{ defaultFocus: "cancel-button", focusTrap: true, focusTriggerAfterClose: true }}
