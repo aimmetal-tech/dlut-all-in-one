@@ -17,7 +17,7 @@
 |   |-- invite.mjs               # 仅空库签发首次管理员邀请码
 |   |-- setup-server.sh          # 管理员安装受限 SSH 入口与可信根
 |   |-- dispatch-deploy.sh       # GitHub Runner 通过固定主机密钥传送发布包
-|   `-- deploy.sh                # deploy 身份校验来源、切换容器及失败回滚
+|   `-- deploy.sh                # 来源校验、模型配置注入、切换容器及失败回滚
 |-- public/
 |   |-- affairs-icons/           # 智慧学工原站内置 PNG，按分类和图标代码存放
 |   `-- campus.svg               # 侧边栏底部装饰
@@ -85,8 +85,8 @@
 |   |-- site-store.test.ts       # 邀请并发、注册、登录与持久化
 |   |-- site-http.test.ts        # 站点 API 权限和页面返回地址
 |   |-- school-isolation.test.ts # 多人学校会话隔离、请求中途退出
-|   |-- deploy.sh                # 模拟非法命令、证明错误、发布和回滚
-|   |-- image.sh                 # 临时容器健康、权限与卷持久化验证
+|   |-- deploy.sh                # 模拟非法命令、证明错误、模型配置、发布和回滚
+|   |-- image.sh                 # 临时容器健康、权限、无模型启动与卷持久化验证
 |   |-- account.test.ts          # 模拟切回窗口、临时断网、换号和过期
 |   |-- affairs-apps.test.ts     # 学工目录权限、图标缓存和收藏写入校验
 |   |-- notices.test.ts          # 来源合并、分页地址与分栏缓存
@@ -129,6 +129,8 @@ TDesign 组件使用 `tdesign-react/lib`，React 19 适配在 `app-shell.tsx` �
 侧栏「智能助手」和首页「问助手」都进入 `/agent`。桌面和手机共用一个对话框，支持停止、重新回答和新对话。当前对话仅保存在页面内存中，刷新后清空。打开引用时保留当前页面，可继续追问。首页关键词搜索独立运行。
 
 服务端通过 Anthropic Messages 调用模型。`LLM_MODEL` 默认为 `deepseek-flash`，DeepSeek 官方根地址自动使用 `/anthropic/v1/messages`。未配置时助手不可用，普通通知列表和站内搜索照常使用。
+
+生产环境由管理员按[部署说明](docs/DEPLOYMENT.md)安装受限入口及可选的 `/etc/dlut-deploy/agent.env`，仅在创建容器时载入模型配置。构建、测试与健康检查不需要模型密钥。
 
 `POST /api/agent/chat` 只接受已登录工具箱用户的同源请求，不要求登录大工。输入为问题和最近 6 轮问答，按行返回 JSON 状态、回答增量、带来源的完成事件或错误。每次提问先检索，最多执行 5 轮工具调用，从本轮候选中选取最多 5 篇阅读。模型只接收对话和公开资料，服务端根据本轮引用编号生成站内详情、微信原文和经校验的附件入口。不要记录模型密钥、会话或对话正文。
 

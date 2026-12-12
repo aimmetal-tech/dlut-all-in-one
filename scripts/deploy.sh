@@ -12,6 +12,8 @@ app=dlut-devzone-aio
 previous=$app-previous
 repo=aimmetal-tech/dlut-all-in-one
 trusted_root=/etc/dlut-deploy/trusted-root.jsonl
+agent_env=/etc/dlut-deploy/agent.env
+agent_args=()
 work=
 candidate=
 new_image=
@@ -20,11 +22,26 @@ restore=false
 
 fail() { echo "$*" >&2; exit 1; }
 
+check_agent_env() {
+  [[ -e $agent_env || -L $agent_env ]] || return 0
+  [[ -f $agent_env && ! -L $agent_env && -r $agent_env && $(stat -c %u:%a "$agent_env") =~ ^0:[46]40$ ]] ||
+    fail "agent.env 必须由 root 管理，权限为 0640 或 0440，且 deploy 可读"
+  # 不执行文件内容，也不允许覆盖容器启动参数或从宿主环境继承变量。
+  awk -F= '
+    /^$/ || /^#/ { next }
+    /^LLM_(API_KEY|BASE_URL|MODEL)=[^[:space:]]+$/ && !seen[$1]++ { next }
+    { invalid = 1 }
+    END { exit (invalid || !seen["LLM_API_KEY"] || !seen["LLM_BASE_URL"]) }
+  ' "$agent_env" || fail "agent.env 需包含 LLM_API_KEY 和 LLM_BASE_URL，可选 LLM_MODEL，每项一行且不得重复"
+  agent_args=(--env-file "$agent_env")
+}
+
 preflight() {
   [[ $(id -un) == deploy && $EUID != 0 ]] || fail "必须以 deploy 身份运行"
   [[ ! -w /var/run/docker.sock ]] || fail "deploy 可以操作系统 Docker，拒绝继续"
   [[ -S $XDG_RUNTIME_DIR/docker.sock && -O $XDG_RUNTIME_DIR/docker.sock ]] || fail "未找到本人的 Rootless Docker 套接字"
   [[ -s $trusted_root && ! -w $trusted_root ]] || fail "缺少管理员维护的可信根"
+  check_agent_env
   local tool platform security
   for tool in docker gh systemctl loginctl flock ss curl timeout; do
     command -v "$tool" >/dev/null || fail "缺少依赖 $tool"
@@ -125,7 +142,7 @@ release() {
   candidate=$(docker create --label "dlut.service=$app" --restart=unless-stopped \
     --publish 127.0.0.1:3000:3000 --user node --cap-drop=ALL \
     --security-opt=no-new-privileges --mount "type=volume,src=$app-data,dst=/home/node/.local/share/DLUT-DevZone-AIO" \
-    "$image")
+    "${agent_args[@]}" "$image")
   if grep -Fxq "$app" <<<"$containers"; then
     if grep -Fxq "$previous" <<<"$containers"; then
       retired_image=$(docker container inspect -f '{{.Config.Image}}' "$previous")

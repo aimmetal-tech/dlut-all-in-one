@@ -102,20 +102,29 @@ curl() {
 
 # 不把 main 放在 if/! 条件中，避免 Bash 隐式禁用脚本内部的 errexit。
 invoke() {
-  local expect=$1 command=$2 unhealthy=${3:-} rc
+  local expect=$1 requested=$2 unhealthy=${3:-} rc
   : > "$fixture/log"
   set +e
   (
     set -e
     source scripts/deploy.sh
-    export XDG_RUNTIME_DIR="$fixture/run" SSH_ORIGINAL_COMMAND="$command"
-    preflight() { echo linux/amd64; }
+    export XDG_RUNTIME_DIR="$fixture/run" SSH_ORIGINAL_COMMAND="$requested"
+    agent_env="$fixture/agent.env"
+    # 临时文件由测试用户创建，只模拟所有者，权限仍取自文件。
+    stat() {
+      if [[ $2 == %u:%a && $3 == "$agent_env" ]]; then
+        command stat -c "${agent_owner:-0}:%a" "$agent_env"
+      else
+        command stat "$@"
+      fi
+    }
+    preflight() { check_agent_env; echo linux/amd64; }
     main
   ) < "$fixture/packet" > "$fixture/out" 2>&1
   rc=$?
   set -e
   if [[ $expect == ok && $rc != 0 || $expect == reject && $rc == 0 ]]; then
-    fail "命令 $command 预期 $expect，实际退出码 $rc"
+    fail "命令 $requested 预期 $expect，实际退出码 $rc"
   fi
 }
 
@@ -139,7 +148,8 @@ cp "$fixture/image" "$fixture/release/image.tar.gz"
 (
   sender=$PWD/scripts/dispatch-deploy.sh
   cd "$fixture"
-  export PATH="$fixture/bin:/usr/bin:/bin" GITHUB_OUTPUT="$fixture/outputs" GITHUB_SHA="$first"
+  PATH="$fixture/bin:/usr/bin:/bin"
+  export GITHUB_OUTPUT="$fixture/outputs" GITHUB_SHA="$first"
   export SERVER_PORT=22 SERVER_HOST=localhost PRIVATE_KEY=test SSH_KNOWN_HOSTS=test
   bash "$sender" check
   grep -Fxq 'runner=ubuntu-24.04-arm' "$GITHUB_OUTPUT"
@@ -164,8 +174,25 @@ packet "$first"
 invoke reject "release $first" "$first"
 [[ ! -e $fixture/running && ! -e $fixture/names/$expected_app ]] || fail "首次发布失败后候选容器仍存在"
 invoke ok "release $first"
+if grep -Fq -- '--env-file' "$fixture/log"; then fail "无模型配置时仍传入环境文件"; fi
+
 packet "$second"
+printf 'LLM_API_KEY=mock-secret\n' > "$fixture/agent.env"
+chmod 640 "$fixture/agent.env"
+invoke reject check
+printf 'LLM_BASE_URL=https://example.invalid/v1\n' >> "$fixture/agent.env"
+chmod 660 "$fixture/agent.env"
+invoke reject "release $second"
+chmod 640 "$fixture/agent.env"
+agent_owner=1000 invoke reject check
+invoke ok check
+printf 'NODE_OPTIONS=unexpected\n' >> "$fixture/agent.env"
+invoke reject "release $second"
+[[ ! -s $fixture/log && $(<"$fixture/running") == "$first" ]] || fail "无效模型配置仍进入发布"
+printf 'LLM_API_KEY=mock-secret\nLLM_BASE_URL=https://example.invalid\nLLM_MODEL=deepseek-flash\n' > "$fixture/agent.env"
 invoke ok "release $second"
+grep -Fq -- " --env-file $fixture/agent.env " "$fixture/log" || fail "未传入管理员的模型配置"
+if grep -Fq 'mock-secret' "$fixture/log" "$fixture/out"; then fail "模型密钥出现在参数或日志中"; fi
 [[ $(<"$fixture/running") == "$second" && $(<"$fixture/names/$expected_app-previous") == "$first" ]] ||
   fail "正常发布没有保留上一版"
 

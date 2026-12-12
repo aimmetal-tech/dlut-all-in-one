@@ -40,6 +40,13 @@ for (const path of ["/api/auth", "/api/auth/captcha", "/api/campus/profile", "/a
   const result = await fetch(origin + path, { headers: { "Sec-Fetch-Site": "same-origin" } });
   assert.equal(result.status, 401, path);
 }
+function chat(cookie) {
+  return fetch(origin + "/api/agent/chat", {
+    method: "POST", headers: { origin, "content-type": "application/json", cookie },
+    body: JSON.stringify({ question: "最近的通知", history: [] }),
+  });
+}
+assert.equal((await chat("")).status, 401);
 const invite = execFileSync(process.execPath, ["scripts/invite.mjs"], { encoding: "utf8" }).trim().split("\n").at(-1);
 const result = await fetch(origin + "/api/site/register", {
   method: "POST", headers: { origin, "content-type": "application/json" },
@@ -47,6 +54,7 @@ const result = await fetch(origin + "/api/site/register", {
 });
 assert.equal(result.status, 201);
 const cookie = result.headers.get("set-cookie").split(";")[0];
+assert.equal((await chat(cookie)).status, 503);
 const school = await fetch(origin + "/api/auth", { headers: { origin, cookie } });
 assert.equal(school.status, 200);
 assert.equal((await school.json()).stage, "idle");

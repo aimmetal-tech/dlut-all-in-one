@@ -64,6 +64,26 @@ ssh -T -o StrictHostKeyChecking=yes -i <部署私钥路径> -p <SSH端口> deplo
 
 第一条应仅输出 `linux/amd64` 或 `linux/arm64`，第二条必须失败。首次运行前确认 `127.0.0.1:3000` 可用。若存在同名但无项目标签的容器，先由管理员处理冲突。
 
+### 通知问答模型（可选）
+
+管理员在服务器上单独配置模型。已部署旧版受限入口的服务器，先按上节更新 `scripts/deploy.sh` 的已安装副本。模型密钥只保存在服务器，不写入仓库、Actions Secrets、镜像或发布包。
+
+在 root 的私有目录中准备 `/root/agent.env`，使用 LF 换行，直接填写值，不加引号或 `export`。将第一行的占位符替换为实际密钥。
+
+```dotenv
+LLM_API_KEY=<模型密钥>
+LLM_BASE_URL=https://api.deepseek.com/anthropic
+LLM_MODEL=deepseek-flash
+```
+
+前两项必填。服务使用 Anthropic Messages 协议，基础地址可以带或不带末尾的 `/v1`。`LLM_MODEL` 省略时使用 `deepseek-flash`。以 root 执行以下命令，`deploy` 组应仅包含部署账号。
+
+```bash
+install -o root -g deploy -m 0640 /root/agent.env /etc/dlut-deploy/agent.env
+```
+
+预检拒绝符号链接、非 root 所有、权限不符或包含额外变量的配置。服务器上的部署脚本在创建容器时通过 `--env-file` 传入配置，更新后重新发布才会生效。回滚会恢复旧容器创建时的配置。未安装此文件时仍可发布并使用普通通知检索，登录后访问 `POST /api/agent/chat` 返回 503。健康检查不调用模型。
+
 ## 手动发布
 
 在 GitHub → Actions → Deploy → Run workflow 中选择 `main` 并点击运行。工作流按顺序预检、构建、签名和发布，正在执行的部署不会被新一次运行取消。
