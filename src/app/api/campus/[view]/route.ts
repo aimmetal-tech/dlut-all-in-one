@@ -5,6 +5,7 @@ import { searchCourses } from "@/lib/campus/courses";
 import { getProgram } from "@/lib/campus/program";
 import { getAffairs } from "@/lib/campus/affairs";
 import { getStudentProfile } from "@/lib/campus/profile";
+import { getTimetable } from "@/lib/campus/timetable";
 
 export const runtime = "nodejs";
 
@@ -15,7 +16,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ view: st
   const error = (message: string, status: number) => Response.json({ error: message }, { status, headers });
   if (!permitted(req)) return error("仅允许从本机工具箱访问。", 403);
   const { view } = await params;
-  if (!["courses", "program", "affairs", "profile"].includes(view)) return error("未知服务。", 404);
+  if (!["courses", "course-table", "program", "affairs", "profile"].includes(view)) return error("未知服务。", 404);
   const origin = view === "affairs" ? affairs : teaching;
   try {
     const jar = await localSession.schoolSession();
@@ -29,6 +30,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ view: st
     const query = new URL(req.url).searchParams;
     const refresh = req.headers.get("x-campus-refresh") === "1";
     const request = view === "courses" ? searchCourses(school, query, refresh)
+      : view === "course-table" ? getTimetable(school, query, refresh)
       : view === "profile" ? getStudentProfile(school, refresh)
       : view === "program" ? getProgram(school, refresh) : getAffairs(school, query, refresh);
     const data = await request.catch(cause => {

@@ -1,3 +1,34 @@
+export function Calendar() {
+  return (
+    <svg viewBox="0 0 136 124" fill="none">
+      <defs>
+        <linearGradient id="calendar-top" x2=".85" y2="1">
+          <stop stopColor="#69dcff"/><stop offset="1" stopColor="#269cef"/>
+        </linearGradient>
+        <linearGradient id="clock-rim" x2=".6" y2="1">
+          <stop stopColor="#92a8ff"/><stop offset="1" stopColor="#5a72df"/>
+        </linearGradient>
+      </defs>
+      <ellipse cx="68" cy="110" rx="48" ry="5" fill="#c8eaff"/>
+      <g transform="rotate(-9 60 64)">
+        <rect x="15" y="26" width="88" height="77" rx="11" fill="#289acc"/>
+        <rect x="18" y="22" width="88" height="77" rx="11" fill="#87d5ff"/>
+        <rect x="18" y="19" width="88" height="77" rx="11" fill="#fff"/>
+        <path d="M18 42V30q0-11 11-11h66q11 0 11 11v12Z" fill="url(#calendar-top)"/>
+        <path d="M38 15v14m48-14v14" stroke="#2684c2" strokeWidth="9" strokeLinecap="round"/>
+        <path d="M39 13v14m48-14v14" stroke="#bfefff" strokeWidth="7" strokeLinecap="round"/>
+        <path d="M32 56h8m28 0h8m10 0h8M50 69h8m10 0h8M32 82h8m10 0h8" stroke="#c0e6ff" strokeWidth="6" strokeLinecap="round"/>
+        <path d="M50 56h8M32 69h8" stroke="#3abafa" strokeWidth="6" strokeLinecap="round"/>
+      </g>
+      <circle cx="97" cy="83" r="25" fill="url(#clock-rim)"/>
+      <circle cx="98" cy="82" r="19" fill="#f8fbff"/>
+      <path d="M98 70v12l8 5" stroke="#566dce" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round"/>
+      <circle cx="98" cy="82" r="3" fill="#ffb44b"/>
+      <path d="m116 26 2 7 7 2-7 2-2 7-2-7-7-2 7-2Z" fill="#77d1f8"/>
+    </svg>
+  );
+}
+
 export function Announcements() {
   return (
     <svg viewBox="0 0 136 124" fill="none">

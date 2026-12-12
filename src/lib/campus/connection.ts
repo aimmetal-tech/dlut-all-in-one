@@ -34,7 +34,7 @@ export class SchoolConnection {
     this.request = request;
   }
 
-  private async visit(url: URL, json: boolean, form?: { headers: Record<string, string>; body: URLSearchParams }) {
+  private async visit(url: URL, json: boolean, post?: { headers: Record<string, string>; body: URLSearchParams | string }) {
     const cas = url.origin === signIn.origin;
     if (url.username || url.password || (cas ? url.pathname !== signIn.pathname : url.origin !== this.origin)) {
       throw new CampusError("学校返回了非预期地址，已停止访问。");
@@ -46,16 +46,16 @@ export class SchoolConnection {
       "Accept-Language": "zh-CN,zh;q=0.9",
     });
     if (json) headers.set("X-Requested-With", "XMLHttpRequest");
-    if (form) {
-      for (const [key, value] of Object.entries(form.headers)) headers.set(key, value);
+    if (post) {
+      for (const [key, value] of Object.entries(post.headers)) headers.set(key, value);
       headers.set("Origin", this.origin);
-      headers.set("Referer", new URL(this.entry, this.origin).href);
+      if (!headers.has("Referer")) headers.set("Referer", new URL(this.entry, this.origin).href);
     }
     const cookies = jar.getCookieStringSync(url);
     if (cookies) headers.set("Cookie", cookies);
     const response = await this.request(url, {
       cache: "no-store", redirect: "manual", headers, signal: AbortSignal.timeout(15000),
-      ...(form && { method: "POST", body: form.body }),
+      ...(post && { method: "POST", body: post.body }),
     });
     for (const cookie of response.headers.getSetCookie()) {
       jar.setCookieSync(cookie, url, { ignoreError: true });
@@ -67,6 +67,20 @@ export class SchoolConnection {
     const url = new URL(path, this.origin);
     if (url.origin !== this.origin) throw new CampusError("业务请求地址不匹配。");
     return this.visit(url, true, { body, headers });
+  }
+
+  async querySchedule(resource: "timetable-layout" | "datum", body: object) {
+    if (this.origin !== teaching) throw new CampusError("课表仅支持教务连接。");
+    await this.connect();
+    const response = await this.visit(new URL(`/student/ws/schedule-table/${resource}`, teaching), true, {
+      headers: { "Content-Type": "application/json", Referer: teaching + "/student/for-std/course-table" },
+      body: JSON.stringify(body),
+    });
+    if (response.status === 401 || response.status === 403 || response.status === 302) {
+      throw new CampusError("教务会话已失效，请重新登录。", 401);
+    }
+    if (!response.ok) throw new CampusError(`课表查询失败，教务返回 HTTP ${response.status}。`);
+    return (await response.json()).result;
   }
 
   private async loginCallback(location: string | null) {

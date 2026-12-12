@@ -1,8 +1,9 @@
 import Link from "next/link";
-import { AccessCard, Announcements, Books, Clipboard, Graduation } from "./service-art";
+import { AccessCard, Announcements, Books, Calendar, Clipboard, Graduation } from "./service-art";
 import { services } from "./service-links";
 
 const shortcuts: { name: string; url: string; art: typeof Books; color: string; compactName?: string }[] = [
+  { ...services.timetable, art: Calendar, color: "sky" },
   { ...services.notices, art: Announcements, color: "blue" },
   { ...services.management, art: Books, color: "jade" },
   { ...services.courses, art: Clipboard, color: "gold", compactName: "开课查询" },

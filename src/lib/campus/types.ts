@@ -83,3 +83,37 @@ export type Module = Progress & {
 };
 
 export type Program = Progress & { modules: Module[] };
+
+export type TimetableCourse = {
+  name: string;
+  code: string;
+  classCode: string;
+  credits: number;
+  teachers: string[];
+  published: boolean;
+  exempt: boolean;
+  needsSchedule: boolean;
+};
+
+export type ClassSession = {
+  courseIndex: number;
+  week: number;
+  date: string;
+  start: string;
+  end: string;
+  location: string;
+  teachers: string[];
+};
+
+export type Timetable = {
+  semesters: Choice[];
+  semester: string;
+  currentSemester: string;
+  startDate: string;
+  endDate: string;
+  weeks: number[];
+  currentWeek: number | null;
+  periods: { index: number; start: string; end: string }[];
+  courses: TimetableCourse[];
+  sessions: ClassSession[];
+};

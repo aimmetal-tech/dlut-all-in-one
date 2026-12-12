@@ -7,7 +7,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Button, Drawer, Layout, Menu } from "tdesign-react/lib";
 import {
-  ArrowRightUpIcon, BookOpenIcon, CloseIcon, CreditcardIcon, EducationIcon, HomeIcon,
+  ArrowRightUpIcon, BookOpenIcon, CalendarIcon, CloseIcon, CreditcardIcon, EducationIcon, HomeIcon,
   InstitutionIcon, LocationIcon, MenuFoldIcon, MenuUnfoldIcon,
   NotificationIcon, TaskCheckedIcon, TaskIcon, UsergroupIcon, ViewListIcon,
 } from "tdesign-icons-react";
@@ -18,6 +18,7 @@ import WebVpnLink from "./webvpn-link";
 
 const groups = [
   { title: "教务服务", items: [
+    { ...services.timetable, icon: CalendarIcon },
     { ...services.courses, icon: BookOpenIcon },
     { name: "培养方案完成情况", url: "/program", icon: TaskCheckedIcon },
     { name: "学生选课", url: studentHome, icon: EducationIcon },
