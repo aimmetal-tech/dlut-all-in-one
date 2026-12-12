@@ -1,0 +1,81 @@
+import { getArticle, type NoticeNode } from "./article.ts";
+import { noticeRef } from "./feed.ts";
+import { noticeIndex, pollInterval, type NoticeIndex } from "./index.ts";
+import { getFeeds, getNoticeArchive } from "./server.ts";
+
+function plainText(node: NoticeNode): string {
+  if (typeof node === "string") return node.replace(/\s+/g, " ");
+  const text = node.children.map(plainText).join("");
+  if (node.tag === "td" || node.tag === "th") return text.trim() + "\t";
+  if (/^(br|hr|p|div|li|tr|h[2-6]|caption|blockquote|pre)$/.test(node.tag)) return text + "\n";
+  return text;
+}
+
+export function createNoticeSync(index: NoticeIndex, readers = { getFeeds, getNoticeArchive, getArticle }) {
+  let checking: Promise<Set<string>> | undefined;
+  let archiving: Promise<void> | undefined;
+  let filling: Promise<[void, void]> | undefined;
+  let queue: string[] = [];
+  const active = new Set<string>();
+
+  async function worker() {
+    while (queue.length) {
+      const key = queue.shift()!;
+      const [source, id] = key.split("/");
+      const ref = noticeRef(source, id)!;
+      active.add(key);
+      try {
+        const article = await readers.getArticle(ref).catch(() => null);
+        if (!article || article.stale) {
+          index.markStale(key);
+          continue;
+        }
+        const text = article.body.map(plainText).join("").replace(/[ \t]*\n+/g, "\n").trim();
+        index.save(key, text, article.attachments.map(({ id, name }) => ({ id, name })));
+      } finally {
+        active.delete(key);
+      }
+    }
+  }
+
+  function fill(keys: string[]) {
+    queue = keys.filter(key => !active.has(key));
+    return filling ??= Promise.all([worker(), worker()]).finally(() => { filling = undefined; });
+  }
+
+  async function archive(latest: Set<string>) {
+    // 首屏正文和历史翻页并行，首页失败的正文留到下一轮重试。
+    const [feeds] = await Promise.all([
+      readers.getNoticeArchive(),
+      fill(index.pending().filter(key => latest.has(key))),
+    ]);
+    index.merge(feeds, true);
+    await fill(index.pending().filter(key => !latest.has(key)));
+  }
+
+  return async function sync(afterCheck?: () => void) {
+    checking ??= readers.getFeeds().then(feeds => index.merge(feeds, false))
+      .finally(() => { checking = undefined; });
+    const latest = await checking.finally(afterCheck);
+    if (index.archiveDue()) {
+      archiving ??= archive(latest).finally(() => { archiving = undefined; });
+      await archiving;
+    } else {
+      // 长时间回填期间仍按时检查首页，新公告排到未开始读取的旧公告之前。
+      await fill(index.pending());
+    }
+  };
+}
+
+const local = globalThis as typeof globalThis & { dlutNoticeTimer?: NodeJS.Timeout };
+export function startNoticeSync() {
+  if (local.dlutNoticeTimer) return;
+  const sync = createNoticeSync(noticeIndex());
+  // 首页缓存从收到响应起算，若按请求发起时间轮询会隔一轮才更新。
+  function schedule(delay: number) {
+    local.dlutNoticeTimer = setTimeout(() => {
+      void sync(() => schedule(pollInterval)).catch(error => console.warn("公开通知索引同步失败", error));
+    }, delay).unref();
+  }
+  schedule(0);
+}
