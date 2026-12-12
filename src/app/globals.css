@@ -157,7 +157,7 @@ input[type=search]::-webkit-search-cancel-button { display: none; }
   position: relative;
   overflow: hidden;
   background: var(--tile);
-  height: clamp(118px,11.6cqw,146px);
+  height: clamp(124px,13cqw,156px);
   padding: 20px;
   border-radius: 10px;
   transition: box-shadow .18s;
@@ -167,13 +167,11 @@ input[type=search]::-webkit-search-cancel-button { display: none; }
 .shortcut:hover .shortcut-art { transform: translateY(-3px) scale(1.04); }
 .shortcut-label { position: relative; font-size: clamp(16px,1.53cqw,18px); font-weight: 600; line-height: 24px; }
 .shortcut-arrow { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: #ffffffbd; color: var(--accent); }
-.shortcut-gold .shortcut-art { width: 46%; }
 .compact-label { display: none; }
 @container (max-width: 1000px) {
   .shortcuts { gap: 12px; }
-  .shortcut { padding: 15px; height: 116px; }
+  .shortcut { padding: 15px; }
   .shortcut-art { width: 54%; }
-  .shortcut-gold .shortcut-art { width: 45%; }
 }
 @container (max-width: 840px) {
   .shortcuts { gap: 10px; }
