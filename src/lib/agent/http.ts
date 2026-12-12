@@ -1,4 +1,5 @@
 import { noticeIndex } from "../notices/index.ts";
+import { startNoticeSync } from "../notices/sync.ts";
 import { siteAccess, siteUnauthorized } from "../site/http.ts";
 import type { SiteStore } from "../site/store.ts";
 import { answerNotices, type Assistant } from "./assistant.ts";
@@ -20,7 +21,7 @@ function validInput(value: unknown): value is ChatInput {
 
 function service() {
   const config = modelConfig();
-  return config && { model: createModel(config), index: noticeIndex() };
+  return config && { model: createModel(config), index: noticeIndex(), sync: startNoticeSync() };
 }
 
 export async function handleChat(req: Request, store?: SiteStore, connect: () => Assistant | null = service) {

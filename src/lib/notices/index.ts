@@ -78,6 +78,10 @@ export class NoticeIndex {
     if (row) return { ...row, attachments: JSON.parse(row.attachments) };
   }
 
+  hasContent() {
+    return !!this.db.prepare("SELECT 1 FROM notices WHERE fetched IS NOT NULL OR key LIKE 'wechat/%' LIMIT 1").get();
+  }
+
   status() {
     const feeds = this.db.prepare("SELECT * FROM feeds").all();
     const articles = this.db.prepare(`SELECT max(fetched IS NULL) AS missing, max(stale) AS stale

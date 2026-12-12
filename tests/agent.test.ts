@@ -60,6 +60,24 @@ async function run(index: NoticeIndex, model: Model, chat: ChatInput = input) {
   return events.filter(event => event.type !== "status");
 }
 
+test("空库同步失败不向模型发送问题，部分同步与完整检索无匹配分别处理", async t => {
+  const { index } = await fixture(t);
+  const noMatch = () => script(call("search_notices", { terms: ["不存在"] }), "结束检索");
+  const complete = await run(index, noMatch());
+  assert.equal(complete.at(-1)?.type, "done");
+  index.merge([{ source: "campus", status: "unavailable", notices: [] }], true);
+  const partial = await run(index, noMatch());
+  assert.deepEqual(partial, [{ type: "error", text: "部分通知同步失败，暂未找到相关内容。" }]);
+  const dir = await mkdtemp(join(tmpdir(), "empty-notices-"));
+  const empty = new NoticeIndex(dir);
+  t.after(async () => {
+    empty.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const events = await run(empty, async () => assert.fail("空库不调用模型"));
+  assert.deepEqual(events, [{ type: "error", text: "暂时无法同步学校通知，请稍后重试。" }]);
+});
+
 test("检索仅在正文出现的词，换词、读文后只显示最终回答和已核实的出处", async t => {
   const { index } = await fixture(t);
   const model = script(call("search_notices", { terms: ["没有命中"] }),

@@ -67,15 +67,22 @@ export function createNoticeSync(index: NoticeIndex, readers = { getFeeds, getNo
   };
 }
 
-const local = globalThis as typeof globalThis & { dlutNoticeTimer?: NodeJS.Timeout };
+const local = globalThis as typeof globalThis & {
+  dlutNoticeTimer?: NodeJS.Timeout;
+  dlutNoticeTask?: Promise<void>;
+};
 export function startNoticeSync() {
-  if (local.dlutNoticeTimer) return;
+  if (local.dlutNoticeTimer || local.dlutNoticeTask) return local.dlutNoticeTask;
   const sync = createNoticeSync(noticeIndex());
   // 首页缓存从收到响应起算，若按请求发起时间轮询会隔一轮才更新。
-  function schedule(delay: number) {
-    local.dlutNoticeTimer = setTimeout(() => {
-      void sync(() => schedule(pollInterval)).catch(error => console.warn("公开通知索引同步失败", error));
-    }, delay).unref();
+  function run() {
+    const task = sync(() => {
+      local.dlutNoticeTimer = setTimeout(run, pollInterval).unref();
+    }).catch(error => console.warn("公开通知索引同步失败", error)).finally(() => {
+      if (local.dlutNoticeTask === task) local.dlutNoticeTask = undefined;
+    });
+    local.dlutNoticeTask = task;
+    return task;
   }
-  schedule(0);
+  return run();
 }
