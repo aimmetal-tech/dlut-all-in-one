@@ -6,7 +6,7 @@ import { affairs, affairsLogin, SchoolConnection, teaching, teachingLogin } from
 import { cachedRead } from "../src/lib/campus/cache.ts";
 import { parseCatalog, queryParameters, parseLessons, searchCourses } from "../src/lib/campus/courses.ts";
 import { getProgram, parseProgram } from "../src/lib/campus/program.ts";
-import { getStudentProfile } from "../src/lib/campus/profile.ts";
+import { getStudentProfile, peekStudentProfile } from "../src/lib/campus/profile.ts";
 import { getAffairs, parseCounters } from "../src/lib/campus/affairs.ts";
 
 const form = `
@@ -120,13 +120,37 @@ test("学生信息仅返回当前教务档案姓名和学号，保留前导零�
   });
   const client = student(" 示例甲 ", "00123");
   const profile = { name: "示例甲", studentNumber: "00123" };
+  assert.equal(peekStudentProfile(client), undefined);
+  assert.equal(reads, 0);
   assert.deepEqual(await getStudentProfile(client), profile);
+  assert.deepEqual(peekStudentProfile(client), profile);
   assert.deepEqual(await getStudentProfile(client), profile);
   assert.equal(reads, 1);
-  assert.deepEqual(await getStudentProfile(student("示例乙", "00456")), { name: "示例乙", studentNumber: "00456" });
-  t.mock.timers.tick(30 * 60_000);
+  const other = student("示例乙", "00456");
+  assert.equal(peekStudentProfile(other), undefined);
+  assert.deepEqual(await getStudentProfile(other), { name: "示例乙", studentNumber: "00456" });
+  t.mock.timers.tick(30 * 60_000 - 1);
+  assert.deepEqual(peekStudentProfile(client), profile);
+  t.mock.timers.tick(1);
+  assert.equal(peekStudentProfile(client), undefined);
+  assert.equal(reads, 2);
   assert.deepEqual(await getStudentProfile(client), profile);
   assert.equal(reads, 3);
+});
+
+test("强制刷新不会读出旧档案，刷新期间仍合并并发请求", async () => {
+  let reads = 0;
+  const client = mockTeaching(() => Response.json({
+    person: { name: "示例" + ++reads }, cultivateTypeList: [{ code: "00123" }],
+  }));
+  await getStudentProfile(client);
+  assert.equal(peekStudentProfile(client)?.name, "示例1");
+  const refreshing = getStudentProfile(client, true);
+  assert.equal(peekStudentProfile(client), undefined);
+  assert.equal(getStudentProfile(client), refreshing);
+  assert.equal((await refreshing).name, "示例2");
+  assert.equal(peekStudentProfile(client)?.name, "示例2");
+  assert.equal(reads, 2);
 });
 
 test("缺失姓名或学号时不使用内部编号冒充，不缓存不完整的档案", async () => {

@@ -5,57 +5,61 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { Avatar } from "tdesign-react/lib";
 import { ChevronRightIcon, LoginIcon, UserIcon } from "tdesign-icons-react";
-import type { AuthStatus } from "@/lib/auth/types";
-import type { StudentProfile } from "@/lib/campus/types";
+import { accountChannel, initialAccount, refreshAccount } from "@/lib/auth/account";
 
-// 切回标签或恢复网络时重查账号，进入另一页面时也同步校内外线路。
-function useAccountData<T>(url: string | null, path?: string) {
-  const [data, setData] = useState<T | null>(null);
+const AccountContext = createContext({ ...initialAccount, webvpn: false });
+
+export function AccountProvider({ children }: { children: ReactNode }) {
+  const path = usePathname();
+  const [account, setAccount] = useState(initialAccount);
+  const [webvpn, setWebvpn] = useState(false);
+
   useEffect(() => {
-    if (!url) return;
+    const changes = new BroadcastChannel(accountChannel);
     let request: AbortController | undefined;
-    const sync = () => {
+    function sync() {
       request?.abort();
-      if (document.hidden) {
-        // 隐藏时清空身份信息，保留当前访问线路。
-        if (url === "/api/campus/profile") setData(null);
-        return;
-      }
+      if (document.hidden) return;
       request = new AbortController();
       const { signal } = request;
-      fetch(url, { signal, cache: "no-store" })
+      void refreshAccount(signal, setAccount);
+      // 校内外探测与账号刷新并行，探测临时失败时沿用当前线路。
+      fetch("/api/network", { signal, cache: "no-store" })
         .then(response => response.ok ? response.json() : null)
-        .then(value => { if (!signal.aborted) setData(value); })
-        .catch(() => { if (!signal.aborted) setData(null); });
+        .then(result => { if (!signal.aborted && result) setWebvpn(result.webvpn); })
+        .catch(() => undefined);
+    }
+    changes.onmessage = () => {
+      // 后台标签也要立即撤下旧账号，不能等到重新可见再清空。
+      setAccount(initialAccount);
+      sync();
     };
     sync();
     document.addEventListener("visibilitychange", sync);
     window.addEventListener("online", sync);
     return () => {
       request?.abort();
+      changes.close();
       document.removeEventListener("visibilitychange", sync);
       window.removeEventListener("online", sync);
     };
-  }, [url, path]);
-  return url ? data : null;
-}
+  }, [path]);
 
-const AccountContext = createContext<{ status: AuthStatus | null; profile: StudentProfile | null }>({
-  status: null, profile: null,
-});
-
-export function AccountProvider({ children }: { children: ReactNode }) {
-  const status = useAccountData<AuthStatus>("/api/auth", usePathname());
-  const profile = useAccountData<StudentProfile>(status?.stage === "saved" ? "/api/campus/profile" : null);
-  return <AccountContext value={{ status, profile }}>{children}</AccountContext>;
+  return <AccountContext value={{ ...account, webvpn }}>{children}</AccountContext>;
 }
 
 export function useWebVpn() {
-  return useContext(AccountContext).status?.webvpn === true;
+  return useContext(AccountContext).webvpn;
 }
 
 export function StudentIdentity() {
-  const { profile } = useContext(AccountContext);
+  const { profile, loading } = useContext(AccountContext);
+  if (loading) return (
+    <span role="status" aria-label="正在加载账号信息" className="inline-flex flex-col gap-2 motion-safe:animate-pulse">
+      <span className="h-3.5 w-14 rounded bg-line" />
+      <span className="h-3 w-20 rounded bg-line" />
+    </span>
+  );
   if (!profile) return <>账号管理</>;
   return (
     <span className="flex min-w-0 flex-col gap-0.5">
@@ -68,7 +72,7 @@ export function StudentIdentity() {
 }
 
 export default function Account({ compact = false, onSelect }: { compact?: boolean; onSelect?: () => void }) {
-  const { status } = useContext(AccountContext);
+  const { status, loading } = useContext(AccountContext);
   const path = usePathname();
   const params = useSearchParams();
   const stage = status?.stage;
@@ -84,7 +88,7 @@ export default function Account({ compact = false, onSelect }: { compact?: boole
         <Avatar size="36px" icon={!status || saved ? <UserIcon size={20} /> : <LoginIcon size={19} />} />
       </span>
       {!compact && <>
-        {saved ? <StudentIdentity /> : <span className="font-medium text-brand">{label}</span>}
+        {(saved || loading) ? <StudentIdentity /> : <span className="font-medium text-brand">{label}</span>}
         <ChevronRightIcon aria-hidden size={16} className="ml-auto shrink-0 text-muted" />
       </>}
     </Link>

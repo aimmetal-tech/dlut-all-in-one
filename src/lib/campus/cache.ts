@@ -12,7 +12,7 @@ export function cachedRead<T>(
   load: (client: SchoolConnection, path: string) => Promise<T>,
 ) {
   const buckets = new WeakMap<SchoolConnection, Bucket<T>>();
-  return (client: SchoolConnection, path: string, refresh = false): Promise<T> => {
+  function read(client: SchoolConnection, path: string, refresh = false): Promise<T> {
     let bucket = buckets.get(client);
     if (!bucket) {
       bucket = { values: new Map(), pending: new Map() };
@@ -37,5 +37,11 @@ export function cachedRead<T>(
     }).finally(() => pending.delete(path));
     pending.set(path, request);
     return request;
+  }
+
+  read.peek = (client: SchoolConnection, path: string) => {
+    const hit = buckets.get(client)?.values.get(path);
+    return hit && hit.expires > Date.now() ? hit.data : undefined;
   };
+  return read;
 }

@@ -1,10 +1,11 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button, Checkbox, Input, type InputRef } from "tdesign-react/lib";
 import { BrowseIcon, BrowseOffIcon, LockOnIcon, UserIcon } from "tdesign-icons-react";
 import type { AuthAction, AuthStatus } from "@/lib/auth/types";
+import { accountChannel } from "@/lib/auth/account";
 import { StudentIdentity } from "@/components/account";
 
 async function requestAuth(action?: AuthAction | "logout"): Promise<AuthStatus> {
@@ -90,35 +91,59 @@ export default function LoginForm({ home }: { home: string }) {
   const [visible, setVisible] = useState(false);
   const [password, setPassword] = useState("");
   const [sms, setSms] = useState("");
+  const changes = useRef<BroadcastChannel | null>(null);
   const { stage, error } = status;
 
   useEffect(() => {
-    let ignore = false;
-    async function initialize() {
-      const initial = await requestAuth();
-      if (ignore) return;
-      if (initial.error || ["saved", "sms", "device"].includes(initial.stage)) return initial;
-      const start = await requestAuth({ action: "start" });
-      if (initial.stage === "expired" && start.stage === "credentials") {
-        start.error = "上次会话已过期，请重新登录。";
+    const channel = new BroadcastChannel(accountChannel);
+    changes.current = channel;
+    let revision = 0;
+    async function initialize(start: boolean) {
+      const current = ++revision;
+      try {
+        const initial = await requestAuth();
+        if (current !== revision) return;
+        if (!start || initial.error || ["saved", "sms", "device"].includes(initial.stage)) {
+          setStatus(initial);
+          return;
+        }
+        const next = await requestAuth({ action: "start" });
+        if (current !== revision) return;
+        if (next.stage === "saved") channel.postMessage(null);
+        if (initial.stage === "expired" && next.stage === "credentials") {
+          next.error = "上次会话已过期，请重新登录。";
+        }
+        setStatus(next);
+      } catch {
+        if (current === revision) setStatus({ stage: "idle", error: "无法连接本机登录服务。" });
+      } finally {
+        if (current === revision) setBusy(false);
       }
-      return start;
     }
-    initialize().then(result => {
-      if (!ignore && result) setStatus(result);
-    }).catch(() => {
-      if (!ignore) setStatus({ stage: "idle", error: "无法连接本机登录服务。" });
-    }).finally(() => {
-      if (!ignore) setBusy(false);
-    });
-    return () => { ignore = true; };
+    channel.onmessage = () => {
+      setPassword("");
+      setSms("");
+      setVisible(false);
+      setBusy(true);
+      void initialize(false);
+    };
+    void initialize(true);
+    return () => {
+      revision++;
+      channel.close();
+      changes.current = null;
+    };
   }, []);
 
   async function submit(action: AuthAction | "logout") {
     setBusy(true);
     try {
       const result = await requestAuth(action);
-      if (!result.error && (result.stage === "saved" || action === "logout")) {
+      const done = !result.error && (result.stage === "saved" || action === "logout");
+      if (done || (stage === "saved" && result.stage !== "saved")) {
+        changes.current?.postMessage(null);
+      }
+      if (done) {
         window.location.replace(home);
         return;
       }

@@ -5,6 +5,18 @@ import { AuthError, CasClient, login, service, type LoginFlow } from "./cas.ts";
 import { strEnc } from "./credentials.ts";
 import type { AuthAction, AuthStatus } from "./types.ts";
 
+// 各路由使用同一个本机会话的随机版本号。它不参与认证，也不写入会话文件。
+const local = globalThis as typeof globalThis & { dlutAccountVersions?: WeakMap<CookieJar, string> };
+const versions = local.dlutAccountVersions ??= new WeakMap<CookieJar, string>();
+export function accountVersion(jar: CookieJar): string {
+  let version = versions.get(jar);
+  if (!version) {
+    version = crypto.randomUUID();
+    versions.set(jar, version);
+  }
+  return version;
+}
+
 export class LocalSession {
   private file: string;
   private cas: CasClient;
@@ -47,6 +59,10 @@ export class LocalSession {
   status(): AuthStatus {
     const { stage } = this.flow;
     return this.flow.stage === "sms" ? { stage, resendAt: this.flow.resendAt } : { stage };
+  }
+
+  get version() {
+    return this.flow.stage === "saved" ? accountVersion(this.cas.jar) : undefined;
   }
 
   async schoolSession() {

@@ -38,8 +38,11 @@ export function createAuthHandler(session: LocalSession) {
   let queue = Promise.resolve();
 
   async function run(req: Request, image: boolean) {
-    const json = (code: number, error?: string) =>
-      Response.json({ ...session.status(), error }, { status: code, headers: noStore });
+    const json = (code: number, error?: string) => {
+      const headers = new Headers(noStore);
+      if (session.version) headers.set("X-Account-Version", session.version);
+      return Response.json({ ...session.status(), error }, { status: code, headers });
+    };
     try {
       if (req.method === "DELETE") {
         await session.clear();

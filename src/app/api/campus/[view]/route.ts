@@ -1,11 +1,12 @@
 import type { CookieJar } from "tough-cookie";
 import { localSession, permitted } from "@/lib/auth/http";
+import { accountVersion } from "@/lib/auth/session";
 import { affairs, affairsLogin, CampusError, SchoolConnection, teaching, teachingLogin } from "@/lib/campus/connection";
 import { searchCourses } from "@/lib/campus/courses";
 import { getProgram } from "@/lib/campus/program";
 import { getAffairs } from "@/lib/campus/affairs";
 import { getAffairsApps, getAffairsIcon, setAffairsFavorite } from "@/lib/campus/affairs-apps";
-import { getStudentProfile } from "@/lib/campus/profile";
+import { getStudentProfile, peekStudentProfile } from "@/lib/campus/profile";
 import { getTimetable } from "@/lib/campus/timetable";
 import { isOffCampus } from "@/lib/campus/network";
 
@@ -29,6 +30,13 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
     if (!jar) return error("请先使用大工统一身份认证登录。", 401);
     const connections = sessions.get(jar) ?? new Map<string, SchoolConnection>();
     sessions.set(jar, connections);
+    const responseHeaders = view === "profile" ? { ...headers, "X-Account-Version": accountVersion(jar) } : headers;
+    const refresh = req.headers.get("x-campus-refresh") === "1";
+    if (view === "profile" && !refresh) {
+      const existing = connections.get(teaching);
+      const profile = existing && peekStudentProfile(existing);
+      if (profile) return Response.json(profile, { headers: responseHeaders });
+    }
     const webvpn = await isOffCampus();
     const active = connections.get(origin);
     const school = active?.webvpn === webvpn ? active : new SchoolConnection(
@@ -36,7 +44,6 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
     );
     connections.set(origin, school);
     const query = new URL(req.url).searchParams;
-    const refresh = req.headers.get("x-campus-refresh") === "1";
     const request = write ? setAffairsFavorite(school, await req.json().catch(() => null))
       : view === "affairs-icon" ? getAffairsIcon(school, query.get("id"))
       : view === "affairs-apps" ? getAffairsApps(school, refresh)
@@ -57,7 +64,7 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
     if ("bytes" in data) {
       return new Response(data.bytes, { headers: { ...headers, "Content-Type": data.type, "X-Content-Type-Options": "nosniff" } });
     }
-    return Response.json(data, { headers });
+    return Response.json(data, { headers: responseHeaders });
   } catch (cause) {
     if (cause instanceof CampusError) return error(cause.message, cause.status);
     if (cause instanceof SyntaxError) return error("学校服务返回的格式异常，请重新加载。", 502);

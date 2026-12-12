@@ -1,5 +1,4 @@
 export type AuthStatus = {
-  webvpn?: boolean;
   stage: "idle" | "credentials" | "sms" | "device" | "saved" | "expired";
   resendAt?: number;
   error?: string;

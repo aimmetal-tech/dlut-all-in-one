@@ -62,6 +62,23 @@ test("与 Go 参考实现的四个 strEnc 向量一致", () => {
   assert.equal(strEnc("hello world", "key", "second", "third"), "099B80065D36349238CA3AC8F6E103115F11DF81AD7A2587");
 });
 
+test("登录版本只随保存的会话更换，不含学校凭据，退出后清除", async t => {
+  const file = await sessionPath(t);
+  const { call } = api(file, async input => String(input).startsWith(login) ? ticket() : portal());
+  const header = "X-Account-Version";
+  assert.equal((await call()).headers.get(header), null);
+  const version = (await call(start)).headers.get(header);
+  assert.ok(version);
+  assert.doesNotMatch(version, /private-cas|private-portal|ST-example/);
+  assert.equal((await call()).headers.get(header), version);
+  assert.equal((await readFile(file, "utf8")).includes(version), false);
+  const other = (await call(start)).headers.get(header);
+  assert.ok(other);
+  assert.notEqual(other, version);
+  assert.equal((await call("logout")).headers.get(header), null);
+  assert.equal((await call()).headers.get(header), null);
+});
+
 test("拒绝跨站、错误主机、无来源写入和不完整参数，不访问学校", async t => {
   let requests = 0;
   const { call, status } = api(await sessionPath(t), async () => { requests++; return first(); });
