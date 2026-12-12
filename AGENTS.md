@@ -42,7 +42,7 @@ TDesign 组件使用 `tdesign-react/lib`，React 19 适配在 `app-shell.tsx` �
 
 ## 个人生活 · 门禁
 
-首页卡片和侧边栏均进入站内 `/doors`。服务端使用学校统一认证建立独立的[门禁平台](http://menjin.dlut.edu.cn/) HTTP 会话，仅在当前登录期内存中复用。请求签名配置 `DLUT_MENJIN_SIGN_SALT` 通过服务端环境或本机 `.env.local` 提供，不要提交配置值、个人凭据或设备标识。无需 Chrome 和 Python。
+首页卡片和侧边栏均进入站内 `/doors`。服务端使用学校统一认证建立独立的[门禁平台](http://menjin.dlut.edu.cn/) HTTP 会话，仅在当前登录期内存中复用。与校方网页一致的固定签名参数内置在 `src/lib/doors/platform.ts`，每次请求单独生成签名，无需配置环境变量。不要提交个人凭据或设备标识。无需 Chrome 和 Python。
 
 `/api/doors` 的 GET 分页读取本人可通行设备，返回设备状态及一次性引用。PATCH 修改校方置顶后回读核对，POST 仅在用户确认具体设备后提交开门。引用绑定本次登录，5 分钟有效，刷新列表或提交后失效。每次操作前重新检查权限和在线状态。写请求不跟随重定向、不自动重试。自动化测试使用模拟 HTTP 响应，真实验收限于读取和筛选。
 

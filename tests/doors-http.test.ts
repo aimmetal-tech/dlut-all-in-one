@@ -7,7 +7,6 @@ import { createDoorHandler } from "../src/lib/doors/handler.ts";
 import { createDoorClient } from "../src/lib/doors/platform.ts";
 
 // 本文件只使用注入的模拟传输，不加载 .env.local 或真实账号。
-process.env.DLUT_MENJIN_SIGN_SALT = "fixture-only";
 const local = "http://127.0.0.1:3000";
 const entry = accessOrigin + accessEntry;
 const one = { deviceName: "模拟一", deviceCode: "fixture-1", _isTop: true, attr: { onLine: "10" } };

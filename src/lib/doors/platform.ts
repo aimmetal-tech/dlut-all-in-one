@@ -11,6 +11,7 @@ export type DoorPanel = {
   refresh: () => Promise<AccessRow[]>;
 };
 
+const signSalt = "2323dsfadfewrasa3434";
 const projectCd = "DA_LIAN_LI_GONG_MENJIN";
 const pageSize = 50;
 const requestParam = JSON.stringify({
@@ -18,10 +19,10 @@ const requestParam = JSON.stringify({
 });
 const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
-function authHeaders(salt: string) {
+function authHeaders() {
   const timestamp = Date.now().toString();
   const nonce = Array.from({ length: 4 }, () => alphabet[randomInt(alphabet.length)]).join("");
-  const digest = createHash("md5").update(`${timestamp}#${salt}#${nonce}`).digest("hex");
+  const digest = createHash("md5").update(`${timestamp}#${signSalt}#${nonce}`).digest("hex");
   return { "Auth-Timestamp": timestamp, "Auth-Sign": digest + nonce };
 }
 
@@ -40,12 +41,10 @@ class DoorConnection extends SchoolConnection {
   private personId?: string;
 
   private async post<T>(path: string, fields: Record<string, string>, failure: string): Promise<T> {
-    const salt = process.env.DLUT_MENJIN_SIGN_SALT;
-    if (!salt) throw new CampusError("本机未配置门禁请求签名。", 500);
     const token = this.jar.getCookiesSync(accessOrigin + accessEntry).find(c => c.key === "shfb-token")?.value;
     if (!token) throw new CampusError("门禁登录已失效，请重新登录。", 401);
     // 表单只发送一次，不跟随重定向，也不因超时或登录失效重放。
-    const response = await this.postForm(path, new URLSearchParams({ ...fields, token }), authHeaders(salt));
+    const response = await this.postForm(path, new URLSearchParams({ ...fields, token }), authHeaders());
     if (response.status === 401 || response.status === 403 || response.status === 302) {
       throw new CampusError("门禁会话已失效，请刷新设备。", 401);
     }
