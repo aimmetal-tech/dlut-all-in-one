@@ -1,16 +1,19 @@
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { AuthError } from "./cas.ts";
-import { LocalSession } from "./session.ts";
+import type { LocalSession } from "./session.ts";
 import type { AuthAction } from "./types.ts";
 
 const noStore = { "Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin" };
 
-export function permitted(req: Request) {
+export function localHost(req: Request) {
   const host = req.headers.get("host");
+  return host && /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) ? host : null;
+}
+
+export function permitted(req: Request) {
+  const host = localHost(req);
   const origin = req.headers.get("origin");
   const site = req.headers.get("sec-fetch-site");
-  if (!host || !/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host)) return false;
+  if (!host) return false;
   if (site && site !== "same-origin") return false;
   if (origin) return origin === `http://${host}`;
   return req.method === "GET" && site === "same-origin";
@@ -34,10 +37,12 @@ function validAction(data: unknown): data is AuthAction {
   }
 }
 
+type AccessCheck = () => Response | undefined;
+
 export function createAuthHandler(session: LocalSession) {
   let queue = Promise.resolve();
 
-  async function run(req: Request, image: boolean) {
+  async function run(req: Request, image: boolean, check?: AccessCheck) {
     const json = (code: number, error?: string) => {
       const headers = new Headers(noStore);
       if (session.version) headers.set("X-Account-Version", session.version);
@@ -59,6 +64,8 @@ export function createAuthHandler(session: LocalSession) {
         }
         const input: unknown = await req.json().catch(() => null);
         if (!validAction(input)) return json(400, "请检查登录信息是否完整。");
+        const denied = check?.();
+        if (denied) return denied;
         await session.submit(input);
       }
       return json(200);
@@ -72,21 +79,12 @@ export function createAuthHandler(session: LocalSession) {
     }
   }
 
-  return function handleAuth(req: Request, image = false) {
+  return function handleAuth(req: Request, image = false, check?: AccessCheck) {
     if (!permitted(req)) return new Response(null, { status: 403, headers: noStore });
-    // 同一个本机会话的表单和 Cookie 必须按请求顺序更新。
-    const operation = queue.then(() => run(req, image));
+    // 排队期间可能已退出工具箱，取出请求时复核，避免旧请求修改学校会话。
+    const operation = queue.then(() => check?.() ?? run(req, image, check))
+      .then(response => check?.() ?? response);
     queue = operation.then(() => undefined, () => undefined);
     return operation;
   };
 }
-
-const store = process.env.LOCALAPPDATA || join(homedir(), ".local", "share");
-const local = globalThis as typeof globalThis & {
-  dlutSession?: LocalSession;
-  dlutAuthHandler?: ReturnType<typeof createAuthHandler>;
-};
-export const localSession = local.dlutSession ??= new LocalSession(
-  join(store, "DLUT-DevZone-AIO", "session.json"), fetch,
-);
-export const handleAuth = local.dlutAuthHandler ??= createAuthHandler(localSession);

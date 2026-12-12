@@ -1,0 +1,41 @@
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  position: relative;
+  isolation: isolate;
+  min-height: 112px;
+  padding: 24px clamp(20px, 6vw, 36px);
+  border-bottom: 1px solid var(--color-line);
+  background: linear-gradient(120deg, var(--color-accent-soft), var(--color-surface) 65%);
+}
+
+.banner::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 0 auto;
+  width: 56%;
+  background: url("/campus.svg") right bottom / 100% auto no-repeat;
+  mask-image: linear-gradient(to right, transparent, black 48%);
+}
+
+:global([theme-mode="dark"]) .banner::after {
+  filter: invert(1) hue-rotate(180deg);
+  mix-blend-mode: screen;
+}
+
+.modes {
+  width: 100%;
+  flex-wrap: nowrap;
+}
+
+.modes :global(.t-radio-button) {
+  flex: 1;
+  justify-content: center;
+}
+
+.modes :global(.t-is-checked) {
+  color: var(--color-brand);
+  font-weight: 600;
+}

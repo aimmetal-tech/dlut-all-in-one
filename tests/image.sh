@@ -28,6 +28,29 @@ start() {
 }
 
 start
+docker exec -i "$container" node --input-type=module <<'JS'
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+const origin = "http://127.0.0.1:3000";
+const login = await fetch(origin + "/login", { redirect: "manual" });
+assert.equal(login.status, 307);
+assert.equal(new URL(login.headers.get("location"), origin).pathname, "/sign-in");
+for (const path of ["/api/auth", "/api/auth/captcha", "/api/campus/profile", "/api/doors", "/api/notices", "/api/network"]) {
+  const result = await fetch(origin + path, { headers: { "Sec-Fetch-Site": "same-origin" } });
+  assert.equal(result.status, 401, path);
+}
+const invite = execFileSync(process.execPath, ["scripts/invite.mjs"], { encoding: "utf8" }).trim().split("\n").at(-1);
+const result = await fetch(origin + "/api/site/register", {
+  method: "POST", headers: { origin, "content-type": "application/json" },
+  body: JSON.stringify({ username: "smoke-admin", password: randomUUID(), invite }),
+});
+assert.equal(result.status, 201);
+const cookie = result.headers.get("set-cookie").split(";")[0];
+const school = await fetch(origin + "/api/auth", { headers: { origin, cookie } });
+assert.equal(school.status, 200);
+assert.equal((await school.json()).stage, "idle");
+JS
 docker exec "$container" sh -ec '
   test "$(id -u)" != 0
   test -d /app/.next/static
@@ -40,5 +63,5 @@ docker exec "$container" sh -ec '
 docker rm -f "$container" >/dev/null
 container=
 start
-docker exec "$container" sh -ec 'test "$(cat "$HOME/.local/share/DLUT-DevZone-AIO/.probe")" = ok'
+docker exec "$container" sh -ec 'cd "$HOME/.local/share/DLUT-DevZone-AIO" && test -s accounts.sqlite && test "$(cat .probe)" = ok'
 echo '健康检查、静态资源、非特权运行和重建后数据卷复用均通过'

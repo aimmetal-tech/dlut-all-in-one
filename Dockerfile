@@ -26,6 +26,8 @@ WORKDIR /app
 COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/.next/static ./.next/static
 COPY --from=build /app/public ./public
+COPY scripts/invite.mjs ./scripts/
+COPY src/lib/site/store.ts src/lib/site/paths.ts src/lib/site/navigation.ts ./src/lib/site/
 RUN install -d -o node -g node -m 0700 /home/node/.local/share/DLUT-DevZone-AIO /app/.next/cache
 
 USER node

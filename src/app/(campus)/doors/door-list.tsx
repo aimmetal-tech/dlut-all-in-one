@@ -1,5 +1,6 @@
 "use client";
 
+import { siteFetch } from "@/lib/site/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Button, Dialog, Empty, Loading, Radio, Tag } from "tdesign-react/lib";
 import { RefreshIcon, StarFilledIcon, StarIcon } from "tdesign-icons-react";
@@ -29,7 +30,7 @@ export default function DoorList() {
     const { signal } = controller;
     async function load() {
       try {
-        const response = await fetch("/api/doors", { cache: "no-store", signal });
+        const response = await siteFetch("/api/doors", { cache: "no-store", signal });
         const data = await response.json();
         if (!signal.aborted) {
           setList(response.ok ? { devices: data.devices } : { error: data.error, signIn: response.status === 401 });
@@ -70,7 +71,7 @@ export default function DoorList() {
     });
     let next: ListState;
     try {
-      const response = await fetch("/api/doors", {
+      const response = await siteFetch("/api/doors", {
         method: opening ? "POST" : "PATCH",
         cache: "no-store",
         headers: { "Content-Type": "application/json" },

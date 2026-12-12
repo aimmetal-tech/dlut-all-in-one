@@ -1,5 +1,6 @@
 import type { CookieJar } from "tough-cookie";
-import { localSession, permitted } from "@/lib/auth/http";
+import { schoolAccount } from "@/lib/auth/school";
+import { siteAccess, siteUnauthorized } from "@/lib/site/http";
 import { accountVersion } from "@/lib/auth/session";
 import { affairs, affairsLogin, CampusError, SchoolConnection, teaching, teachingLogin } from "@/lib/campus/connection";
 import { searchCourses } from "@/lib/campus/courses";
@@ -16,8 +17,9 @@ const sessions = new WeakMap<CookieJar, Map<string, SchoolConnection>>();
 const headers = { "Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin" };
 
 async function handle(req: Request, { params }: { params: Promise<{ view: string }> }) {
+  const access = siteAccess(req);
+  if (access instanceof Response) return access;
   const error = (message: string, status: number) => Response.json({ error: message }, { status, headers });
-  if (!permitted(req)) return error("仅允许从本机工具箱访问。", 403);
   const { view } = await params;
   const studentAffairs = ["affairs", "affairs-apps", "affairs-icon"].includes(view);
   if (!studentAffairs && !["courses", "course-table", "program", "profile"].includes(view)) return error("未知服务。", 404);
@@ -26,7 +28,9 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
   if (write && !req.headers.get("content-type")?.startsWith("application/json")) return error("请求格式错误。", 415);
   const origin = studentAffairs ? affairs : teaching;
   try {
-    const jar = await localSession.schoolSession();
+    const { session } = schoolAccount(access.user.id);
+    const jar = await session.schoolSession();
+    if (!access.active()) return siteUnauthorized();
     if (!jar) return error("请先使用大工统一身份认证登录。", 401);
     const connections = sessions.get(jar) ?? new Map<string, SchoolConnection>();
     sessions.set(jar, connections);
@@ -43,8 +47,14 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
       jar, origin, origin === affairs ? affairsLogin : teachingLogin, fetch, webvpn,
     );
     connections.set(origin, school);
+    const checkSession = async () => {
+      if (await session.schoolSession() !== jar || connections.get(origin) !== school ||
+          !access.active() || req.signal.aborted) {
+        throw new CampusError("本次登录已结束。", 401);
+      }
+    };
     const query = new URL(req.url).searchParams;
-    const request = write ? setAffairsFavorite(school, await req.json().catch(() => null))
+    const request = write ? setAffairsFavorite(school, await req.json().catch(() => null), checkSession)
       : view === "affairs-icon" ? getAffairsIcon(school, query.get("id"))
       : view === "affairs-apps" ? getAffairsApps(school, refresh)
       : view === "courses" ? searchCourses(school, query, refresh)
@@ -53,19 +63,18 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
       : view === "program" ? getProgram(school, refresh) : getAffairs(school, query, refresh);
     const data = await request.catch(cause => {
       if (cause instanceof CampusError && (cause.status === 401 || cause.status === 403) &&
-          connections.get(origin) === school) {
+          connections.get(origin) === school && access.active()) {
         connections.delete(origin);
       }
       throw cause;
     });
-    if (await localSession.schoolSession() !== jar || connections.get(origin) !== school) {
-      return error("本次登录已结束。", 401);
-    }
+    await checkSession();
     if ("bytes" in data) {
       return new Response(data.bytes, { headers: { ...headers, "Content-Type": data.type, "X-Content-Type-Options": "nosniff" } });
     }
     return Response.json(data, { headers: responseHeaders });
   } catch (cause) {
+    if (!access.active()) return siteUnauthorized();
     if (cause instanceof CampusError) return error(cause.message, cause.status);
     if (cause instanceof SyntaxError) return error("学校服务返回的格式异常，请重新加载。", 502);
     if (cause instanceof Error && cause.name === "TimeoutError") return error("学校服务响应超时，请稍后重试。", 504);

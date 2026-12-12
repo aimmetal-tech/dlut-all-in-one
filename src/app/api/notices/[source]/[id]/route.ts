@@ -1,7 +1,10 @@
 import { downloadAttachment, getArticle } from "@/lib/notices/article";
 import { noticeRef } from "@/lib/notices/feed";
+import { siteAccess } from "@/lib/site/http";
 
 export async function GET(request: Request, { params }: { params: Promise<{ source: string; id: string }> }) {
+  const access = siteAccess(request);
+  if (access instanceof Response) return access;
   const { source, id } = await params;
   const ref = noticeRef(source, id);
   if (!ref) return Response.json({ error: "通知地址无效。" }, { status: 404 });

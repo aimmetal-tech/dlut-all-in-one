@@ -41,18 +41,18 @@ function parseAction(method: string, body: unknown): { id: string; action: DoorA
 
 export function createDoorHandler(getSession: () => Promise<CookieJar | null>, visit: typeof withDoorPanel) {
   const states = new WeakMap<CookieJar, State>();
-  return async function handle(req: Request) {
+  return async function handle(req: Request, active = () => true) {
     if (!permitted(req)) return error("仅允许从本机工具箱访问。", 403);
     if (req.method !== "GET" && req.headers.get("content-type")?.split(";")[0].trim() !== "application/json") {
       return error("请求格式错误。", 415);
     }
     try {
       const session = await getSession();
-      if (!session) return error("请先使用大工统一身份认证登录。", 401);
+      if (!session || !active()) return error("请先使用大工统一身份认证登录。", 401);
       const state: State = states.get(session) ?? { expires: 0, references: new Map(), busy: false };
       states.set(session, state);
       async function checkSession() {
-        if (await getSession() !== session || req.signal.aborted) {
+        if (await getSession() !== session || !active() || req.signal.aborted) {
           throw new CampusError("本次登录已结束，请重新加载。", 401);
         }
       }

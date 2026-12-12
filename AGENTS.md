@@ -14,6 +14,7 @@
 |   |-- DEPLOYMENT.md            # 服务器首次初始化、发布与回滚验收
 |   `-- RESOURCES.md             # 学校服务入口
 |-- scripts/
+|   |-- invite.mjs               # 仅空库签发首次管理员邀请码
 |   |-- setup-server.sh          # 管理员安装受限 SSH 入口与可信根
 |   |-- dispatch-deploy.sh       # GitHub Runner 通过固定主机密钥传送发布包
 |   `-- deploy.sh                # deploy 身份校验来源、切换容器及失败回滚
@@ -21,14 +22,18 @@
 |   |-- affairs-icons/           # 智慧学工原站内置 PNG，按分类和图标代码存放
 |   `-- campus.svg               # 侧边栏底部装饰
 |-- src/
+|   |-- proxy.ts                 # 页面登录校验与站内返回地址
 |   |-- app/                     # App Router 首页、全局布局、TDesign 样式与图标
+|   |   |-- sign-in/             # 第一层工具箱登录、邀请注册
+|   |   |-- account/             # 工具箱退出、管理员邀请码管理
 |   |   |-- (campus)/            # 我的课表、开课查询、培养方案、智慧学工及门禁
 |   |   |   |-- affairs-apps/    # 学工应用目录、分类搜索与收藏
 |   |   |   |-- course-table/    # 桌面周课表、手机日程、学期课程及课次详情
 |   |   |   `-- doors/           # 个人可通行设备、置顶筛选与开门确认
 |   |   |-- notices/[source]/[id]/ # 站内通知详情页与列表返回入口
-|   |   |-- login/               # 本机登录、二次验证、会话检查与退出
+|   |   |-- login/               # 第二层大工登录、二次验证、会话检查与退出
 |   |   `-- api/
+|   |       |-- site/[action]/   # 工具箱登录、注册、会话与邀请码
 |   |       |-- auth/            # 同源会话接口，含 captcha/ 图形验证码
 |   |       |-- network/         # 独立查询当前校内或 WebVPN 访问线路
 |   |       |-- doors/           # 本机同源门禁列表与用户确认操作
@@ -38,6 +43,7 @@
 |   |-- components/              # 账号状态、WebVPN、首页服务卡片和通知筛选
 |   |   |-- app-shell.tsx        # TDesign 布局、侧边栏、移动导航抽屉和主题切换
 |   |   |-- account.tsx          # 侧栏账号入口、登录状态与学生信息共享
+|   |   |-- site-session.tsx     # 工具箱身份、退出及跨标签同步
 |   |   |-- notice-board.tsx     # 通知筛选、翻页、分栏预览与移动端列表切换
 |   |   |-- notice-content.tsx   # 预览与详情共用的正文、来源及附件按钮
 |   |   |-- notice-content.module.css
@@ -57,9 +63,18 @@
 |       |   |-- feed.ts          # 栏目地址与站内路由、合并排序与筛选
 |       |   |-- server.ts        # 首页与历史页读取、缓存、并发合并
 |       |   `-- article.ts       # 正文节点解析、文章缓存和附件下载
-|       `-- auth/                # 认证表单、CAS 请求与本机会话
+|       |-- site/                # 站点账号、邀请码、登录会话与访问校验
+|       |   |-- store.ts         # SQLite 事务、密码哈希、邀请码和令牌摘要
+|       |   |-- paths.ts         # 本机及容器数据目录
+|       |   |-- http.ts          # 站点接口与业务请求鉴权
+|       |   `-- navigation.ts    # 登录返回、会话失效和标签页通知
+|       `-- auth/                # 认证表单、CAS 请求与学校会话
+|           |-- school.ts       # 按工具箱用户隔离学校会话及认证队列
 |           `-- account.ts       # 账号版本校验、后台刷新与旧响应丢弃
 |-- tests/                       # 模拟认证与门禁、会话恢复、业务查询和缓存隔离
+|   |-- site-store.test.ts       # 邀请并发、注册、登录与持久化
+|   |-- site-http.test.ts        # 站点 API 权限和页面返回地址
+|   |-- school-isolation.test.ts # 多人学校会话隔离、请求中途退出
 |   |-- deploy.sh                # 模拟非法命令、证明错误、发布和回滚
 |   |-- image.sh                 # 临时容器健康、权限与卷持久化验证
 |   |-- account.test.ts          # 模拟切回窗口、临时断网、换号和过期
@@ -96,11 +111,17 @@ TDesign 组件使用 `tdesign-react/lib`，React 19 适配在 `app-shell.tsx` �
 
 `/api/doors` 的 GET 分页读取本人可通行设备，返回设备状态及一次性引用。PATCH 修改校方置顶后回读核对，POST 仅在用户确认具体设备后提交开门。引用绑定本次登录，5 分钟有效，刷新列表或提交后失效。每次操作前重新检查权限和在线状态。写请求不跟随重定向、不自动重试。自动化测试使用模拟 HTTP 响应，真实验收限于读取和筛选。
 
-## 本机个人登录
+## 工具箱账号与邀请
+
+访问面板前须在 `/sign-in` 登录工具箱。空库时在服务所在环境运行 `pnpm run invite`（容器内为 `node scripts/invite.mjs`），使用一次性首码注册管理员。重复签发会让旧首码失效。已有账号后，只有管理员能在 `/account` 生成或撤销普通用户邀请码。每个邀请码 7 天内仅可成功注册一次，注册与核销使用同一个 SQLite 事务。
+
+Windows 使用 `%LOCALAPPDATA%\DLUT-DevZone-AIO`，其他环境使用 `~/.local/share/DLUT-DevZone-AIO`。站点数据库 `accounts.sqlite` 保存随机加盐的 scrypt 密码哈希、邀请码和会话令牌的摘要。登录 Cookie 为 HttpOnly，有效期 7 天。退出工具箱会使当前浏览器令牌失效并通知其他标签页，保留该用户自己的大工会话。页面由 Proxy 校验，业务接口分别校验站点会话和同源请求。仅登录注册、健康检查和登录所需静态资源可匿名访问。
+
+## 大工统一登录
 
 `/login` 通过同源 `/api/auth` 查询状态、提交认证步骤和退出，`/api/auth/captcha` 返回验证码图片。只在学校要求时由本人完成短信和设备验证。统一认证 Cookie 只发送给学校认证中心。登录后返回原页面，保留查询和筛选。
 
-Windows 会话文件为 `%LOCALAPPDATA%\DLUT-DevZone-AIO\session.json`，其他环境使用 `~/.local/share/DLUT-DevZone-AIO/session.json`。仅存放学校 Cookie 和恢复验证所需的状态，退出或取消验证时清除。不要打印或提交这些数据。学校网页由浏览器独立登录，工具箱的会话不会传给外部链接。
+学校会话文件分别保存在数据目录的 `users/<工具箱用户 UUID>/session.json`。首次升级不读取旧版根目录中的 `session.json`，每人需要重新登录大工。退出大工账号仅清除本人学校会话。学校 Cookie、登录令牌、数据库和邀请码不要打印到日志或提交。学校网页由浏览器独立登录，工具箱的会话不会传给外部链接。
 
 登录后，侧边栏底部的账号区、手机导航抽屉和账号管理页共享 `GET /api/campus/profile` 返回的姓名和学号。折叠侧栏时仅显示头像，点击可进入账号管理。该接口只返回 `name` 和 `studentNumber`，不在本机额外保存档案。教务暂不可用时可通过「账号管理」验证会话或退出。
 

@@ -1,6 +1,6 @@
 # 手动部署到 Rootless Docker
 
-工作流 [Deploy](https://github.com/aimmetal-tech/dlut-all-in-one/actions/workflows/deploy.yml) 只响应手动运行，发布 `main` 选定的提交。推送、合并和定时任务均不会发起部署。服务仅发布到服务器的 `127.0.0.1:3000`，沿用工具箱的单用户模型。能访问该端口的本机进程可操作同一个学校会话，请在可信的单用户环境运行。
+工作流 [Deploy](https://github.com/aimmetal-tech/dlut-all-in-one/actions/workflows/deploy.yml) 只响应手动运行，发布 `main` 选定的提交。推送、合并和定时任务均不会发起部署。服务仅发布到服务器的 `127.0.0.1:3000`。登录工具箱后才能使用面板，再由每位用户单独登录大工账号。
 
 ## 首次准备
 
@@ -77,6 +77,22 @@ ssh -T -o StrictHostKeyChecking=yes -i <部署私钥路径> -p <SSH端口> deplo
 - 命名卷 `dlut-devzone-aio-data` 挂载到 `/home/node/.local/share/DLUT-DevZone-AIO`。首次使用需要在服务器版工具箱里登录学校账号。切换版本不会删除数据卷，也不会回滚卷内数据。不要同时启动两个使用这一数据卷的实例。
 
 在服务器本机执行 `curl -fsS http://127.0.0.1:3000/api/health`，应返回 `{"ok":true}`。该检查不访问学校或读取会话。如果预检失败，先检查 deploy 的用户级 systemd 服务、权限、主机记录和端口占用。如果验签失败，核对仓库、分支和可信根，禁止跳过验签。若自动回滚失败，用管理员账号核对两只容器的运行状态及端口占用，再恢复已知可用的版本。
+
+## 首次创建工具箱管理员
+
+部署含邀请注册功能的版本后，在服务器的管理员终端运行以下命令。它使用现有 deploy 用户的 Rootless Docker，不需要修改 SSH 强制命令，也无需新增 GitHub Secret。
+
+```bash
+runuser -u deploy -- docker --host "unix:///run/user/$(id -u deploy)/docker.sock" exec dlut-devzone-aio node scripts/invite.mjs
+```
+
+1. 在工具箱登录页选择「邀请注册」，用刚才生成的首码设置自己的用户名和密码。首码只允许创建一个管理员，7 天有效，重新签发会让旧首码失效。不要把首码放入公开日志或仓库。
+2. 管理员在「个人生活 → 工具箱账号」生成、复制或撤销邀请码。普通邀请码只能注册一个普通账号，7 天内有效，完整内容仅在生成时展示。
+3. 每位用户在面板中选择「大工统一登录」完成学校验证。首次升级后，旧单人版的学校会话不会分给新用户。退出工具箱仅结束当前浏览器的站点登录。如需删除学校会话，先在「大工账号管理」退出大工账号。
+
+站点账号和会话位于现有命名卷的 `accounts.sqlite`，学校会话按用户存放在 `users/<UUID>/session.json`。备份时停服并保护整个卷，包括 SQLite 日志。不要将未设置登录保护的旧版本开放给其他用户。
+
+本地开发环境使用独立的数据库。在项目目录运行 `pnpm run invite` 取得本机首码。不要把本机邀请码用在服务器。
 
 ## 本地检查
 

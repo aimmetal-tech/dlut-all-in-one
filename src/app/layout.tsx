@@ -1,6 +1,9 @@
 import type { Metadata } from "next";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import AppShell from "@/components/app-shell";
+import { SiteSession } from "@/components/site-session";
+import { siteCookie } from "@/lib/site/http";
+import { siteStore } from "@/lib/site/store";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -9,10 +12,20 @@ export const metadata: Metadata = {
 };
 
 export default async function Layout({ children }: { children: React.ReactNode }) {
-  const dark = (await cookies()).get("dlut-theme")?.value === "dark";
+  const jar = await cookies();
+  const dark = jar.get("dlut-theme")?.value === "dark";
+  const host = (await headers()).get("host");
+  const token = host && jar.get(siteCookie(host))?.value;
+  const user = token && siteStore().user(token);
   return (
     <html lang="zh-CN" theme-mode={dark ? "dark" : "light"}>
-      <body><AppShell initialDark={dark}>{children}</AppShell></body>
+      <body data-site-user={user ? user.id : undefined}>
+        {user ? (
+          <SiteSession user={user}>
+            <AppShell initialDark={dark}>{children}</AppShell>
+          </SiteSession>
+        ) : children}
+      </body>
     </html>
   );
 }

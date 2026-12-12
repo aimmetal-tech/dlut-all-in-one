@@ -1,5 +1,6 @@
 "use client";
 
+import { siteFetch } from "@/lib/site/navigation";
 import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -67,7 +68,7 @@ export default function AppCatalog() {
     setSaving(id);
     setError(undefined);
     try {
-      const response = await fetch("/api/campus/affairs-apps", {
+      const response = await siteFetch("/api/campus/affairs-apps", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, favorite: !favorite }),

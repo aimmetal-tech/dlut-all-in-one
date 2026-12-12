@@ -10,6 +10,7 @@
 !src/**/*.css
 !src/**/*.svg
 !tests/**/*.ts
+!scripts/invite.mjs
 !public/**/*.svg
 !public/**/*.png
 **/.env*

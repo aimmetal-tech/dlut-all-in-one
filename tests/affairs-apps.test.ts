@@ -133,3 +133,12 @@ test("校方返回成功但回读收藏未变时报告失败且不重试写入",
   await assert.rejects(setAffairsFavorite(client, { id: app.pkid, favorite: true }), CampusError);
   assert.deepEqual(state.writes, ["insert"]);
 });
+
+test("读取目录后工具箱会话失效，不再向学校写入收藏", async () => {
+  const { client, state } = school();
+  await assert.rejects(setAffairsFavorite(client, { id: app.pkid, favorite: true }, async () => {
+    assert.equal(state.reads, 1);
+    throw new CampusError("本次登录已结束。", 401);
+  }), /本次登录已结束/);
+  assert.deepEqual(state.writes, []);
+});

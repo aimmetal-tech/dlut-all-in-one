@@ -1,5 +1,6 @@
 "use client";
 
+import { siteFetch } from "@/lib/site/navigation";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Loading } from "tdesign-react/lib";
@@ -35,7 +36,7 @@ export function useCampusData<T>() {
     async function load() {
       const refresh = sentRevision.current !== revision;
       sentRevision.current = revision;
-      const res = await fetch(`/api/campus${url}`, {
+      const res = await siteFetch(`/api/campus${url}`, {
         cache: "no-store", signal: controller.signal,
         headers: refresh ? { "X-Campus-Refresh": "1" } : undefined,
       });

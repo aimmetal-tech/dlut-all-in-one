@@ -1,7 +1,10 @@
-import { handleAuth } from "@/lib/auth/http";
+import { schoolAccount } from "@/lib/auth/school";
+import { siteAccess, siteUnauthorized } from "@/lib/site/http";
 
 export const runtime = "nodejs";
 
 export function GET(request: Request) {
-  return handleAuth(request, true);
+  const access = siteAccess(request);
+  if (access instanceof Response) return access;
+  return schoolAccount(access.user.id).auth(request, true, () => access.active() ? undefined : siteUnauthorized());
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { siteFetch } from "@/lib/site/navigation";
 import Image from "next/image";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button, Checkbox, Input, type InputRef } from "tdesign-react/lib";
@@ -10,7 +11,7 @@ import { StudentIdentity } from "@/components/account";
 
 async function requestAuth(action?: AuthAction | "logout"): Promise<AuthStatus> {
   const post = action && action !== "logout";
-  const response = await fetch("/api/auth", {
+  const response = await siteFetch("/api/auth", {
     method: post ? "POST" : action === "logout" ? "DELETE" : "GET",
     headers: post ? { "Content-Type": "application/json" } : undefined,
     body: post ? JSON.stringify(action) : undefined,
@@ -173,7 +174,7 @@ export default function LoginForm({ home }: { home: string }) {
     }
   }
 
-  const title = { idle: "统一登录", credentials: "统一登录", sms: "短信验证", device: "设备确认", saved: <StudentIdentity />, expired: "会话已失效" }[stage];
+  const title = { idle: "大工统一登录", credentials: "大工统一登录", sms: "短信验证", device: "设备确认", saved: <StudentIdentity />, expired: "会话已失效" }[stage];
   const action = { idle: "重新连接", credentials: "登录", sms: "验证", device: "确认登录", saved: "验证会话", expired: "重新登录" }[stage];
   return (
     <div className="surface w-full max-w-[420px] px-5 py-7 shadow-[0_8px_32px_rgba(26,56,110,0.05)] sm:p-9">
@@ -185,8 +186,8 @@ export default function LoginForm({ home }: { home: string }) {
           <path d="m18 24 4 4 8-9" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"/>
         </svg>
         <h1 className="text-[22px] leading-8 font-semibold text-ink">{title}</h1>
-        {stage === "credentials" && <p className="mt-2 text-sm text-muted">大连理工大学 · 会话仅保存在本机</p>}
-        {stage === "saved" && <p className="mt-2 text-sm text-muted">退出将清除工具箱在本机保存的学校会话。</p>}
+        {stage === "credentials" && <p className="mt-2 text-sm text-muted">使用大连理工大学统一身份认证账号</p>}
+        {stage === "saved" && <p className="mt-2 text-sm text-muted">退出后将清除当前工具箱账号保存的学校会话。</p>}
       </div>
       <form method="post" onSubmit={onSubmit} className="flex flex-col gap-5" aria-busy={busy}>
         {stage === "credentials" && (
@@ -222,7 +223,7 @@ export default function LoginForm({ home }: { home: string }) {
           {(stage === "saved" || stage === "sms" || stage === "device" || (stage === "idle" && error)) && (
             <Button tag="button" block type="button" variant="text" theme={stage === "saved" ? "danger" : "default"}
               disabled={busy} onClick={() => void submit("logout")}>
-              {stage === "saved" ? "退出登录" : stage === "idle" ? "清除本机会话" : "取消本次验证"}
+              {stage === "saved" ? "退出大工账号" : stage === "idle" ? "清除学校会话" : "取消本次验证"}
             </Button>
           )}
         </div>

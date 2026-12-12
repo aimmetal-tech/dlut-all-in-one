@@ -6,6 +6,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { Avatar } from "tdesign-react/lib";
 import { ChevronRightIcon, LoginIcon, UserIcon } from "tdesign-icons-react";
 import { accountChannel, initialAccount, refreshAccount } from "@/lib/auth/account";
+import { siteFetch } from "@/lib/site/navigation";
 
 const AccountContext = createContext({ ...initialAccount, webvpn: false });
 
@@ -22,9 +23,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       if (document.hidden) return;
       request = new AbortController();
       const { signal } = request;
-      void refreshAccount(signal, setAccount);
+      void refreshAccount(signal, setAccount, siteFetch);
       // 校内外探测与账号刷新并行，探测临时失败时沿用当前线路。
-      fetch("/api/network", { signal, cache: "no-store" })
+      siteFetch("/api/network", { signal, cache: "no-store" })
         .then(response => response.ok ? response.json() : null)
         .then(result => { if (!signal.aborted && result) setWebvpn(result.webvpn); })
         .catch(() => undefined);
@@ -60,7 +61,7 @@ export function StudentIdentity() {
       <span className="h-3 w-20 rounded bg-line" />
     </span>
   );
-  if (!profile) return <>账号管理</>;
+  if (!profile) return <>大工账号管理</>;
   return (
     <span className="flex min-w-0 flex-col gap-0.5">
       <span className="truncate font-semibold" title={profile.name}>{profile.name}</span>
@@ -78,7 +79,7 @@ export default function Account({ compact = false, onSelect }: { compact?: boole
   const stage = status?.stage;
   const saved = stage === "saved";
   const pending = stage === "sms" || stage === "device";
-  const label = !status || saved ? "账号管理" : pending ? "继续验证" : stage === "expired" ? "重新登录" : "统一登录";
+  const label = !status || saved ? "大工账号管理" : pending ? "继续验证" : stage === "expired" ? "重新登录大工" : "大工统一登录";
   const query = params.size ? `?${params}` : "";
   const href = path === "/" || path === "/login" ? "/login" + query : `/login?back=${encodeURIComponent(path + query)}`;
   return (

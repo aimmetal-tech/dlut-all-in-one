@@ -1,5 +1,6 @@
 "use client";
 
+import { siteFetch } from "@/lib/site/navigation";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -28,7 +29,7 @@ function Preview({ item, query, close }: { item: Notice; query: string; close: (
     if (!path) return;
     const controller = new AbortController();
     const { signal } = controller;
-    fetch("/api" + path, { signal }).then(res => res.ok ? res.json() : null)
+    siteFetch("/api" + path, { signal }).then(res => res.ok ? res.json() : null)
       .then(data => { if (!signal.aborted) setArticle(data); })
       .catch(() => { if (!signal.aborted) setArticle(null); });
     return () => controller.abort();
@@ -83,7 +84,7 @@ export default function NoticeBoard({ feeds }: { feeds: Feed[] }) {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    fetch("/api/notices", { signal }).then(res => res.ok ? res.json() : null)
+    siteFetch("/api/notices", { signal }).then(res => res.ok ? res.json() : null)
       .then(data => { if (!signal.aborted) setArchive(data); })
       .catch(() => { if (!signal.aborted) setArchive(null); });
     return () => controller.abort();

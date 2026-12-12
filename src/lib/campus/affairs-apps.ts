@@ -117,7 +117,7 @@ export async function getAffairsIcon(client: SchoolConnection, id: string | null
   return readIcon(client, app.icon);
 }
 
-export async function setAffairsFavorite(client: SchoolConnection, input: unknown) {
+export async function setAffairsFavorite(client: SchoolConnection, input: unknown, checkSession?: () => Promise<void>) {
   if (!input || typeof input !== "object" || !("id" in input) || typeof input.id !== "string" ||
       !input.id || !("favorite" in input) || typeof input.favorite !== "boolean") {
     throw new CampusError("请指定应用和收藏状态。", 400);
@@ -129,6 +129,7 @@ export async function setAffairsFavorite(client: SchoolConnection, input: unknow
   if (!app) throw new CampusError("当前应用不可用，请刷新应用。", 400);
   if (app.favorite === favorite) return catalog;
 
+  await checkSession?.();
   await client.postAffairs({
     path: favorite ? "CollectAppManagement/insert" : "CollectAppManagement/delete",
     body: { yhid: userId, yyid: id },
