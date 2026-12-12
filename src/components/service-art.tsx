@@ -94,6 +94,35 @@ export function Clipboard() {
   );
 }
 
+export function AccessCard() {
+  return (
+    <svg viewBox="0 0 136 124" fill="none">
+      <defs>
+        <linearGradient id="pass" x2=".8" y2="1">
+          <stop stopColor="#ff9fb6"/><stop offset="1" stopColor="#e5507b"/>
+        </linearGradient>
+      </defs>
+      <ellipse cx="70" cy="111" rx="46" ry="5" fill="#ffd5e0"/>
+      <g transform="rotate(12 77 62)">
+        <rect x="46" y="23" width="65" height="83" rx="11" fill="#cc416a"/>
+        <rect x="49" y="20" width="65" height="83" rx="11" fill="url(#pass)"/>
+        <rect x="69" y="29" width="25" height="7" rx="3.5" fill="#b73f69"/>
+        <path d="M76 31 69 6m18 25L94 6" stroke="#ffb95a" strokeWidth="7" strokeLinecap="round"/>
+        <rect x="72" y="22" width="19" height="11" rx="4" fill="#ffdc8b"/>
+        <path d="M86 57q6 6 0 12m6-17q11 11 0 22m6-27q16 16 0 32" stroke="#fff" strokeWidth="3.5" strokeLinecap="round"/>
+      </g>
+      <g transform="rotate(-13 44 81)">
+        <rect x="14" y="60" width="62" height="43" rx="8" fill="#eca1b6"/>
+        <rect x="14" y="57" width="62" height="43" rx="8" fill="#fffafd"/>
+        <circle cx="33" cy="74" r="6" fill="#fa85a2"/>
+        <path d="M23 90a10 8 0 0 1 20 0Z" fill="#fa85a2"/>
+        <path d="M51 73h15m-15 9h10" stroke="#f4bed2" strokeWidth="4" strokeLinecap="round"/>
+      </g>
+      <path d="m26 22 2 7 7 2-7 2-2 7-2-7-7-2 7-2Z" fill="#ff9eb9"/>
+    </svg>
+  );
+}
+
 export function Graduation() {
   return (
     <svg viewBox="0 0 136 124" fill="none">
