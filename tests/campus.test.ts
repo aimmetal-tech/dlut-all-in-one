@@ -6,6 +6,7 @@ import { affairs, affairsLogin, SchoolConnection, teaching, teachingLogin } from
 import { cachedRead } from "../src/lib/campus/cache.ts";
 import { parseCatalog, queryParameters, parseLessons, searchCourses } from "../src/lib/campus/courses.ts";
 import { getProgram, parseProgram } from "../src/lib/campus/program.ts";
+import { getStudentProfile } from "../src/lib/campus/profile.ts";
 import { getAffairs, parseCounters } from "../src/lib/campus/affairs.ts";
 
 const form = `
@@ -105,6 +106,40 @@ function mockTeaching(read: (url: URL) => Response) {
     return read(url);
   });
 }
+
+test("学生信息仅返回当前教务档案姓名和学号，保留前导零且按业务连接缓存", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10000 });
+  let reads = 0;
+  const student = (name: string, code: string) => mockTeaching(url => {
+    assert.equal(url.pathname, "/student/ws/student/home-page/students");
+    reads++;
+    return Response.json({
+      person: { name, id: "internal" },
+      cultivateTypeList: [{ code, grade: "2025", major: "示例专业" }],
+    });
+  });
+  const client = student(" 示例甲 ", "00123");
+  const profile = { name: "示例甲", studentNumber: "00123" };
+  assert.deepEqual(await getStudentProfile(client), profile);
+  assert.deepEqual(await getStudentProfile(client), profile);
+  assert.equal(reads, 1);
+  assert.deepEqual(await getStudentProfile(student("示例乙", "00456")), { name: "示例乙", studentNumber: "00456" });
+  t.mock.timers.tick(30 * 60_000);
+  assert.deepEqual(await getStudentProfile(client), profile);
+  assert.equal(reads, 3);
+});
+
+test("缺失姓名或学号时不使用内部编号冒充，不缓存不完整的档案", async () => {
+  const payloads = [
+    { person: { name: "示例" }, cultivateTypeList: [] },
+    { person: { name: " " }, cultivateTypeList: [{ code: "00123" }] },
+    { person: { name: "示例" }, cultivateTypeList: [{ id: "internal" }] },
+    { person: { name: "示例" }, cultivateTypeList: [{ code: "00123" }] },
+  ];
+  const client = mockTeaching(() => Response.json(payloads.shift()));
+  for (let i = 0; i < 3; i++) await assert.rejects(getStudentProfile(client), /姓名和学号/);
+  assert.deepEqual(await getStudentProfile(client), { name: "示例", studentNumber: "00123" });
+});
 
 test("容量满时优先保留刚访问过的页，强制刷新也合并同一笔在途请求", async () => {
   const client = mockTeaching(() => assert.fail("不应发起网络请求"));

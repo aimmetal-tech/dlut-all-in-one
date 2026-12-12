@@ -1,3 +1,5 @@
+export type StudentProfile = { name: string; studentNumber: string };
+
 export type Choice = { value: string; label: string };
 export const filters = {
   semester: "学期",

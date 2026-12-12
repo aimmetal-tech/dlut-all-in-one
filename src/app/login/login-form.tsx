@@ -5,6 +5,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Button, Checkbox, Input, type InputRef } from "tdesign-react/lib";
 import { BrowseIcon, BrowseOffIcon, LockOnIcon, UserIcon } from "tdesign-icons-react";
 import type { AuthAction, AuthStatus } from "@/lib/auth/types";
+import { StudentIdentity } from "@/components/account";
 
 async function requestAuth(action?: AuthAction | "logout"): Promise<AuthStatus> {
   const post = action && action !== "logout";
@@ -147,7 +148,7 @@ export default function LoginForm({ home }: { home: string }) {
     }
   }
 
-  const title = { idle: "统一登录", credentials: "统一登录", sms: "短信验证", device: "设备确认", saved: "会话已保存", expired: "会话已失效" }[stage];
+  const title = { idle: "统一登录", credentials: "统一登录", sms: "短信验证", device: "设备确认", saved: <StudentIdentity />, expired: "会话已失效" }[stage];
   const action = { idle: "重新连接", credentials: "登录", sms: "验证", device: "确认登录", saved: "验证会话", expired: "重新登录" }[stage];
   return (
     <div className="surface w-full max-w-[420px] px-5 py-7 shadow-[0_8px_32px_rgba(26,56,110,0.05)] sm:p-9">
