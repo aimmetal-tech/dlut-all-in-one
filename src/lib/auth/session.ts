@@ -10,26 +10,33 @@ export class LocalSession {
   private cas: CasClient;
   private flow: LoginFlow = { stage: "idle" };
   private loaded = false;
+  private loading?: Promise<void>;
 
   constructor(file: string, request: typeof fetch) {
     this.file = file;
     this.cas = new CasClient(request);
   }
 
+  private async load() {
+    const content = await readFile(this.file, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (this.loaded) return;
+    if (content !== undefined) {
+      const { flow, cookies } = JSON.parse(content);
+      if (!["sms", "device", "saved"].includes(flow.stage) || !Array.isArray(cookies.cookies)) {
+        throw new AuthError("本机会话记录损坏，请清除后重新登录。");
+      }
+      this.cas.jar = CookieJar.deserializeSync(cookies);
+      this.flow = flow;
+    }
+    this.loaded = true;
+  }
+
   async restore() {
     if (!this.loaded) {
-      const content = await readFile(this.file, "utf8").catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-      });
-      if (content !== undefined) {
-        const { flow, cookies } = JSON.parse(content);
-        if (!["sms", "device", "saved"].includes(flow.stage) || !Array.isArray(cookies.cookies)) {
-          throw new AuthError("本机会话记录损坏，请清除后重新登录。");
-        }
-        this.cas.jar = CookieJar.deserializeSync(cookies);
-        this.flow = flow;
-      }
-      this.loaded = true;
+      this.loading ??= this.load().finally(() => { this.loading = undefined; });
+      await this.loading;
     }
     if (["saved", "sms", "device"].includes(this.flow.stage) && !this.cas.hasCookies()) {
       await this.clear();
@@ -40,6 +47,11 @@ export class LocalSession {
   status(): AuthStatus {
     const { stage } = this.flow;
     return this.flow.stage === "sms" ? { stage, resendAt: this.flow.resendAt } : { stage };
+  }
+
+  async schoolSession() {
+    await this.restore();
+    return this.flow.stage === "saved" ? this.cas.jar : null;
   }
 
   async clear() {

@@ -116,6 +116,9 @@ test("密码错误时更新表单，认证后访问门户并隔离 Cookie，重�
   const written = await readFile(file, "utf8");
   assert.match(written, /private-portal/);
   assert.doesNotMatch(written, /login-token|😀|用户|ST-example|rsa/);
+  const resumed = new LocalSession(file, fetcher);
+  const sessions = await Promise.all(Array.from({ length: 3 }, () => resumed.schoolSession()));
+  assert.ok(sessions[0] && sessions.every(session => session === sessions[0]));
   const b = api(file, fetcher);
   assert.deepEqual(await b.status(), { stage: "saved" });
   assert.deepEqual(await b.status(start), { stage: "saved" });

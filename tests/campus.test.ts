@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { CookieJar } from "tough-cookie";
+import { login } from "../src/lib/auth/cas.ts";
+import { affairs, affairsLogin, SchoolConnection, teaching, teachingLogin } from "../src/lib/campus/connection.ts";
+import { parseCatalog, queryParameters, parseLessons, searchCourses } from "../src/lib/campus/courses.ts";
+import { parseProgram } from "../src/lib/campus/program.ts";
+import { getAffairs, parseAffairs } from "../src/lib/campus/affairs.ts";
+
+const form = `
+  <select id="semester">
+    <option value="20">未来学期</option>
+    <option selected value="12">当前学期</option>
+  </select>
+  <select id="bizTypeId"><option selected value="2">本科</option></select>
+  <select id="campusAssoc"><option value="">...</option><option value="4">开发区校区</option></select>
+  <select id="compulsorys"><option value="ELECTIVE">选修</option></select>`;
+const departments = [{ id: 15, code: "A", nameZh: "示例学院" }];
+
+test("使用教务默认学期，筛选项映射并限制外部输入", () => {
+  const catalog = parseCatalog(form, departments);
+  assert.equal(catalog.current, "12");
+  const input = new URLSearchParams({ page: "2", code: "C100", campus: "4", department: "15", nature: "ELECTIVE", id: "other" });
+  const { query, semester } = queryParameters(input, catalog);
+  assert.equal(semester, "12");
+  assert.deepEqual(Object.fromEntries(query), {
+    queryPage__: "2,20", bizTypeAssoc: "2", courseCodeLike: "C100", campusAssoc: "4",
+    openDepartmentAssocs: "15", compulsory: "ELECTIVE",
+  });
+  for (const invalid of ["semester=999", "page=-1", "campus=2", "minCredits=3&maxCredits=1"]) {
+    assert.throws(() => queryParameters(new URLSearchParams(invalid), catalog));
+  }
+  assert.throws(() => parseCatalog("<html>login</html>", []), /查询表单/);
+});
+
+const lesson = {
+  id: 1, code: "C100.01", nameZh: "示例课01", course: { code: "C100", nameZh: "示例课", credits: 3 },
+  teacherAssignmentStr: "教师甲(0000),教师乙(0001)", campus: { nameZh: "开发区校区" },
+  actualPeriods: 0, requiredPeriodInfo: { total: 48 },
+  courseType: { nameZh: "理论" }, compulsorysStr: "选修", openDepartment: departments[0],
+  scheduleText: { dateTimePlaceText: { textZh: "4~11周 周三 第五节~第六节 A101; \n另行通知" } },
+};
+const pagination = { currentPage: 1, rowsPerPage: 20, totalRows: 2, totalPages: 1 };
+
+test("同一课程不同教学班独立保留，排课可结构化且保留原文，教师编号不外传", () => {
+  const { offerings } = parseLessons({
+    data: [lesson, { ...lesson, code: "C100.02", id: 2, scheduleText: undefined }],
+    _page_: pagination,
+  });
+  assert.deepEqual(offerings.map(x => x.classCode), ["C100.01", "C100.02"]);
+  assert.deepEqual(offerings[0].teachers, ["教师甲", "教师乙"]);
+  assert.equal(offerings[0].hours, 48);
+  assert.deepEqual(offerings[0].meetings, [
+    { text: "4~11周 周三 第五节~第六节 A101", weeks: "4~11周", weekday: "周三", periods: "第五节~第六节", location: "A101" },
+    { text: "另行通知" },
+  ]);
+  assert.deepEqual(offerings[1].meetings, []);
+  assert.deepEqual(parseLessons({ data: [], _page_: { ...pagination, totalRows: 0, totalPages: 0 } }).offerings, []);
+});
+
+test("按登录账号的教务跳转查课，复用业务会话，不传递 CAS Cookie 或个人编号", async () => {
+  const jar = new CookieJar();
+  jar.setCookieSync("CASTGC=secret; Path=/cas; Secure", login);
+  const callback = teaching + teachingLogin;
+  let signIns = 0;
+  const client = new SchoolConnection(jar, teaching, teachingLogin, async (input, init) => {
+    const url = new URL(String(input));
+    const cookie = new Headers(init?.headers).get("cookie");
+    if (url.origin === new URL(login).origin) {
+      assert.equal(cookie, "CASTGC=secret");
+      signIns++;
+      return Response.redirect(callback + "?ticket=ST-local");
+    }
+    assert.equal(url.origin, teaching);
+    assert.doesNotMatch(cookie ?? "", /CASTGC/);
+    if (url.href === callback) return Response.redirect(login + "?service=" + encodeURIComponent(callback));
+    if (url.searchParams.has("ticket")) return new Response(null, { status: 302, headers: {
+      location: "/student/login", "set-cookie": "EAMS=academic; Path=/student",
+    } });
+    assert.equal(cookie, "EAMS=academic");
+    if (url.pathname === "/student/login") return Response.redirect(teaching + "/student/home");
+    if (url.pathname === "/student/home") return new Response("首页");
+    if (url.pathname.endsWith("lesson-search")) return Response.redirect(teaching + "/student/for-std/lesson-search/index/99988");
+    if (url.pathname.endsWith("/99988") && !url.search) return new Response(form);
+    if (url.pathname.endsWith("getAllByIsOpenCourse")) return Response.json(departments);
+    assert.equal(url.pathname, "/student/for-std/lesson-search/semester/12/search/99988");
+    return Response.json({ data: [lesson], _page_: pagination });
+  });
+  const result = await searchCourses(client, new URLSearchParams("student=12345"));
+  assert.equal(result.offerings[0].courseCode, "C100");
+  assert.doesNotMatch(JSON.stringify(result), /secret|99988|12345|ST-local/);
+  await searchCourses(client, new URLSearchParams("page=2"));
+  assert.equal(signIns, 1);
+  assert.equal(jar.getCookieStringSync(teaching + "/student/home"), "");
+});
+
+test("培养方案使用教务总学分和最终检查，不返回身份、成绩或绩点，也不执行脚本", () => {
+  const html = `<script>
+    var model = {'student':{'nameZh':'private'},'requireInfo':{'credits':160},'completionSummary':{'passedCredits':12,'takingCredits':5},'moduleList':[{'nameZh':'通识课','finalResultType':{'$name':'FAILED'},'requireInfo':{'credits':60},'completionSummary':{'passedCredits':6,'takingCredits':3},'children':[],'courseList':[{'code':'C100','nameZh':'示例课','terms':[{'$name':'TERM_1'}],'credits':3,'compulsory':true,'finalResultType':{'$name':'TAKING'},'systemResultType':{'$name':'FAILED'},'score':95,'gp':4}]}]};
+    const opts = {
+      termMap: { TERM_1: '1-1' }
+    };
+    throw Error("site script");
+  </script>`;
+  const plan = parseProgram(html);
+  assert.equal(plan.earned, 12);
+  assert.equal(plan.modules[0].courses[0].state, "TAKING");
+  assert.deepEqual(plan.modules[0].courses[0].terms, ["1-1"]);
+  assert.equal(plan.modules[0].courses[0].required, true);
+  assert.doesNotMatch(JSON.stringify(plan), /private|score|"gp"|student/);
+  assert.throws(() => parseProgram(html.replace("160", "alert(1)")));
+  assert.throws(() => parseProgram("<title>登录</title>"), /未找到/);
+});
+
+const notices = { total: 1, pageCount: 1, list: [
+  { GGBT: "学工公告", SJ: "2026-12-11 10:00:00", FBSJ: "", GGNR: "<p>正文</p><script>secret()</script><img src='remote'>" },
+] };
+const counts = { todoCount: 1, applyCount: 2, draftCount: 0, waitReadCount: 3 };
+
+test("智慧学工只读加载公告和四类统计，过滤远程 HTML，一次登录支持并行查询", async () => {
+  const jar = new CookieJar();
+  let logins = 0;
+  const client = new SchoolConnection(jar, affairs, affairsLogin, async (input, init) => {
+    const url = new URL(String(input));
+    assert.ok(!init?.method || init.method === "GET");
+    if (url.pathname === "/auth") {
+      logins++;
+      return Response.redirect(login + "?service=" + encodeURIComponent(affairs + "/shiro-cas"));
+    }
+    if (url.pathname === "/cas/login") return Response.redirect(affairs + "/shiro-cas?ticket=ST-demo");
+    if (url.pathname === "/shiro-cas") return new Response("ok");
+    return Response.json({ code: 200, data: url.pathname.endsWith("getTzggListByPageNum") ? notices : counts });
+  });
+  const data = await getAffairs(client, new URLSearchParams());
+  assert.equal(logins, 1);
+  assert.deepEqual(data.notices[0], { title: "学工公告", text: "正文", date: "2026-12-11" });
+  assert.deepEqual(data.counts.map(n => n.value), [1, 2, 0, 3]);
+  assert.throws(() => parseAffairs(notices, { ...counts, draftCount: NaN }));
+});
+
+test("未授权服务和意外重定向不能接收票据", async () => {
+  const calls: string[] = [];
+  const client = new SchoolConnection(new CookieJar(), teaching, teachingLogin, async input => {
+    calls.push(String(input));
+    return Response.redirect(login + "?service=https://example.org/");
+  });
+  await assert.rejects(client.connect(), /认证入口/);
+  assert.deepEqual(calls, [teaching + teachingLogin]);
+});

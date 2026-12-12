@@ -1,0 +1,121 @@
+import { CookieJar } from "tough-cookie";
+import { login, userAgent } from "../auth/cas.ts";
+
+export const teaching = "http://jxgl.dlut.edu.cn";
+export const teachingLogin = "/student/ucas-sso/login";
+export const affairs = "http://dutxg.dlut.edu.cn";
+export const affairsLogin = "/auth?service=" + encodeURIComponent(affairs + "/#/");
+const signIn = new URL(login);
+
+export class CampusError extends Error {
+  status: number;
+
+  constructor(message: string, status = 502) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// 两个业务站各自维护内存会话，统一认证 Cookie 只发给认证中心。
+export class SchoolConnection {
+  private jar = new CookieJar();
+  private sso: CookieJar;
+  private origin: string;
+  private entry: string;
+  private request: typeof fetch;
+  private signingIn?: Promise<void>;
+
+  constructor(session: CookieJar, origin: string, entry: string, request = fetch) {
+    this.sso = session.cloneSync()!;
+    this.origin = origin;
+    this.entry = entry;
+    this.request = request;
+  }
+
+  private async visit(url: URL, json: boolean) {
+    const cas = url.origin === signIn.origin;
+    if (url.username || url.password || (cas ? url.pathname !== signIn.pathname : url.origin !== this.origin)) {
+      throw new CampusError("学校返回了非预期地址，已停止访问。");
+    }
+    const jar = cas ? this.sso : this.jar;
+    const headers = new Headers({
+      "User-Agent": userAgent,
+      "Accept": json ? "application/json, text/javascript, */*; q=0.01" : "text/html,application/xhtml+xml",
+      "Accept-Language": "zh-CN,zh;q=0.9",
+    });
+    if (json) headers.set("X-Requested-With", "XMLHttpRequest");
+    const cookies = jar.getCookieStringSync(url);
+    if (cookies) headers.set("Cookie", cookies);
+    const response = await this.request(url, {
+      cache: "no-store", redirect: "manual", headers, signal: AbortSignal.timeout(15000),
+    });
+    for (const cookie of response.headers.getSetCookie()) {
+      jar.setCookieSync(cookie, url, { ignoreError: true });
+    }
+    return response;
+  }
+
+  private async establish() {
+    const entry = new URL(this.entry, this.origin);
+    const initial = await this.visit(entry, false);
+    await initial.body?.cancel();
+    const url = URL.parse(initial.headers.get("location") ?? "", entry);
+    const callback = URL.parse(url?.searchParams.get("service") ?? "");
+    const path = this.origin === affairs ? "/shiro-cas" : teachingLogin;
+    if (!url || url.origin !== signIn.origin || url.pathname !== signIn.pathname ||
+        callback?.origin !== this.origin || callback.pathname !== path) {
+      throw new CampusError("业务系统未返回预期的统一认证入口。");
+    }
+    const response = await this.visit(url, false);
+    await response.body?.cancel();
+    const target = URL.parse(response.headers.get("location") ?? "", url);
+    if (response.status !== 302 || !target || target.origin !== callback.origin ||
+        target.pathname !== callback.pathname || !target.searchParams.get("ticket")) {
+      throw new CampusError("统一认证已失效或需要再次验证，请重新登录。", 401);
+    }
+    const landing = await this.retrieve(target, false);
+    await landing.response.body?.cancel();
+  }
+
+  async connect() {
+    if (!this.signingIn) {
+      this.signingIn = this.establish().catch(error => {
+        this.signingIn = undefined;
+        throw error;
+      });
+    }
+    await this.signingIn;
+  }
+
+  private async retrieve(url: URL, json: boolean) {
+    for (let i = 0; i < 8; i++) {
+      if (url.origin === signIn.origin) {
+        this.signingIn = undefined;
+        throw new CampusError("业务会话已失效，请重新加载。", 401);
+      }
+      const response = await this.visit(url, json);
+      const location = response.headers.get("location");
+      if (response.status >= 300 && response.status < 400 && location) {
+        await response.body?.cancel();
+        url = new URL(location, url);
+        continue;
+      }
+      // 教务成功登录时也经过 /student/login，再跳转至首页。只有停在登录表单才是失效。
+      if (url.pathname === "/student/login") {
+        this.signingIn = undefined;
+        throw new CampusError("教务会话已失效，请重新登录。", 401);
+      }
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403) this.signingIn = undefined;
+        throw new CampusError(`学校服务返回 HTTP ${response.status}，请稍后再试。`, response.status === 401 ? 401 : 502);
+      }
+      return { response, url };
+    }
+    throw new CampusError("学校服务重定向次数过多。");
+  }
+
+  async get(path: string, json = false) {
+    await this.connect();
+    return this.retrieve(new URL(path, this.origin), json);
+  }
+}

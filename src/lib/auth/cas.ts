@@ -5,7 +5,7 @@ export const service = "https://portal.dlut.edu.cn/tp/index.html";
 export const login = "https://sso.dlut.edu.cn/cas/login";
 const casOrigin = new URL(login).origin;
 const portalOrigin = new URL(service).origin;
-const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36";
+export const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36";
 
 export class AuthError extends Error {}
 

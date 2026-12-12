@@ -6,7 +6,7 @@ import type { AuthAction } from "./types.ts";
 
 const noStore = { "Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin" };
 
-function permitted(req: Request) {
+export function permitted(req: Request) {
   const host = req.headers.get("host");
   const origin = req.headers.get("origin");
   const site = req.headers.get("sec-fetch-site");
@@ -79,7 +79,11 @@ export function createAuthHandler(session: LocalSession) {
 }
 
 const store = process.env.LOCALAPPDATA || join(homedir(), ".local", "share");
-const local = globalThis as typeof globalThis & { dlutAuth?: ReturnType<typeof createAuthHandler> };
-export const handleAuth = local.dlutAuth ??= createAuthHandler(
-  new LocalSession(join(store, "DLUT-DevZone-AIO", "session.json"), fetch),
+const local = globalThis as typeof globalThis & {
+  dlutSession?: LocalSession;
+  dlutAuthHandler?: ReturnType<typeof createAuthHandler>;
+};
+export const localSession = local.dlutSession ??= new LocalSession(
+  join(store, "DLUT-DevZone-AIO", "session.json"), fetch,
 );
+export const handleAuth = local.dlutAuthHandler ??= createAuthHandler(localSession);

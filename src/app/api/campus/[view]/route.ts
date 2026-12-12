@@ -1,0 +1,45 @@
+import type { CookieJar } from "tough-cookie";
+import { localSession, permitted } from "@/lib/auth/http";
+import { affairs, affairsLogin, CampusError, SchoolConnection, teaching, teachingLogin } from "@/lib/campus/connection";
+import { searchCourses } from "@/lib/campus/courses";
+import { getProgram } from "@/lib/campus/program";
+import { getAffairs } from "@/lib/campus/affairs";
+
+export const runtime = "nodejs";
+
+const sessions = new WeakMap<CookieJar, Map<string, SchoolConnection>>();
+const headers = { "Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin" };
+
+export async function GET(req: Request, { params }: { params: Promise<{ view: string }> }) {
+  const error = (message: string, status: number) => Response.json({ error: message }, { status, headers });
+  if (!permitted(req)) return error("仅允许从本机工具箱访问。", 403);
+  const { view } = await params;
+  if (!["courses", "program", "affairs"].includes(view)) return error("未知服务。", 404);
+  const origin = view === "affairs" ? affairs : teaching;
+  try {
+    const jar = await localSession.schoolSession();
+    if (!jar) return error("请先使用大工统一身份认证登录。", 401);
+    const connections = sessions.get(jar) ?? new Map<string, SchoolConnection>();
+    sessions.set(jar, connections);
+    const school = connections.get(origin) ?? new SchoolConnection(
+      jar, origin, view === "affairs" ? affairsLogin : teachingLogin,
+    );
+    connections.set(origin, school);
+    const query = new URL(req.url).searchParams;
+    const data = view === "courses" ? await searchCourses(school, query)
+      : view === "program" ? await getProgram(school) : await getAffairs(school, query);
+    if (await localSession.schoolSession() !== jar) return error("本次登录已结束。", 401);
+    return Response.json(data, { headers });
+  } catch (cause) {
+    if (cause instanceof CampusError) {
+      if (cause.status === 401) {
+        const jar = await localSession.schoolSession();
+        if (jar) sessions.get(jar)?.delete(origin);
+      }
+      return error(cause.message, cause.status);
+    }
+    if (cause instanceof SyntaxError) return error("学校服务返回的格式异常，请重新加载。", 502);
+    if (cause instanceof Error && cause.name === "TimeoutError") return error("学校服务响应超时，请稍后重试。", 504);
+    return error("无法读取学校数据，请检查校园网连接或打开原站。", 502);
+  }
+}
