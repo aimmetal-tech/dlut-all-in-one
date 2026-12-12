@@ -72,7 +72,7 @@ input[type=search]::-webkit-search-cancel-button { display: none; }
 .shell-nav { flex: 1; min-height: 0; }
 .shell-nav .side-menu { height: 100%; }
 .side-menu .t-menu { padding: 18px 14px; }
-.side-menu .t-menu-group__title {
+.side-menu:not(.t-is-collapsed) .t-menu-group__title {
   font-size: 12px;
   font-weight: 500;
   color: #8190a5;
