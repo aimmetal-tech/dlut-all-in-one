@@ -1,0 +1,174 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { answerNotices } from "../src/lib/agent/assistant.ts";
+import type { ChatEvent, ChatInput } from "../src/lib/agent/chat.ts";
+import { handleChat } from "../src/lib/agent/http.ts";
+import type { Block, Model } from "../src/lib/agent/model.ts";
+import { noticeRef } from "../src/lib/notices/feed.ts";
+import { NoticeIndex } from "../src/lib/notices/index.ts";
+import { siteCookie } from "../src/lib/site/http.ts";
+import { SiteStore } from "../src/lib/site/store.ts";
+
+const input = { question: "本科生秋季补退选什么时候截止？", history: [] };
+const host = "127.0.0.1:3000";
+
+async function fixture(t: TestContext) {
+  const dir = await mkdtemp(join(tmpdir(), "agent-"));
+  const index = new NoticeIndex(dir);
+  const store = new SiteStore(dir);
+  t.after(async () => {
+    store.close();
+    index.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  index.merge([
+    { source: "campus", status: "ok", notices: [
+      { source: "campus", title: "第16周校内本科考试安排", date: "2026-12-09", url: noticeRef("campus", "9923")!.url },
+      { source: "campus", title: "第44次CCF CSP认证报名通知", date: "2026-11-17", url: noticeRef("campus", "9773")!.url },
+      { source: "campus", title: "研考提醒", date: "2026-11-30", url: "https://mp.weixin.qq.com/s/demo" },
+    ] },
+    { source: "courses", status: "ok", notices: [
+      { source: "courses", title: "2026年秋季本科生选课安排", date: "2026-07-13", url: noticeRef("courses", "8943")!.url },
+    ] },
+  ], true);
+  index.save("courses/8943", "各学院、书院：\n选课工作安排如下。\n补退选截止到2026年9月14日17:00。", []);
+  index.save("campus/9773", "个人缴费12月6日截止，统一缴费11月29日截止。", []);
+  index.save("campus/9923", "考试安排见附件。", [{ id: "abc-16", name: "16周.xlsx" }]);
+  return { index, store };
+}
+
+function call(name: string, input: unknown): Block {
+  return { type: "tool_use", id: name + "-1", name, input };
+}
+
+function script(...steps: (Block | string)[]): Model {
+  return async ({ onText }) => {
+    const step = steps.shift();
+    assert.ok(step);
+    if (typeof step !== "string") return [step];
+    onText(step);
+    return [{ type: "text", text: step }];
+  };
+}
+
+async function run(index: NoticeIndex, model: Model, chat: ChatInput = input) {
+  const events: ChatEvent[] = [];
+  await answerNotices(chat, { model, index }, new AbortController().signal, event => events.push(event));
+  return events.filter(event => event.type !== "status");
+}
+
+test("检索仅在正文出现的词，换词、读文后只显示最终回答和已核实的出处", async t => {
+  const { index } = await fixture(t);
+  const model = script(call("search_notices", { terms: ["没有命中"] }),
+    call("search_notices", { terms: ["补退选"] }),
+    call("read_notice", { keys: ["courses/8943"] }), "补退选截止到9月14日17:00。[1]");
+  const events = await run(index, async args => {
+    if (args.tools.length) args.onText("中间检索过程不能作为回答");
+    else assert.match(JSON.stringify(args.messages.at(-1)), /9月14日17:00/);
+    return model(args);
+  });
+  assert.deepEqual(events, [
+    { type: "delta", text: "补退选截止到9月14日17:00。[1]" },
+    { type: "done", warning: undefined, sources: [{
+      number: 1, date: "2026-07-13", href: "/notices/courses/8943", title: "2026年秋季本科生选课安排",
+      snippet: "补退选截止到2026年9月14日17:00。", files: [],
+    }] },
+  ]);
+});
+
+test("引用优先展示和结论相符的退课规定，不被补充说明中的选课日期带偏", async t => {
+  const { index } = await fixture(t);
+  const rule = "退课后不会立刻释放容量，系统每天中午12:00释放前一天退课产生的容量。";
+  index.save("courses/8943", "2026年秋季本科生选课\n补退选：2026年8月30日到9月14日17:00\n" + rule, []);
+  const events = await run(index, script(call("search_notices", { terms: ["退课"] }),
+    call("read_notice", { keys: ["courses/8943"] }),
+    "不会。每天中午12:00释放前一天退课产生的容量。[1]\n补退选截止到9月14日17:00。[1]"),
+    { question: "2026年秋季本科生退课后，空出来的名额会马上释放吗？", history: [] });
+  const done = events.at(-1)!;
+  assert.equal(done.type, "done");
+  assert.equal(done.sources[0].snippet, rule);
+});
+
+test("追问携带历史，按本轮结果生成微信原文与已核实的附件入口", async t => {
+  const { index } = await fixture(t);
+  const model = script(call("search_notices", { terms: ["考试", "研考"] }),
+    call("read_notice", { keys: ["campus/9923", "wechat/demo"] }), "查看附件 [1] 和微信原文 [2]");
+  const events = await run(index, args => {
+    if (args.messages.length === 3) assert.deepEqual(args.choice, { type: "tool", name: "search_notices" });
+    assert.equal(args.messages[1].role, "assistant");
+    assert.deepEqual(args.messages[1].content, [{ type: "text", text: "有考试安排和研考提醒" }]);
+    return model(args);
+  }, { question: "这两条通知有附件吗", history: [{ question: "考试通知", answer: "有考试安排和研考提醒" }] });
+  const done = events.at(-1)!;
+  assert.equal(done.type, "done");
+  assert.deepEqual(done.sources[0].files, [{ name: "16周.xlsx", href: "/api/notices/campus/9923?file=abc-16" }]);
+  assert.equal(done.sources[1].href, "https://mp.weixin.qq.com/s/demo");
+});
+
+test("模型不能读取本轮未命中的编号或伪造引用，最多调用五轮检索工具", async t => {
+  const { index } = await fixture(t);
+  let count = 0;
+  const events = await run(index, async args => {
+    if (++count === 1) return [call("search_notices", { terms: ["CSP"] })];
+    if (count > 2) assert.match(JSON.stringify(args.messages.at(-1)), /"is_error":true/);
+    return [call("read_notice", { keys: ["courses/8943"] })];
+  });
+  assert.equal(count, 5);
+  assert.doesNotMatch(JSON.stringify(events), /8943|9月14日/);
+  for (const answer of ["个人缴费和统一缴费截止日不同 [9]", "报名已延期。"]) {
+    await assert.rejects(run(index, script(call("search_notices", { terms: ["CSP"] }),
+      call("read_notice", { keys: ["campus/9773"] }), answer)), /引用/);
+  }
+  index.markStale("courses/8943");
+  const empty = await run(index, script(call("search_notices", { terms: ["不存在"] }), "模型猜测的答案"));
+  assert.match(JSON.stringify(empty), /更新延迟/);
+  assert.doesNotMatch(JSON.stringify(empty), /模型猜测/);
+});
+
+function request(token: string, body: unknown = input, origin = "http://" + host) {
+  return new Request("http://" + host + "/api/agent/chat", {
+    method: "POST", headers: { host, origin, "Content-Type": "application/json", cookie: siteCookie(host) + "=" + token },
+    body: JSON.stringify(body),
+  });
+}
+
+test("接口只接受已登录的同源请求，限制历史，未配置时返回503，会话退出后终止输出", async t => {
+  const { store, index } = await fixture(t);
+  const token = await store.register("student", "mock-password", store.issue(null));
+  const check = (req: Request) => handleChat(req, store, () => null);
+  assert.equal((await check(request(""))).status, 401);
+  assert.equal((await check(request(token, input, "https://other.invalid"))).status, 403);
+  assert.equal((await check(request(token, { ...input, history: Array(7).fill({ question: "a", answer: "b" }) }))).status, 400);
+  assert.equal((await check(request(token))).status, 503);
+  const res = await handleChat(request(token), store, () => ({ index, model: async () => {
+    store.logout(token);
+    return [call("search_notices", { terms: ["补退选"] })];
+  } }));
+  assert.equal(res.headers.get("Cache-Control"), "private, no-store");
+  const data = await res.text();
+  assert.match(data, /登录状态已变化/);
+  assert.doesNotMatch(data, /"done"/);
+});
+
+test("取消读取时中止模型请求，模型故障不暴露第三方响应", async t => {
+  const { store, index } = await fixture(t);
+  const token = await store.register("student", "mock-password", store.issue(null));
+  let active: AbortSignal | undefined;
+  const res = await handleChat(request(token), store, () => ({ index, model: async ({ signal }) => {
+    active = signal;
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+  } }));
+  const reader = res.body!.getReader();
+  assert.match(new TextDecoder().decode((await reader.read()).value), /检索/);
+  await reader.cancel();
+  assert.equal(active?.aborted, true);
+  const failure = await handleChat(request(token), store, () => ({ index, model: async () => {
+    throw new Error("private upstream response");
+  } }));
+  const body = await failure.text();
+  assert.match(body, /暂时无法完成/);
+  assert.doesNotMatch(body, /private upstream/);
+});
