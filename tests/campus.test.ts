@@ -112,6 +112,57 @@ test("培养方案使用教务总学分和最终检查，不返回身份、成�
   assert.throws(() => parseProgram("<title>登录</title>"), /未找到/);
 });
 
+const economics = {
+  code: "100000010080", nameZh: "经济学原理*", credits: 2, compulsory: false,
+  finalResultType: { $name: "PASSED" }, terms: [], score: 90, gp: 4,
+};
+const art = { ...economics, code: "1000307110070", nameZh: "数据时代的艺术表达", credits: 1.5 };
+
+function programWith(outerCourseList: object[], coreCourses: object[] = [], coreName = "通识类核心课程") {
+  const summary = { requireInfo: { credits: 6 }, completionSummary: { passedCredits: 4, takingCredits: 1 } };
+  const group = (nameZh: string, children: object[] = [], courseList: object[] = []) => ({
+    ...summary, nameZh, finalResultType: { $name: "FAILED" }, children, courseList,
+  });
+  const moduleList = [
+    group("通识课程", [group(coreName, [], coreCourses)]),
+    group("素质课程", [group("基础素质", [group("综合素质类")])]),
+  ];
+  return parseProgram(`var model = ${JSON.stringify({ ...summary, moduleList, outerCourseList })};`);
+}
+
+test("两门计划外课程按代码归入指定层级，补计学分去重并保留教务原值", () => {
+  const plan = programWith([art, economics, economics]);
+  const [general, quality] = plan.modules;
+  const core = general.children[0];
+  const basic = quality.children[0];
+  const comprehensive = basic.children[0];
+  assert.deepEqual(core.courses.map(c => [c.code, c.outsidePlan]), [[economics.code, true]]);
+  assert.deepEqual(comprehensive.courses.map(c => [c.code, c.outsidePlan]), [[art.code, true]]);
+  assert.deepEqual([plan, general, core, quality, basic, comprehensive].map(m => m.outsideEarned),
+    [3.5, 2, 2, 1.5, 1.5, 1.5]);
+  assert.deepEqual([plan.earned, general.earned, general.required, general.taking, general.passed],
+    [4, 4, 6, 1, false]);
+  assert.doesNotMatch(JSON.stringify(plan), /"score"|"gp"/);
+});
+
+test("只归入实际出现的计划外课程，在读或不通过均不增加已完成学分", () => {
+  for (const state of ["TAKING", "FAILED"]) {
+    const plan = programWith([{ ...art, finalResultType: { $name: state } }]);
+    const [general, quality] = plan.modules;
+    assert.deepEqual(general.children[0].courses, []);
+    const course = quality.children[0].children[0].courses[0];
+    assert.deepEqual([course.state, course.outsidePlan], [state, true]);
+    assert.equal(plan.outsideEarned, undefined);
+    assert.equal(quality.outsideEarned, undefined);
+  }
+});
+
+test("同名异码、教务已归入或目标模块不存在时保持原方案", () => {
+  assert.deepEqual(programWith([{ ...economics, code: "OTHER" }]), programWith([]));
+  assert.deepEqual(programWith([economics], [economics]), programWith([], [economics]));
+  assert.deepEqual(programWith([economics], [], "通识类选修课程"), programWith([], [], "通识类选修课程"));
+});
+
 const notices = { total: 1, pageCount: 1, list: [
   { GGBT: "学工公告", SJ: "2026-12-11 10:00:00", FBSJ: "", GGNR: "<p>正文</p><script>secret()</script><img src='remote'>" },
 ] };

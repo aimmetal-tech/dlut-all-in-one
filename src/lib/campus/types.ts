@@ -63,10 +63,12 @@ export type PlanCourse = {
   required: boolean;
   terms: string[];
   state: CourseState;
+  outsidePlan?: true;
 };
 
 export type Progress = {
   earned: number;
+  outsideEarned?: number;
   required: number;
   taking: number;
 };
