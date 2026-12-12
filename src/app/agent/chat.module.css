@@ -1,16 +1,25 @@
+:root:has(.chat) { scrollbar-gutter: auto; }
+:global(.workspace-body):has(> .chat) { max-width: none; padding-inline: 0; }
+
 .chat {
-  width: min(100%, 800px);
+  --inset: 32px;
+  --column: 800px;
+  container-type: inline-size;
   height: calc(100dvh - var(--toolbar) - 74px);
-  margin: auto;
   display: flex;
   flex-direction: column;
   gap: 18px;
 }
 .chat[data-empty="true"] {
-  width: min(100%, 730px);
+  --column: 730px;
   padding-bottom: 11dvh;
   justify-content: center;
   gap: 30px;
+}
+/* 用主栏宽度对齐正文与输入框，滚动条只占用两侧留白。 */
+.heading, .turn, .composer {
+  width: min(100%, var(--column), 100cqw - 2 * var(--inset));
+  margin-inline: auto;
 }
 .heading, .heading button, .retry, .file {
   display: flex;
@@ -33,11 +42,12 @@
 .log {
   position: relative;
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  margin-inline: -12px;
-  padding: 10px 12px 0;
+  scrollbar-gutter: stable both-edges;
+  padding-top: 10px;
 }
 .turn { font-size: 16px; line-height: 1.85; padding-bottom: 16px; }
 .question {
@@ -142,10 +152,10 @@
 .composer button:hover { background: var(--td-brand-color-hover); }
 .composer button:disabled { opacity: .46; }
 @media (max-width: 1151px) {
-  .chat { height: calc(100dvh - var(--toolbar) - 44px); }
+  .chat { --inset: 22px; height: calc(100dvh - var(--toolbar) - 44px); }
 }
 @media (max-width: 720px) {
-  .chat { height: calc(100dvh - var(--toolbar) - 46px); gap: 12px; }
+  .chat { --inset: 12px; height: calc(100dvh - var(--toolbar) - 46px); gap: 12px; }
   .heading h1 { font-size: 17px; }
   .answer { grid-template-columns: 22px minmax(0, 1fr); gap: 8px; }
   .answer > svg { width: 21px; }
