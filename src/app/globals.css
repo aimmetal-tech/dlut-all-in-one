@@ -1,0 +1,40 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Source Han Sans SC", "思源黑体", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --color-ink: #142644;
+  --color-brand: #215ddb;
+  --color-muted: #63718a;
+  --color-line: #e7ebf2;
+}
+
+body {
+  color: var(--color-ink);
+  background: #fff;
+  -webkit-font-smoothing: antialiased;
+}
+
+button:not(:disabled) { cursor: pointer; }
+button:disabled { opacity: .6; }
+:focus-visible:not(.field input) { outline: 3px solid #639bfa; outline-offset: 3px; }
+::selection { background-color: #d9e8ff; }
+input[type=search]::-webkit-search-cancel-button { cursor: pointer; }
+
+@layer components {
+  .container-page {
+    width: min(1104px, 100% - clamp(36px, 10vw, 128px));
+    margin-inline: auto;
+  }
+  .section-title {
+    @apply text-xl font-bold tracking-tight sm:text-[23px] sm:leading-8;
+  }
+  .field {
+    @apply flex items-center gap-2 rounded-[10px] border border-[#dce3ef] bg-white px-3 text-muted transition focus-within:border-brand focus-within:ring-3 focus-within:ring-blue-100;
+  }
+  .field input {
+    @apply w-full min-w-0 bg-transparent text-ink outline-none placeholder:text-[#8491a7];
+  }
+  .button-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-[10px] bg-brand px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#164ebe];
+  }
+}
