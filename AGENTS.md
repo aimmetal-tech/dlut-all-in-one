@@ -7,11 +7,15 @@
 ```text
 .
 |-- src/
-|   |-- app/                 # App Router 首页、布局、样式和图标
-|   |-- components/          # 页头、服务入口及插图、通知筛选与搜索
-|   `-- lib/notices/         # 栏目定义、服务端抓取与缓存、列表排序和筛选
-|-- tests/                   # Node.js 测试及公开页面片段
-|-- package.json             # pnpm 脚本及依赖
+|   |-- app/                     # App Router 首页、布局、样式和图标
+|   |   |-- login/               # 本机登录、二次验证、会话检查与退出
+|   |   `-- api/auth/            # 同源会话接口，含 captcha/ 图形验证码
+|   |-- components/              # 页头、账号状态、服务入口、通知筛选与搜索
+|   `-- lib/
+|       |-- notices/             # 公开栏目抓取与缓存、列表排序和筛选
+|       `-- auth/                # 认证表单、CAS 请求与本机会话
+|-- tests/                       # 通知样本、认证模拟和会话恢复测试
+|-- package.json                 # pnpm 脚本及依赖
 |-- pnpm-lock.yaml
 `-- AGENTS.md
 ```
@@ -19,3 +23,11 @@
 使用 Node.js 24 和 pnpm 12.6.0。运行 `pnpm install --frozen-lockfile` 后，使用 `pnpm dev` 启动本机开发服务。提交前运行 `pnpm test`、`pnpm lint`、`pnpm build`。构建产物位于 `.next/`，生产模式使用 `pnpm start`。两种模式均只监听 `127.0.0.1`。
 
 首页在服务端并行获取两个公开栏目，每栏在进程内独立缓存 10 分钟，更新失败保留旧列表。浏览器对当前列表执行搜索与筛选，标题和常用服务均直接打开学校原站。
+
+## 本机个人登录
+
+`/login` 通过同源 `/api/auth` 查询状态、提交认证步骤和退出，`/api/auth/captcha` 返回验证码图片。只在学校要求时由本人完成短信和设备验证。后端只向固定的大工认证和门户地址发送认证请求，按顺序处理同一个本机会话。登录后返回原通知筛选与搜索。
+
+Windows 会话文件为 `%LOCALAPPDATA%\DLUT-DevZone-AIO\session.json`，其他环境使用 `~/.local/share/DLUT-DevZone-AIO/session.json`。仅存放学校 Cookie 和恢复验证所需的状态，退出或取消验证时清除。不要打印或提交这些数据。学校网页由浏览器独立登录，工具箱的会话不会传给外部链接。
+
+自动测试使用模拟学校响应和临时目录。真实验收在本机登录后重启服务，点击「会话已保存」并验证会话，最后退出检查清理结果。

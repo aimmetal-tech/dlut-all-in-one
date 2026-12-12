@@ -1,0 +1,215 @@
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { strEnc } from "../src/lib/auth/credentials.ts";
+import { createAuthHandler } from "../src/lib/auth/http.ts";
+import { LocalSession } from "../src/lib/auth/session.ts";
+import { login, service } from "../src/lib/auth/cas.ts";
+import type { AuthStatus } from "../src/lib/auth/types.ts";
+
+const origin = "http://127.0.0.1:3000";
+const form = `<form id="loginForm" action="/cas/login">
+  <input type="hidden" name="execution" value="step1">
+  <input type="hidden" name="_eventId" value="submit">`;
+const password = form + '<input type="hidden" name="lt" value="login-token"></form>';
+const challenge = form + '<input type="hidden" name="RelayState" value="relay">';
+const sms = challenge + '<input name="PM1"><img id="codeImage_mobile" src="/cas/code"></form>';
+const device = challenge + '<input name="check_user_device"></form>';
+const first = () => new Response(password, { headers: { "set-cookie": "login=xyz; Path=/cas; Secure; HttpOnly" } });
+const ticket = () => new Response(null, { status: 302, headers: {
+  location: service + "?ticket=ST-example",
+  "set-cookie": "CASTGC=private-cas; Path=/cas; Secure; HttpOnly",
+} });
+const portal = () => new Response("loading", { headers: { "set-cookie": "portal=private-portal; Path=/tp; Secure" } });
+const start = { action: "start" };
+const credentials = { action: "credentials", username: "用户", password: "😀" };
+
+async function sessionPath(t: TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), "dlut-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return join(directory, "session.json");
+}
+
+function api(file: string, fetcher: typeof fetch) {
+  const handle = createAuthHandler(new LocalSession(file, fetcher));
+  const call = (payload?: object | "logout" | "captcha", headers?: Record<string, string>) => {
+    const image = payload === "captcha";
+    const post = payload && typeof payload === "object";
+    return handle(new Request(origin + "/api/auth" + (image ? "/captcha" : ""), {
+      method: post ? "POST" : payload === "logout" ? "DELETE" : "GET",
+      headers: { host: "127.0.0.1:3000", origin, "content-type": "application/json", ...headers },
+      body: post ? JSON.stringify(payload) : undefined,
+    }), image);
+  };
+  const status = async (action?: object | "logout", expected = 200): Promise<AuthStatus> => {
+    const response = await call(action);
+    const json = await response.json();
+    assert.equal(response.status, expected, JSON.stringify(json));
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.get("set-cookie"), null);
+    assert.ok(Object.keys(json).every(key => ["stage", "resendAt", "error"].includes(key)));
+    return json;
+  };
+  return { call, status };
+}
+
+test("与 Go 参考实现的四个 strEnc 向量一致", () => {
+  assert.equal(strEnc("test", "key"), "4D7757FF34F1949E");
+  assert.equal(strEnc("abc", "key"), "AC8FE983CC37A9EE");
+  assert.equal(strEnc("中文", "密钥"), "2968A95DB6B1D003");
+  assert.equal(strEnc("hello world", "key", "second", "third"), "099B80065D36349238CA3AC8F6E103115F11DF81AD7A2587");
+});
+
+test("拒绝跨站、错误主机、无来源写入和不完整参数，不访问学校", async t => {
+  let requests = 0;
+  const { call, status } = api(await sessionPath(t), async () => { requests++; return first(); });
+  const invalid: Record<string, string>[] = [
+    { origin: "https://example.org" }, { host: "example.org" }, { origin: "" }, { "sec-fetch-site": "cross-site" },
+  ];
+  for (const headers of invalid) {
+    assert.equal((await call(start, headers)).status, 403);
+  }
+  assert.equal((await call(undefined, { origin: "", "sec-fetch-site": "same-origin" })).status, 200);
+  await status({ action: "credentials", username: "empty" }, 400);
+  await status({ action: "device", trust: "true" }, 400);
+  await status(credentials, 400);
+  assert.equal(requests, 0);
+});
+
+test("密码错误时更新表单，认证后访问门户并隔离 Cookie，重启可复用，退出后清除", async t => {
+  const file = await sessionPath(t);
+  let attempts = 0;
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const headers = new Headers(init?.headers);
+    assert.equal(init?.redirect, "manual");
+    assert.equal(init?.cache, "no-store");
+    assert.match(headers.get("user-agent")!, /Chrome/);
+    if (url.origin === new URL(service).origin) {
+      assert.equal(url.searchParams.get("ticket"), "ST-example");
+      assert.doesNotMatch(headers.get("cookie") ?? "", /private-cas|login=xyz/);
+      return portal();
+    }
+    if (!init?.body) {
+      assert.equal(url.searchParams.get("service"), service);
+      if (headers.get("cookie")?.includes("private-cas")) return ticket();
+      return first();
+    }
+    const fields = new URLSearchParams(String(init.body));
+    assert.equal(fields.get("ul"), "2");
+    assert.equal(fields.get("pl"), "2");
+    assert.equal(fields.get("rsa"), strEnc("用户😀login-token", "1", "2", "3"));
+    assert.ok(!String(init.body).includes(encodeURIComponent("😀")));
+    assert.equal(headers.get("cookie"), "login=xyz");
+    if (++attempts === 1) return new Response(password.replace("step1", "step2"));
+    assert.equal(fields.get("execution"), "step2");
+    return ticket();
+  };
+  const a = api(file, fetcher);
+  assert.deepEqual(await a.status(), { stage: "idle" });
+  assert.deepEqual(await a.status(start), { stage: "credentials" });
+  assert.equal((await a.status(credentials, 400)).stage, "credentials");
+  await assert.rejects(readFile(file), { code: "ENOENT" });
+  assert.deepEqual(await a.status(credentials), { stage: "saved" });
+  const written = await readFile(file, "utf8");
+  assert.match(written, /private-portal/);
+  assert.doesNotMatch(written, /login-token|😀|用户|ST-example|rsa/);
+  const b = api(file, fetcher);
+  assert.deepEqual(await b.status(), { stage: "saved" });
+  assert.deepEqual(await b.status(start), { stage: "saved" });
+  assert.equal(attempts, 2);
+  assert.deepEqual(await b.status("logout"), { stage: "idle" });
+  await assert.rejects(readFile(file), { code: "ENOENT" });
+  assert.deepEqual(await api(file, fetcher).status(), { stage: "idle" });
+});
+
+test("图形验证码、短信冷却和重试、重启继续验证、设备确认", async t => {
+  const file = await sessionPath(t);
+  const jpeg = new Uint8Array([255, 216, 255, 217]);
+  let sends = 0;
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/cas/code") return new Response(jpeg);
+    if (url.pathname === "/cas/recheckcode") {
+      sends++;
+      const ok = url.searchParams.get("code") === "image-code";
+      return new Response(null, { headers: { "set-cookie": "recheck_mobile_error_info=" + (ok ? "success" : "img_code_error") } });
+    }
+    if (url.href.startsWith(service)) return portal();
+    if (!init?.body) return first();
+    const fields = new URLSearchParams(String(init.body));
+    if (fields.has("rsa")) return new Response(sms);
+    if (fields.get("PM1") === "bad") return new Response(sms.replace("step1", "step2"));
+    if (fields.get("PM1") === "123456") {
+      assert.equal(fields.get("execution"), "step2");
+      return new Response(device);
+    }
+    assert.equal(fields.get("check_user_device"), "false");
+    return ticket();
+  };
+  const a = api(file, fetcher);
+  await a.status(start);
+  assert.equal((await a.status(credentials)).stage, "sms");
+  const b = api(file, fetcher);
+  const image = await b.call("captcha");
+  assert.equal(image.headers.get("content-type"), "image/jpeg");
+  assert.deepEqual(new Uint8Array(await image.arrayBuffer()), jpeg);
+  assert.match((await b.status({ action: "sendSMS", code: "wrong" }, 400)).error!, /图形验证码错误/);
+  const send = { action: "sendSMS", code: "image-code" };
+  const [once, twice] = await Promise.all([b.status(send), b.status(send, 400)]);
+  assert.ok(once.resendAt! > Date.now());
+  assert.equal(twice.resendAt, once.resendAt);
+  assert.equal(sends, 2);
+  assert.equal((await b.status({ action: "sms", code: "bad" }, 400)).stage, "sms");
+  assert.equal((await b.status({ action: "sms", code: "123456" })).stage, "device");
+  assert.doesNotMatch(await readFile(file, "utf8"), /😀|rsa|123456|image-code|ST-example/);
+  const c = api(file, fetcher);
+  assert.deepEqual(await c.status(start), { stage: "device" });
+  assert.deepEqual(await c.status({ action: "device", trust: false }), { stage: "saved" });
+});
+
+test("拒绝外站表单、错误回跳、缺少票据和单独的成功页面", async t => {
+  const file = await sessionPath(t);
+  for (const response of [
+    new Response(password.replace("/cas/login", "https://example.org/login")),
+    new Response("loading"),
+    Response.redirect("https://example.org/?ticket=ST-test"),
+    Response.redirect(service),
+    Response.redirect(service + ".other?ticket=ST-test"),
+  ]) {
+    const { status } = api(file, async () => response);
+    assert.equal((await status(start, 400)).stage, "idle");
+  }
+  await assert.rejects(readFile(file), { code: "ENOENT" });
+});
+
+test("过期清除本机记录，学校要求重登时撤销已保存状态", async t => {
+  const file = await sessionPath(t);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const fetcher: typeof fetch = async url => String(url).startsWith(login)
+    ? Response.redirect(service + "?ticket=ST-test")
+    : new Response("ok", { headers: { "set-cookie": "portal=local; Max-Age=5; Path=/tp" } });
+  assert.equal((await api(file, fetcher).status(start)).stage, "saved");
+  t.mock.timers.tick(6000);
+  assert.equal((await api(file, fetcher).status()).stage, "expired");
+  await assert.rejects(readFile(file), { code: "ENOENT" });
+  await api(file, fetcher).status(start);
+  const expired = await api(file, async () => first()).status(start, 400);
+  assert.equal(expired.stage, "credentials");
+  assert.match(expired.error!, /已失效/);
+  await assert.rejects(readFile(file), { code: "ENOENT" });
+});
+
+test("文件写入失败或缓存损坏不显示成功，仍可清除", async t => {
+  const file = await sessionPath(t);
+  await writeFile(file, "corrupt");
+  const { status } = api(file, async () => first());
+  assert.equal((await status(undefined, 500)).stage, "idle");
+  await status("logout");
+  const inaccessible = api(join(file, "s.json"), async url => String(url).startsWith(login) ? ticket() : portal());
+  await inaccessible.status();
+  await writeFile(file, "block");
+  assert.notEqual((await inaccessible.status(start, 500)).stage, "saved");
+});

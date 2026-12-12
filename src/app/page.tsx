@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import Header from "@/components/header";
+import Account from "@/components/account";
 import Services from "@/components/services";
 import NoticeBoard from "@/components/notice-board";
 import { getFeeds } from "@/lib/notices/server";
@@ -13,7 +14,7 @@ async function Notifications() {
 export default function Home() {
   return (
     <>
-      <Header />
+      <Header><Account /></Header>
       <main className="container-page pt-7 pb-14 sm:pt-10">
         <h1 className="sr-only">大连理工大学开发区校区工具箱</h1>
         <Services />
