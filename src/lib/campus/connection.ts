@@ -5,6 +5,8 @@ export const teaching = "http://jxgl.dlut.edu.cn";
 export const teachingLogin = "/student/ucas-sso/login";
 export const affairs = "http://dutxg.dlut.edu.cn";
 export const affairsLogin = "/auth?service=" + encodeURIComponent(affairs + "/#/");
+export const accessOrigin = "http://menjin.dlut.edu.cn";
+export const accessEntry = "/cser/static/menjin/index.html";
 const signIn = new URL(login);
 
 export class CampusError extends Error {
@@ -16,7 +18,7 @@ export class CampusError extends Error {
   }
 }
 
-// 两个业务站各自维护内存会话，统一认证 Cookie 只发给认证中心。
+// 各业务站独立维护内存会话，统一认证 Cookie 只发给认证中心。
 export class SchoolConnection {
   private jar = new CookieJar();
   private sso: CookieJar;
@@ -55,24 +57,28 @@ export class SchoolConnection {
     return response;
   }
 
-  private async establish() {
-    const entry = new URL(this.entry, this.origin);
-    const initial = await this.visit(entry, false);
-    await initial.body?.cancel();
-    const url = URL.parse(initial.headers.get("location") ?? "", entry);
+  async loginCallback(location: string | null) {
+    const url = URL.parse(location ?? "", this.origin);
     const callback = URL.parse(url?.searchParams.get("service") ?? "");
-    const path = this.origin === affairs ? "/shiro-cas" : teachingLogin;
+    const path = this.origin === affairs ? "/shiro-cas" : this.origin === accessOrigin ? accessEntry : teachingLogin;
     if (!url || url.origin !== signIn.origin || url.pathname !== signIn.pathname ||
-        callback?.origin !== this.origin || callback.pathname !== path) {
+        callback?.origin !== this.origin || callback.pathname !== path || callback.username || callback.password) {
       throw new CampusError("业务系统未返回预期的统一认证入口。");
     }
     const response = await this.visit(url, false);
     await response.body?.cancel();
     const target = URL.parse(response.headers.get("location") ?? "", url);
     if (response.status !== 302 || !target || target.origin !== callback.origin ||
-        target.pathname !== callback.pathname || !target.searchParams.get("ticket")) {
+        target.pathname !== callback.pathname || target.username || target.password || !target.searchParams.get("ticket")) {
       throw new CampusError("统一认证已失效或需要再次验证，请重新登录。", 401);
     }
+    return target;
+  }
+
+  private async establish() {
+    const initial = await this.visit(new URL(this.entry, this.origin), false);
+    await initial.body?.cancel();
+    const target = await this.loginCallback(initial.headers.get("location"));
     const landing = await this.retrieve(target, false);
     await landing.response.body?.cancel();
   }

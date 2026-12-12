@@ -8,5 +8,5 @@ export const services = {
   management: { name: "选课管理", url: sources.courses.url },
   courses: { name: "全校开课查询", url: "/courses" },
   affairs: { name: "智慧学工", url: "/affairs" },
-  door: { name: "门禁", url: "http://menjin.dlut.edu.cn/" },
+  door: { name: "门禁", url: "/doors" },
 };
