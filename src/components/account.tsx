@@ -1,12 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
+import { Avatar, Button } from "tdesign-react/lib";
+import { ChevronDownIcon, UserIcon } from "tdesign-icons-react";
 import type { AuthStatus } from "@/lib/auth/types";
 
 export default function Account() {
   const [stage, setStage] = useState<AuthStatus["stage"]>("idle");
+  const path = usePathname();
   const params = useSearchParams();
   useEffect(() => {
     const controller = new AbortController();
@@ -18,15 +21,24 @@ export default function Account() {
       });
     return () => controller.abort();
   }, []);
-  const saved = stage === "saved";
+
+  const query = params.size ? `?${params}` : "";
+  const href = path === "/" ? "/login" + query : `/login?back=${encodeURIComponent(path + query)}`;
+  if (stage === "saved") {
+    return (
+      <Link href={href} className="account-link" aria-label="会话已保存" title="管理登录会话">
+        <span className="account-avatar">
+          <Avatar size="32px" icon={<UserIcon size={18} />} />
+        </span>
+        <span className="hidden sm:block">会话已保存</span>
+        <ChevronDownIcon size={16} className="hidden text-muted sm:block" />
+      </Link>
+    );
+  }
   const pending = stage === "sms" || stage === "device";
   return (
-    <Link href={params.size ? `/login?${params}` : "/login"}
-      className="button-primary shrink-0 max-sm:gap-1.5 max-sm:px-3 max-sm:py-2 max-sm:text-[13px]">
-      <svg aria-hidden="true" className="size-[17px] max-[360px]:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-        {saved ? <path d="m4 12 5 5L20 6"/> : <><circle cx="12" cy="7.5" r="4" /><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></>}
-      </svg>
-      {saved ? "会话已保存" : pending ? "继续验证" : stage === "expired" ? "重新登录" : "统一登录"}
-    </Link>
+    <Button className="account-signin" href={href} theme="primary">
+      {pending ? "继续验证" : stage === "expired" ? "重新登录" : "统一登录"}
+    </Button>
   );
 }

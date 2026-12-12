@@ -20,6 +20,8 @@
     "next": "^16.5.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
+    "tdesign-icons-react": "0.6.12",
+    "tdesign-react": "1.19.0",
     "tough-cookie": "^6.1.0"
   },
   "devDependencies": {

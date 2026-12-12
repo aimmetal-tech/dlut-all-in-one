@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 232 136" fill="none">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#edf5ff"/>
+    </linearGradient>
+    <pattern id="glass" width="8" height="10" patternUnits="userSpaceOnUse">
+      <path d="M2 1v6h3V1z" fill="#dceaff"/>
+    </pattern>
+    <g id="tree" stroke="#c6ddfc" stroke-linejoin="round">
+      <path d="M0 0v-23m-6 16 6 6 6-6"/>
+      <path d="M-3-4C-16-5-9-20 0-29 8-21 16-6 3-4" fill="#e3f0ff"/>
+      <path d="M0-1v-15m-4 4 4 4 4-4"/>
+    </g>
+  </defs>
+  <rect width="232" height="136" fill="url(#sky)"/>
+  <circle cx="170" cy="46" r="22" fill="#f0f6ff"/>
+  <g stroke="#dceaff" stroke-linecap="round">
+    <path d="M2 42h25c1-5 6-7 10-6 7-17 28-14 31 0 7-1 10 2 11 6h19m87-21h28m-16 4h10M132 48h21m-7 4h24"/>
+    <path d="m125 25 5 3 6-5m-24-4 4 2 5-3" stroke="#c1dafe"/>
+  </g>
+  <path d="m0 90 22-22 20 11 31-16 32 18 28-20 15 9 24-5 30-12 30 23v50H0" fill="#edf5ff"/>
+  <path d="M0 84h24V70h26v15h17V60h35v23h45V71h24V60h28v17h33v48H0" fill="#e4f0ff"/>
+  <g stroke="#c0d9fb" fill="#f6faff" stroke-linejoin="round">
+    <path d="M17 85h198v33H17z" />
+    <path d="M21 89h190v27H21z" fill="url(#glass)"/>
+    <path d="M48 68h42v50H48zM142 68h42v50h-42z"/>
+    <path d="M51 72h35v43H51zM146 72h35v43h-35z" fill="url(#glass)"/>
+    <path d="M85 60h62v58H85z"/>
+    <path d="m81 60 35-17 35 17ZM81 60h70v5H81z" fill="#dfedff"/>
+    <circle cx="116" cy="55" r="3.5" fill="white"/>
+    <path d="M89 69h54v45H89z" fill="#e7f1ff"/>
+    <path d="M94 66v46m11-46v46m11-46v46m11-46v46m11-46v46" stroke="#fff" stroke-width="6"/>
+    <path d="M84 112h64v4H84zM80 116h72v4H80z"/>
+    <path d="M0 120h232m-170 5h103m-91 5h54"/>
+  </g>
+  <use href="#tree" x="9" y="120"/><use href="#tree" x="29" y="120"/>
+  <use href="#tree" x="53" y="120"/><use href="#tree" x="187" y="120"/>
+  <use href="#tree" x="204" y="120"/><use href="#tree" x="225" y="120"/>
+</svg>

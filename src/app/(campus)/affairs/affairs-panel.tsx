@@ -1,7 +1,17 @@
 "use client";
 
+import { Tag } from "tdesign-react/lib";
+import { ChevronDownIcon, FileEditIcon, MailIcon, TaskIcon, TaskTimeIcon } from "tdesign-icons-react";
 import type { getAffairs } from "@/lib/campus/affairs";
+import { portalHome } from "@/components/service-links";
 import { PageHeading, Pager, useCampusData } from "../shared";
+
+const indicators = [
+  { icon: TaskTimeIcon, color: "bg-[#e8f1ff] text-brand" },
+  { icon: TaskIcon, color: "bg-[#e2f7f1] text-[#007d68]" },
+  { icon: FileEditIcon, color: "bg-[#fff1df] text-[#bc6000]" },
+  { icon: MailIcon, color: "bg-[#f0edff] text-[#7254bf]" },
+];
 
 export default function AffairsPanel() {
   const { data, params, state, updating, refreshButton } = useCampusData<Awaited<ReturnType<typeof getAffairs>>>();
@@ -9,39 +19,47 @@ export default function AffairsPanel() {
     <>
       <PageHeading title="智慧学工" original="http://dutxg.dlut.edu.cn/">
         {refreshButton}
-        <a className="hover:underline" href="https://portal.dlut.edu.cn/tp/" target="_blank" rel="noopener noreferrer">校园门户 ↗</a>
+        <a className="hover:underline" href={portalHome} target="_blank" rel="noopener noreferrer">校园门户 ↗</a>
       </PageHeading>
       {state}
       {data && (
-        <div className="campus-results" aria-busy={updating} inert={updating}>
-          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-5">
-            {data.counts.map(item => (
-              <div key={item.label} className="rounded-2xl bg-[#f4f7fd] px-5 py-4 first:bg-[#edf4ff] sm:p-6">
-                <dt className="text-sm text-muted">{item.label}</dt>
-                <dd className="mt-2 text-3xl font-semibold tabular-nums text-brand">{item.value}</dd>
-              </div>
-            ))}
+        <div className="campus-results space-y-4 sm:space-y-5" aria-busy={updating} inert={updating}>
+          <dl className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-4">
+            {data.counts.map((item, index) => {
+              const { icon: Icon, color } = indicators[index];
+              return (
+                <div key={item.label} className="surface relative flex min-w-0 flex-col gap-1.5 p-4 sm:p-5 xl:p-6">
+                  <dt className="flex items-center justify-between text-sm text-muted">
+                    {item.label}
+                    <span className={`absolute top-1/2 right-3 grid size-8 -translate-y-1/2 place-items-center rounded-lg sm:right-5 sm:size-10 xl:right-6 xl:size-12 ${color}`}>
+                      <Icon aria-hidden="true" size="1.5em" />
+                    </span>
+                  </dt>
+                  <dd className="text-2xl font-semibold text-ink tabular-nums sm:text-3xl">{item.value}</dd>
+                </div>
+              );
+            })}
           </dl>
-          <div className="mt-10 flex items-center justify-between border-b border-line pb-4">
-            <h2 className="text-lg font-bold">通知公告</h2>
-            <span className="text-sm text-muted">共 {data.total} 条</span>
-          </div>
-          {data.notices.map((notice, index) => (
-            <details key={`${notice.date}-${notice.title}-${index}`} className="group border-b border-line">
-              <summary className="flex cursor-pointer list-none items-center gap-4 py-5 hover:text-brand">
-                <span className="flex-1 text-[15px] leading-relaxed sm:text-base">{notice.title}</span>
-                <time className="text-xs text-muted tabular-nums sm:text-sm">{notice.date}</time>
-                <svg aria-hidden="true" className="size-4 shrink-0 text-muted group-open:rotate-180" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="m6 9 6 6 6-6" />
-                </svg>
-              </summary>
-              <div className="mb-5 rounded-xl bg-[#f7f9fd] p-5 text-[15px] leading-8 whitespace-pre-wrap wrap-anywhere">
-                {notice.text || "请在智慧学工原站查看该公告。"}
-              </div>
-            </details>
-          ))}
-          {!data.notices.length && <p role="status" className="py-12 text-center text-muted">暂无学工公告</p>}
-          <Pager page={Number(params.get("page") || 1)} pages={data.pages} />
+          <section className="surface px-4 pb-3 sm:px-6 sm:pb-5" aria-labelledby="affairs-notices">
+            <div className="flex items-center gap-3 py-5">
+              <h2 id="affairs-notices" className="text-lg font-semibold">通知公告</h2>
+              <Tag theme="default" variant="light" size="small">共 {data.total} 条</Tag>
+            </div>
+            {data.notices.map((notice, index) => (
+              <details key={`${notice.date}-${notice.title}-${index}`} className="group border-t border-line">
+                <summary className="grid cursor-pointer list-none grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 py-4 hover:text-brand sm:grid-cols-[1fr_auto_auto] [&::-webkit-details-marker]:hidden">
+                  <span className="leading-relaxed wrap-anywhere group-open:font-medium group-open:text-brand">{notice.title}</span>
+                  <time dateTime={notice.date} className="text-xs text-muted tabular-nums max-sm:col-start-1 sm:text-sm">{notice.date}</time>
+                  <ChevronDownIcon aria-hidden="true" size={17} className="text-muted transition-transform group-open:rotate-180 max-sm:col-start-2 max-sm:row-span-2 max-sm:row-start-1" />
+                </summary>
+                <div className="mb-5 rounded-lg bg-[#f5f7fa] px-4 py-3 text-sm leading-7 whitespace-pre-wrap wrap-anywhere sm:px-5 sm:py-4 sm:text-[15px]">
+                  {notice.text || "请在智慧学工原站查看该公告。"}
+                </div>
+              </details>
+            ))}
+            {!data.notices.length && <p role="status" className="border-t border-line py-12 text-center text-sm text-muted">暂无学工公告</p>}
+            <Pager page={Number(params.get("page") || 1)} pages={data.pages} />
+          </section>
         </div>
       )}
     </>

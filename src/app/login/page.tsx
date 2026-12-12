@@ -1,5 +1,4 @@
 import Link from "next/link";
-import Header from "@/components/header";
 import LoginForm from "./login-form";
 
 export const metadata = { title: "统一登录" };
@@ -14,18 +13,14 @@ export default async function Login({ searchParams }: {
   const home = typeof back === "string" && /^\/(courses|program|affairs)(\?|$)/.test(back)
     ? back : params.size ? `/?${params}` : "/";
   return (
-    <>
-      <Header>
-        <Link href={home} className="flex items-center gap-1.5 text-sm font-medium text-brand">
-          <svg aria-hidden="true" className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M20 12H4m6-6-6 6 6 6" />
-          </svg>
-          返回首页
-        </Link>
-      </Header>
-      <main className="flex min-h-[calc(100svh-80px)] items-start justify-center bg-linear-to-b from-[#f1f6ff] to-white px-4 pt-[clamp(40px,11vh,126px)] pb-14">
-        <LoginForm home={home} />
-      </main>
-    </>
+    <div className="mx-auto w-full max-w-[420px] pt-4 sm:pt-[min(9vh,100px)]">
+      <Link href={home} className="mb-4 inline-flex items-center gap-1.5 text-sm text-muted hover:text-brand">
+        <svg aria-hidden="true" className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M20 12H4m6-6-6 6 6 6" />
+        </svg>
+        {home.startsWith("/?") || home === "/" ? "返回首页" : "返回上一页"}
+      </Link>
+      <LoginForm home={home} />
+    </div>
   );
 }
