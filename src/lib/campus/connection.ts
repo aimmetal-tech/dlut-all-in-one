@@ -1,5 +1,6 @@
 import { CookieJar } from "tough-cookie";
 import { login, userAgent } from "../auth/cas.ts";
+import { originalUrl, webVpnLogin, webVpnOrigin, webVpnUrl } from "./webvpn.ts";
 
 export const teaching = "http://jxgl.dlut.edu.cn";
 export const teachingLogin = "/student/ucas-sso/login";
@@ -24,21 +25,26 @@ export class SchoolConnection {
   private sso: CookieJar;
   private origin: string;
   private entry: string;
-  private request: typeof fetch;
+  protected readonly request: typeof fetch;
   private signingIn?: Promise<void>;
+  readonly webvpn: boolean;
 
-  constructor(session: CookieJar, origin: string, entry: string, request = fetch) {
+  constructor(session: CookieJar, origin: string, entry: string, request = fetch, webvpn = false) {
     this.sso = session.cloneSync()!;
     this.origin = origin;
     this.entry = entry;
     this.request = request;
+    this.webvpn = webvpn;
   }
 
   private async visit(url: URL, json: boolean, post?: { headers: Record<string, string>; body: URLSearchParams | string }) {
     const cas = url.origin === signIn.origin;
-    if (url.username || url.password || (cas ? url.pathname !== signIn.pathname : url.origin !== this.origin)) {
+    const gateway = this.webvpn && url.origin === webVpnOrigin && url.pathname === "/login";
+    if (url.username || url.password || (cas ? url.pathname !== signIn.pathname : !gateway && url.origin !== this.origin)) {
       throw new CampusError("学校返回了非预期地址，已停止访问。");
     }
+    // 仅在发请求时转换业务地址。认证中心始终直连，独立签发网关和业务系统的服务票据。
+    const target = this.webvpn && !cas && !gateway ? new URL(webVpnUrl(url.href)) : url;
     const jar = cas ? this.sso : this.jar;
     const headers = new Headers({
       "User-Agent": userAgent,
@@ -48,17 +54,18 @@ export class SchoolConnection {
     if (json) headers.set("X-Requested-With", "XMLHttpRequest");
     if (post) {
       for (const [key, value] of Object.entries(post.headers)) headers.set(key, value);
-      headers.set("Origin", this.origin);
-      if (!headers.has("Referer")) headers.set("Referer", new URL(this.entry, this.origin).href);
+      headers.set("Origin", target.origin);
+      const referer = headers.get("Referer") ?? new URL(this.entry, this.origin).href;
+      headers.set("Referer", this.webvpn ? webVpnUrl(referer) : referer);
     }
-    const cookies = jar.getCookieStringSync(url);
+    const cookies = jar.getCookieStringSync(target);
     if (cookies) headers.set("Cookie", cookies);
-    const response = await this.request(url, {
+    const response = await this.request(target, {
       cache: "no-store", redirect: "manual", headers, signal: AbortSignal.timeout(15000),
       ...(post && { method: "POST", body: post.body }),
     });
     for (const cookie of response.headers.getSetCookie()) {
-      jar.setCookieSync(cookie, url, { ignoreError: true });
+      jar.setCookieSync(cookie, target, { ignoreError: true });
     }
     return response;
   }
@@ -111,12 +118,13 @@ export class SchoolConnection {
     return (await response.json()).result;
   }
 
-  private async loginCallback(location: string | null) {
-    const url = URL.parse(location ?? "", this.origin);
+  private async loginCallback(location: string | null, expected: URL) {
+    const address = URL.parse(location ?? "", this.webvpn ? webVpnOrigin : this.origin);
+    const url = this.webvpn && address ? originalUrl(address) : address;
     const callback = URL.parse(url?.searchParams.get("service") ?? "");
-    const path = this.origin === affairs ? "/shiro-cas" : this.origin === accessOrigin ? accessEntry : teachingLogin;
     if (!url || url.origin !== signIn.origin || url.pathname !== signIn.pathname ||
-        callback?.origin !== this.origin || callback.pathname !== path || callback.username || callback.password) {
+        callback?.origin !== expected.origin || callback.pathname !== expected.pathname || callback.username || callback.password ||
+        (expected.origin === webVpnOrigin && callback.href !== webVpnLogin)) {
       throw new CampusError("业务系统未返回预期的统一认证入口。");
     }
     const response = await this.visit(url, false);
@@ -130,9 +138,22 @@ export class SchoolConnection {
   }
 
   private async establish() {
+    if (this.webvpn) {
+      const entry = new URL(webVpnLogin);
+      const start = await this.visit(entry, false);
+      await start.body?.cancel();
+      const ticket = await this.loginCallback(start.headers.get("location"), entry);
+      const gateway = await this.visit(ticket, false);
+      await gateway.body?.cancel();
+      const landing = URL.parse(gateway.headers.get("location") ?? "", entry);
+      if (gateway.status !== 302 || landing?.origin !== webVpnOrigin || landing.pathname !== "/wengine-vpn-token-login") {
+        throw new CampusError("学校 WebVPN 未能完成认证，请重新登录。", 401);
+      }
+    }
     const initial = await this.visit(new URL(this.entry, this.origin), false);
     await initial.body?.cancel();
-    const target = await this.loginCallback(initial.headers.get("location"));
+    const path = this.origin === affairs ? "/shiro-cas" : this.origin === accessOrigin ? accessEntry : teachingLogin;
+    const target = await this.loginCallback(initial.headers.get("location"), new URL(path, this.origin));
     const landing = await this.retrieve(target, false);
     await landing.response.body?.cancel();
   }
@@ -157,7 +178,11 @@ export class SchoolConnection {
       const location = response.headers.get("location");
       if (response.status >= 300 && response.status < 400 && location) {
         await response.body?.cancel();
-        url = new URL(location, url);
+        url = new URL(location, this.webvpn ? webVpnUrl(url.href) : url);
+        if (this.webvpn) {
+          url = originalUrl(url);
+          if (url.origin === webVpnOrigin) throw new CampusError("WebVPN 会话失效，请重新加载。", 401);
+        }
         continue;
       }
       // 教务成功登录时也经过 /student/login，再跳转至首页。只有停在登录表单才是失效。

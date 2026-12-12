@@ -112,7 +112,7 @@ export function createDoorHandler(getSession: () => Promise<CookieJar | null>, v
       if (cause instanceof CampusError) return error(cause.message, cause.status);
       // 上游异常可能带有凭据，不将原始错误返回给客户端。
       if (req.method === "POST") return error("无法确认开门结果，请核对现场状态，未自动重试。", 502);
-      return error("无法读取门禁平台，请检查校园网连接并刷新。", 502);
+      return error("无法读取门禁平台，请检查网络连接并刷新。", 502);
     }
   };
 }

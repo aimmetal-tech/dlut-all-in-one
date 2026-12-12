@@ -7,11 +7,13 @@ import { Button, Empty, Input, Radio, Select, Tooltip } from "tdesign-react/lib"
 import {
   HeartFilledIcon, HeartIcon, SearchIcon, TimeIcon, TrendingUpIcon,
 } from "tdesign-icons-react";
-import { affairsAppsHome, services } from "@/components/service-links";
+import { services } from "@/components/service-links";
+import { useCampusUrl } from "@/components/webvpn-link";
 import type { AffairsApp, AffairsApps } from "@/lib/campus/affairs-apps";
 import { PageHeading, useCampusData } from "../shared";
 
 function AppLink({ app }: { app: AffairsApp }) {
+  const campusUrl = useCampusUrl();
   const [now, setNow] = useState(Date.now);
   const start = app.window && Date.parse(app.window.start);
   const end = app.window && Date.parse(app.window.end);
@@ -24,7 +26,7 @@ function AppLink({ app }: { app: AffairsApp }) {
     return () => clearTimeout(timer);
   }, [next, now]);
 
-  const href = early || late ? undefined : app.url ?? undefined;
+  const href = early || late || !app.url ? undefined : campusUrl(app.url);
   const period = app.window && [app.window.start, app.window.end].map(date => date.slice(0, 19).replace("T", " ")).join(" 至 ");
   return (
     <div className="min-w-0 flex-1">
@@ -92,7 +94,7 @@ export default function AppCatalog() {
 
   return (
     <>
-      <PageHeading title={services.affairsApps.name} original={affairsAppsHome}>
+      <PageHeading title={services.affairsApps.name}>
         {refreshButton && <span className="flex" inert={!!saving} onClick={() => setError(undefined)}>{refreshButton}</span>}
         <Link href={services.affairs.url} className="hover:underline">{services.affairs.name}</Link>
       </PageHeading>
@@ -135,7 +137,8 @@ export default function AppCatalog() {
                   {group.apps.map(app => (
                     <li key={app.id} className="relative rounded-xl border border-line p-3 transition-colors has-[a:hover]:border-[#a5c6f8] sm:py-4">
                       <div className="flex items-center gap-2.5">
-                        <Image src={app.icon} alt="" width={40} height={40} unoptimized referrerPolicy="no-referrer"
+                        <Image src={app.icon.startsWith("/") ? app.icon : `/api/campus/affairs-icon?id=${encodeURIComponent(app.id)}`}
+                          alt="" width={40} height={40} unoptimized referrerPolicy="no-referrer"
                           className="size-10 shrink-0 rounded-[10px] object-contain"
                           onError={event => {
                             const image = event.currentTarget;

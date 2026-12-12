@@ -126,7 +126,7 @@ export default function ProgramProgress() {
   const filtered = mode !== "全部" || !!query.trim();
   return (
     <>
-      <PageHeading title="培养方案完成情况" original="http://jxgl.dlut.edu.cn/student/for-std/program-completion-preview">
+      <PageHeading title="培养方案完成情况">
         {refreshButton}
       </PageHeading>
       {state}

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { CookieJar } from "tough-cookie";
 import { login } from "../src/lib/auth/cas.ts";
 import { accessEntry, accessOrigin } from "../src/lib/campus/connection.ts";
+import { originalUrl, webVpnLogin, webVpnOrigin, webVpnUrl } from "../src/lib/campus/webvpn.ts";
 import { createDoorHandler } from "../src/lib/doors/handler.ts";
 import { createDoorClient } from "../src/lib/doors/platform.ts";
 
@@ -109,6 +110,50 @@ test("直连置顶和取消置顶后从校方结果回读，不在本地修改�
   }
   assert.deepEqual(writes.map(w => w.path.split("/").at(-1)), ["cancelTop", "top"]);
   assert.ok(writes.every(w => w.body.get("deviceCode") === one.deviceCode));
+});
+
+test("校外门禁列表由当前网关会话读取，业务令牌不返回浏览器，切回校内后直连", async () => {
+  const session = new CookieJar();
+  let offCampus = true;
+  const reads: string[] = [];
+  const client = createDoorClient(async (input, init) => {
+    const url = new URL(String(input));
+    const headers = new Headers(init?.headers);
+    const cas = (service: string) => login + "?service=" + encodeURIComponent(service);
+    if (url.href === cas(webVpnLogin)) return Response.redirect(webVpnLogin + "&ticket=ST-vpn");
+    if (url.href === cas(entry)) return Response.redirect(entry + "?ticket=ST-app");
+    if (url.href === webVpnLogin) return Response.redirect(webVpnUrl(cas(webVpnLogin)));
+    if (url.href === webVpnLogin + "&ticket=ST-vpn") {
+      return new Response(null, { status: 302, headers: {
+        location: "/wengine-vpn-token-login", "set-cookie": "VPN=fixture; Path=/; Secure",
+      } });
+    }
+    assert.equal(url.origin, offCampus ? webVpnOrigin : accessOrigin);
+    if (offCampus) assert.equal(headers.get("cookie"), "VPN=fixture");
+    if (url.pathname === "/wengine-vpn/cookie") {
+      assert.equal(url.searchParams.get("host"), "menjin.dlut.edu.cn");
+      assert.equal(url.searchParams.get("method"), "get");
+      assert.equal(url.searchParams.get("path"), accessEntry);
+      return new Response("other=value; shfb-token=test-vpn; ignored=example");
+    }
+    const original = originalUrl(url);
+    if (original.href === entry) return Response.redirect(offCampus ? webVpnUrl(cas(entry)) : cas(entry));
+    if (original.searchParams.has("ticket")) return new Response("首页", {
+      headers: offCampus ? {} : { "set-cookie": "shfb-token=test-lan; Path=/" },
+    });
+    assert.equal(new URLSearchParams(String(init?.body)).get("token"), offCampus ? "test-vpn" : "test-lan");
+    if (original.pathname === "/urmp/user/info") return reply({ userId: "demo" });
+    assert.equal(original.pathname, "/cser/medium/device/listWithRoomNew");
+    reads.push(url.origin);
+    return reply({ pageData: [one], pageInfo: { totalRecord: 1, currentPage: 1 } });
+  }, async () => offCampus);
+  const handle = createDoorHandler(async () => session, client);
+  for (offCampus of [true, false]) {
+    const response = await handle(new Request(local + "/api/doors", { headers: { origin: local, host: "127.0.0.1:3000" } }));
+    assert.equal(response.status, 200);
+    assert.doesNotMatch(await response.text(), /test-vpn|test-lan|fixture/);
+  }
+  assert.deepEqual(reads, [webVpnOrigin, accessOrigin]);
 });
 
 test("实发前会话变化、离线、重复设备都停止，不向平台写入", async () => {

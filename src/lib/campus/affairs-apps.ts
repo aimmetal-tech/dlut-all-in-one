@@ -1,5 +1,6 @@
 import { cachedRead } from "./cache.ts";
 import { affairs, CampusError, type SchoolConnection } from "./connection.ts";
+import { originalUrl } from "./webvpn.ts";
 
 export type AffairsApp = {
   id: string;
@@ -34,7 +35,8 @@ function applicationIcon(group: string, app: App) {
 }
 
 function applicationUrl(input: string) {
-  const url = URL.parse(input);
+  const raw = URL.parse(input);
+  const url = raw && originalUrl(raw);
   if (!url || !["http:", "https:"].includes(url.protocol) ||
       !appOrigins.has(url.origin) || url.username || url.password) return null;
   return url.href;
@@ -94,6 +96,25 @@ const rolesPath = "/api/zhxg-fwgl/openapi/roles";
 
 export async function getAffairsApps(client: SchoolConnection, refresh = false) {
   return (await readDirectory(client, rolesPath, refresh)).catalog;
+}
+
+const readIcon = cachedRead(30 * 60_000, 24, async (client, path) => {
+  const { response } = await client.get(path);
+  // 原站以 application/octet-stream 返回上传图片。
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const png = bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71;
+  const jpeg = bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+  if (!png && !jpeg) throw new CampusError("学工应用图标格式异常。");
+  return { bytes, type: png ? "image/png" : "image/jpeg" };
+});
+
+export async function getAffairsIcon(client: SchoolConnection, id: string | null) {
+  const { groups } = await getAffairsApps(client);
+  const app = groups.flatMap(group => group.apps).find(item => item.id === id);
+  if (!app?.icon.startsWith(affairs + "/zuul/docrepo/download/file?")) {
+    throw new CampusError("未找到应用图标。", 404);
+  }
+  return readIcon(client, app.icon);
 }
 
 export async function setAffairsFavorite(client: SchoolConnection, input: unknown) {

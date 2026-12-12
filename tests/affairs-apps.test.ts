@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { CookieJar } from "tough-cookie";
 import { login } from "../src/lib/auth/cas.ts";
 import { affairs, affairsLogin, CampusError, SchoolConnection } from "../src/lib/campus/connection.ts";
-import { getAffairsApps, setAffairsFavorite } from "../src/lib/campus/affairs-apps.ts";
+import { getAffairsApps, getAffairsIcon, setAffairsFavorite } from "../src/lib/campus/affairs-apps.ts";
 
 const url = affairs + "/#/processRun?processId=example";
 const app = {
@@ -15,6 +15,7 @@ const app = {
 function school() {
   const state = {
     reads: 0, writes: [] as string[], favorite: false, save: true,
+    icons: 0, image: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
     authorization: { app1: "" } as Record<string, string>,
     roles: [{ LABEL: "其他", VALUE: "other-role" }, { LABEL: "学生", VALUE: "student-role" }],
   };
@@ -23,6 +24,11 @@ function school() {
     if (pathname === "/auth") return Response.redirect(login + "?service=" + encodeURIComponent(affairs + "/shiro-cas"));
     if (pathname === "/cas/login") return Response.redirect(affairs + "/shiro-cas?ticket=ST-demo");
     if (pathname === "/shiro-cas") return new Response("ok");
+    if (pathname === "/zuul/docrepo/download/file") {
+      assert.equal(search, "?attachmentId=icon%26demo");
+      state.icons++;
+      return new Response(state.image);
+    }
     if (pathname === "/api/zhxg-fwgl/openapi/roles") return Response.json({ code: 200, data: state.roles });
     assert.equal(init?.method, "POST");
     if (pathname === "/tryLoginUserInfo") {
@@ -67,6 +73,21 @@ test("学工应用仅展示学生角色可见的项目，保留空分类、站�
     ] },
     { id: "g2", name: "管理", apps: [] },
   ] });
+});
+
+test("上传图标只能按可见应用读取，复用同一图片，拒绝登录页和外部地址", async () => {
+  const { client, state } = school();
+  for (const invalid of ["hidden", "app-1", "https://example.org/"]) {
+    await assert.rejects(getAffairsIcon(client, invalid), CampusError);
+  }
+  assert.equal(state.icons, 0);
+  state.image = new TextEncoder().encode("<html>login</html>");
+  await assert.rejects(getAffairsIcon(client, "public"), CampusError);
+  state.image = new Uint8Array([255, 216, 255, 224]);
+  assert.equal((await getAffairsIcon(client, "public")).type, "image/jpeg");
+  assert.deepEqual((await getAffairsIcon(client, "public")).bytes, state.image);
+  assert.equal(state.icons, 2);
+  assert.equal((await getAffairsIcon(school().client, "public")).type, "image/png");
 });
 
 test("目录按登录连接隔离，合并并发读取，刷新时同步原站收藏", async () => {

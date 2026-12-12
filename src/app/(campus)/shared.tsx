@@ -4,9 +4,12 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Loading } from "tdesign-react/lib";
 import { ChevronLeftIcon, ChevronRightIcon, RefreshIcon } from "tdesign-icons-react";
-import WebVpnLink from "@/components/webvpn-link";
+import { campusOriginals } from "@/components/service-links";
+import { useCampusUrl, WebVpnActions } from "@/components/webvpn-link";
 
-export function PageHeading({ title, original, children }: { title: string; original: string; children?: ReactNode }) {
+export function PageHeading({ title, children }: { title: string; children?: ReactNode }) {
+  const campusUrl = useCampusUrl();
+  const original = campusUrl(campusOriginals[usePathname()]);
   return (
     <div className="mb-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 max-sm:mb-3">
       <h1 className="section-title">{title}</h1>
@@ -56,20 +59,13 @@ export function useCampusData<T>() {
       theme="default" variant="outline" shape="square" onClick={() => setRevision(n => n + 1)}
       icon={<RefreshIcon size={16} className={updating ? "motion-safe:animate-spin" : ""} />} />
   );
-  const showVpn = current?.status === 502 || current?.status === 504;
+  const showVpn = !current?.status || current.status === 502 || current.status === 504;
   const state = current?.error ? (
     <div className="surface px-5 py-16 text-center">
       <p role="alert" className="font-medium">{current.error}</p>
-      {showVpn && (
-        <p className="mt-2 text-sm text-muted">
-          {path === "/affairs" || path === "/affairs-apps"
-            ? "校外可从 WebVPN 的「校内资源快速通道」进入智慧学工。"
-            : "校外可从 WebVPN 的「校园门户」进入教务系统。"}
-        </p>
-      )}
       <div className="mt-5 flex flex-wrap items-center justify-center gap-4">
         {current.status === 401 && <Button href={`/login?back=${encodeURIComponent(url)}`} theme="primary">统一登录</Button>}
-        {showVpn && <WebVpnLink action />}
+        {showVpn && <WebVpnActions />}
         {current.status !== 401 && params.size > 0 && <Button theme="default" variant="outline" onClick={() => updateQuery(new URLSearchParams())}>清空筛选</Button>}
         <Button theme="primary" variant="text" onClick={() => window.location.reload()}>重新加载</Button>
       </div>

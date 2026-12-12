@@ -5,6 +5,7 @@ import { Tag } from "tdesign-react/lib";
 import { ChevronDownIcon, FileEditIcon, MailIcon, TaskIcon, TaskTimeIcon, ViewModuleIcon } from "tdesign-icons-react";
 import type { getAffairs } from "@/lib/campus/affairs";
 import { portalHome, services } from "@/components/service-links";
+import { useCampusUrl } from "@/components/webvpn-link";
 import { PageHeading, Pager, useCampusData } from "../shared";
 
 const indicators = [
@@ -15,15 +16,16 @@ const indicators = [
 ];
 
 export default function AffairsPanel() {
+  const campusUrl = useCampusUrl();
   const { data, params, state, updating, refreshButton } = useCampusData<Awaited<ReturnType<typeof getAffairs>>>();
   return (
     <>
-      <PageHeading title="智慧学工" original="http://dutxg.dlut.edu.cn/">
+      <PageHeading title="智慧学工">
         {refreshButton}
         <Link className="inline-flex items-center gap-1 font-medium hover:underline" href={services.affairsApps.url}>
           <ViewModuleIcon aria-hidden size={17} />{services.affairsApps.name}
         </Link>
-        <a className="hover:underline" href={portalHome} target="_blank" rel="noopener noreferrer">校园门户 ↗</a>
+        <a className="hover:underline" href={campusUrl(portalHome)} target="_blank" rel="noopener noreferrer">校园门户 ↗</a>
       </PageHeading>
       {state}
       {data && (

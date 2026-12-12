@@ -2,21 +2,22 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { Avatar, Button } from "tdesign-react/lib";
 import { ChevronDownIcon, UserIcon } from "tdesign-icons-react";
 import type { AuthStatus } from "@/lib/auth/types";
 import type { StudentProfile } from "@/lib/campus/types";
 
-// 其他标签页可能退出或换号，回到页面时按当前会话重新读取。
-function useAccountData<T>(url: string) {
+// 切回标签或恢复网络时重查账号，进入另一页面时也同步校内外线路。
+function useAccountData<T>(url: string, path?: string) {
   const [data, setData] = useState<T | null>(null);
   useEffect(() => {
     let request: AbortController | undefined;
     function sync() {
       request?.abort();
       if (document.hidden) {
-        setData(null);
+        // 隐藏时清空身份信息，保留线路以免后台的学工图标回切直连。
+        if (url === "/api/campus/profile") setData(null);
         return;
       }
       request = new AbortController();
@@ -28,12 +29,25 @@ function useAccountData<T>(url: string) {
     }
     sync();
     document.addEventListener("visibilitychange", sync);
+    window.addEventListener("online", sync);
     return () => {
       request?.abort();
       document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("online", sync);
     };
-  }, [url]);
+  }, [url, path]);
   return data;
+}
+
+const AccountContext = createContext<AuthStatus | null>(null);
+
+export function AccountProvider({ children }: { children: ReactNode }) {
+  const status = useAccountData<AuthStatus>("/api/auth", usePathname());
+  return <AccountContext value={status}>{children}</AccountContext>;
+}
+
+export function useWebVpn() {
+  return useContext(AccountContext)?.webvpn === true;
 }
 
 export function StudentIdentity() {
@@ -50,7 +64,7 @@ export function StudentIdentity() {
 }
 
 export default function Account() {
-  const stage = useAccountData<AuthStatus>("/api/auth")?.stage;
+  const stage = useContext(AccountContext)?.stage;
   const path = usePathname();
   const params = useSearchParams();
   const query = params.size ? `?${params}` : "";

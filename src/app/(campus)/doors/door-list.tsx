@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, Dialog, Empty, Loading, Radio, Tag } from "tdesign-react/lib";
 import { RefreshIcon, StarFilledIcon, StarIcon } from "tdesign-icons-react";
+import { WebVpnActions } from "@/components/webvpn-link";
 import type { DoorDevice } from "@/lib/doors/types";
 
 type DeviceRow = DoorDevice & { result?: { message: string; failed: boolean } };
@@ -125,7 +126,9 @@ export default function DoorList() {
         ) : "error" in list ? (
           <div className="px-5 py-16 text-center">
             <p role="alert" className="font-medium">{list.error}</p>
-            {list.signIn && <Button href="/login?back=/doors" theme="primary" className="mt-5">统一登录</Button>}
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-4">
+              {list.signIn ? <Button href="/login?back=/doors" theme="primary">统一登录</Button> : <WebVpnActions />}
+            </div>
           </div>
         ) : !visible.length ? (
           <Empty className="py-16" description={devices.length ? "暂无置顶设备" : "暂无可通行的设备"} />

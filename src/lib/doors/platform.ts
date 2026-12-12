@@ -1,6 +1,8 @@
 import { createHash, randomInt } from "node:crypto";
 import type { CookieJar } from "tough-cookie";
 import { accessEntry, accessOrigin, CampusError, SchoolConnection } from "../campus/connection.ts";
+import { isOffCampus } from "../campus/network.ts";
+import { webVpnOrigin, webVpnUrl } from "../campus/webvpn.ts";
 import type { DoorDevice } from "./types.ts";
 
 export type AccessRow = Omit<DoorDevice, "id"> & { code: string };
@@ -40,6 +42,23 @@ type ListPage = {
 class DoorConnection extends SchoolConnection {
   private personId?: string;
 
+  // WebVPN 代管业务 Cookie。与学校门禁页面一样，只在当前登录期使用本站的业务令牌。
+  private async prepareAccessSession() {
+    const entry = new URL(accessEntry, accessOrigin);
+    const url = new URL("/wengine-vpn/cookie", webVpnOrigin);
+    url.search = new URLSearchParams({
+      method: "get", host: entry.host, scheme: "http", path: entry.pathname, vpn_timestamp: String(Date.now()),
+    }).toString();
+    const response = await this.request(url, {
+      headers: { Cookie: this.jar.getCookieStringSync(url), Referer: webVpnUrl(entry.href) },
+      cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) throw new CampusError("无法读取 WebVPN 门禁登录状态，请刷新设备。", 401);
+    const token = (await response.text()).match(/(?:^|;\s*)shfb-token=([^;\s]+)/)?.[1];
+    if (!token) throw new CampusError("WebVPN 门禁会话已失效，请刷新设备。", 401);
+    this.jar.setCookieSync(`shfb-token=${token}; Path=/`, accessOrigin);
+  }
+
   private async post<T>(path: string, fields: Record<string, string>, failure: string): Promise<T> {
     const token = this.jar.getCookiesSync(accessOrigin + accessEntry).find(c => c.key === "shfb-token")?.value;
     if (!token) throw new CampusError("门禁登录已失效，请重新登录。", 401);
@@ -60,6 +79,7 @@ class DoorConnection extends SchoolConnection {
   private async user() {
     if (this.personId) return this.personId;
     await this.connect();
+    if (this.webvpn) await this.prepareAccessSession();
     const info = await this.post<{ userId: string | number }>("/urmp/user/info", {}, "无法读取当前门禁用户。");
     if (!info || !["string", "number"].includes(typeof info.userId) || !String(info.userId).trim()) {
       throw new CampusError("门禁平台未返回有效的用户信息。");
@@ -131,10 +151,12 @@ class DoorConnection extends SchoolConnection {
   }
 }
 
-export function createDoorClient(request: typeof fetch) {
+export function createDoorClient(request: typeof fetch, offCampus = async () => false) {
   const connections = new WeakMap<CookieJar, DoorConnection>();
   return async function withDoorPanel<T>(session: CookieJar, run: (panel: DoorPanel) => Promise<T>) {
-    const client = connections.get(session) ?? new DoorConnection(session, accessOrigin, accessEntry, request);
+    const active = connections.get(session);
+    const webvpn = await offCampus();
+    const client = active?.webvpn === webvpn ? active : new DoorConnection(session, accessOrigin, accessEntry, request, webvpn);
     connections.set(session, client);
     try {
       return await run(await client.panel());
@@ -147,4 +169,4 @@ export function createDoorClient(request: typeof fetch) {
   };
 }
 
-export const withDoorPanel = createDoorClient(fetch);
+export const withDoorPanel = createDoorClient(fetch, isOffCampus);

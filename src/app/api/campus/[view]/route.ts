@@ -4,9 +4,10 @@ import { affairs, affairsLogin, CampusError, SchoolConnection, teaching, teachin
 import { searchCourses } from "@/lib/campus/courses";
 import { getProgram } from "@/lib/campus/program";
 import { getAffairs } from "@/lib/campus/affairs";
-import { getAffairsApps, setAffairsFavorite } from "@/lib/campus/affairs-apps";
+import { getAffairsApps, getAffairsIcon, setAffairsFavorite } from "@/lib/campus/affairs-apps";
 import { getStudentProfile } from "@/lib/campus/profile";
 import { getTimetable } from "@/lib/campus/timetable";
+import { isOffCampus } from "@/lib/campus/network";
 
 export const runtime = "nodejs";
 
@@ -17,23 +18,27 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
   const error = (message: string, status: number) => Response.json({ error: message }, { status, headers });
   if (!permitted(req)) return error("仅允许从本机工具箱访问。", 403);
   const { view } = await params;
-  if (!["courses", "course-table", "program", "affairs", "affairs-apps", "profile"].includes(view)) return error("未知服务。", 404);
+  const studentAffairs = ["affairs", "affairs-apps", "affairs-icon"].includes(view);
+  if (!studentAffairs && !["courses", "course-table", "program", "profile"].includes(view)) return error("未知服务。", 404);
   const write = req.method === "PATCH";
   if (write && view !== "affairs-apps") return error("该服务仅支持查询。", 405);
   if (write && !req.headers.get("content-type")?.startsWith("application/json")) return error("请求格式错误。", 415);
-  const origin = view === "affairs" || view === "affairs-apps" ? affairs : teaching;
+  const origin = studentAffairs ? affairs : teaching;
   try {
     const jar = await localSession.schoolSession();
     if (!jar) return error("请先使用大工统一身份认证登录。", 401);
     const connections = sessions.get(jar) ?? new Map<string, SchoolConnection>();
     sessions.set(jar, connections);
-    const school = connections.get(origin) ?? new SchoolConnection(
-      jar, origin, origin === affairs ? affairsLogin : teachingLogin,
+    const webvpn = await isOffCampus();
+    const active = connections.get(origin);
+    const school = active?.webvpn === webvpn ? active : new SchoolConnection(
+      jar, origin, origin === affairs ? affairsLogin : teachingLogin, fetch, webvpn,
     );
     connections.set(origin, school);
     const query = new URL(req.url).searchParams;
     const refresh = req.headers.get("x-campus-refresh") === "1";
     const request = write ? setAffairsFavorite(school, await req.json().catch(() => null))
+      : view === "affairs-icon" ? getAffairsIcon(school, query.get("id"))
       : view === "affairs-apps" ? getAffairsApps(school, refresh)
       : view === "courses" ? searchCourses(school, query, refresh)
       : view === "course-table" ? getTimetable(school, query, refresh)
@@ -48,6 +53,9 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
     });
     if (await localSession.schoolSession() !== jar || connections.get(origin) !== school) {
       return error("本次登录已结束。", 401);
+    }
+    if ("bytes" in data) {
+      return new Response(data.bytes, { headers: { ...headers, "Content-Type": data.type, "X-Content-Type-Options": "nosniff" } });
     }
     return Response.json(data, { headers });
   } catch (cause) {

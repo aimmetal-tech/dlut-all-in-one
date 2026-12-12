@@ -13,8 +13,8 @@ import {
 } from "tdesign-icons-react";
 import icon from "@/app/icon.svg";
 import { services, studentHome, portalHome } from "./service-links";
-import Account from "./account";
-import WebVpnLink from "./webvpn-link";
+import Account, { AccountProvider } from "./account";
+import WebVpnLink, { useCampusUrl } from "./webvpn-link";
 
 const groups = [
   { title: "教务服务", items: [
@@ -46,11 +46,12 @@ function Brand({ compact = false, onClick }: { compact?: boolean; onClick?: () =
 
 function Navigation({ collapsed, onSelect }: { collapsed: boolean; onSelect?: () => void }) {
   const path = usePathname();
+  const campusUrl = useCampusUrl();
   function entry({ name, url, icon: Icon }: { name: string; url: string; icon: typeof HomeIcon }) {
     const external = !url.startsWith("/");
     return (
       <Menu.MenuItem key={url} value={url} icon={<Icon size={20} />} tooltipProps={{ content: name }}>
-        <Link href={url} aria-current={path === url ? "page" : undefined} aria-label={name}
+        <Link href={external ? campusUrl(url) : url} aria-current={path === url ? "page" : undefined} aria-label={name}
           className="nav-target" onClick={onSelect}
           {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}>
           {!collapsed && <>{name}{external && <ArrowRightUpIcon aria-hidden size={15} />}</>}
@@ -74,6 +75,10 @@ function Navigation({ collapsed, onSelect }: { collapsed: boolean; onSelect?: ()
 }
 
 export default function AppShell({ children }: { children: ReactNode }) {
+  return <AccountProvider><Workspace>{children}</Workspace></AccountProvider>;
+}
+
+function Workspace({ children }: { children: ReactNode }) {
   const path = usePathname();
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);

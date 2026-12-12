@@ -191,7 +191,7 @@ export default function CourseTable() {
   const { data, state, updating, refreshButton } = useCampusData<Timetable>();
   return (
     <>
-      <PageHeading title="我的课表" original="http://jxgl.dlut.edu.cn/student/for-std/course-table">
+      <PageHeading title="我的课表">
         {refreshButton}
       </PageHeading>
       {state}

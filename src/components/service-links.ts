@@ -2,7 +2,15 @@ import { sources } from "@/lib/notices/feed";
 
 export const studentHome = "http://jxgl.dlut.edu.cn/student/home";
 export const portalHome = "https://portal.dlut.edu.cn/tp/";
-export const affairsAppsHome = "http://dutxg.dlut.edu.cn/#/index/xgApp";
+
+export const campusOriginals: Record<string, string> = {
+  "/course-table": "http://jxgl.dlut.edu.cn/student/for-std/course-table",
+  "/courses": "http://jxgl.dlut.edu.cn/student/for-std/lesson-search",
+  "/program": "http://jxgl.dlut.edu.cn/student/for-std/program-completion-preview",
+  "/affairs": "http://dutxg.dlut.edu.cn/",
+  "/affairs-apps": "http://dutxg.dlut.edu.cn/#/index/xgApp",
+  "/doors": "http://menjin.dlut.edu.cn/cser/static/menjin/index.html",
+};
 
 export const services = {
   timetable: { name: "我的课表", url: "/course-table" },

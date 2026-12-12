@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Button, Empty, Input, InputNumber, Select, Tag } from "tdesign-react/lib";
 import { ChevronDownIcon, ChevronUpIcon, LocationIcon, SearchIcon, TimeIcon } from "tdesign-icons-react";
 import { filters, type CoursePage, type FilterName, type Offering } from "@/lib/campus/types";
+import { useCampusUrl } from "@/components/webvpn-link";
 import { PageHeading, Pager, updateQuery, useCampusData } from "../shared";
 
 const textFields = {
@@ -158,14 +159,15 @@ function CourseRow({ item }: { item: Offering }) {
 }
 
 export default function CourseSearch() {
+  const campusUrl = useCampusUrl();
   const { data, params, state, updating, refreshButton } = useCampusData<CoursePage>();
   const formKey = new URLSearchParams(params);
   formKey.delete("page");
   return (
     <>
-      <PageHeading title="全校开课查询" original="http://jxgl.dlut.edu.cn/student/for-std/lesson-search">
+      <PageHeading title="全校开课查询">
         {refreshButton}
-        <a href="http://jxgl.dlut.edu.cn/student/for-std/course-select" target="_blank" rel="noopener noreferrer" className="hover:underline">学生选课 ↗</a>
+        <a href={campusUrl("http://jxgl.dlut.edu.cn/student/for-std/course-select")} target="_blank" rel="noopener noreferrer" className="hover:underline">学生选课 ↗</a>
       </PageHeading>
       {state}
       {data && (
