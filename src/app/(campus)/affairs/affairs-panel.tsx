@@ -9,10 +9,10 @@ import { useCampusUrl } from "@/components/webvpn-link";
 import { PageHeading, Pager, useCampusData } from "../shared";
 
 const indicators = [
-  { icon: TaskTimeIcon, color: "bg-[#e8f1ff] text-brand" },
-  { icon: TaskIcon, color: "bg-[#e2f7f1] text-[#007d68]" },
-  { icon: FileEditIcon, color: "bg-[#fff1df] text-[#bc6000]" },
-  { icon: MailIcon, color: "bg-[#f0edff] text-[#7254bf]" },
+  { icon: TaskTimeIcon, color: "bg-accent-soft text-brand" },
+  { icon: TaskIcon, color: "bg-[#e2f7f1] text-[#007d68] dark:bg-teal-400/15 dark:text-teal-300" },
+  { icon: FileEditIcon, color: "bg-[#fff1df] text-[#bc6000] dark:bg-amber-400/15 dark:text-amber-300" },
+  { icon: MailIcon, color: "bg-[#f0edff] text-[#7254bf] dark:bg-violet-400/15 dark:text-violet-300" },
 ];
 
 export default function AffairsPanel() {
@@ -58,7 +58,7 @@ export default function AffairsPanel() {
                   <time dateTime={notice.date} className="text-xs text-muted tabular-nums max-sm:col-start-1 sm:text-sm">{notice.date}</time>
                   <ChevronDownIcon aria-hidden="true" size={17} className="text-muted transition-transform group-open:rotate-180 max-sm:col-start-2 max-sm:row-span-2 max-sm:row-start-1" />
                 </summary>
-                <div className="mb-5 rounded-lg bg-[#f5f7fa] px-4 py-3 text-sm leading-7 whitespace-pre-wrap wrap-anywhere sm:px-5 sm:py-4 sm:text-[15px]">
+                <div className="mb-5 rounded-lg bg-subtle px-4 py-3 text-sm leading-7 whitespace-pre-wrap wrap-anywhere sm:px-5 sm:py-4 sm:text-[15px]">
                   {notice.text || "请在智慧学工原站查看该公告。"}
                 </div>
               </details>

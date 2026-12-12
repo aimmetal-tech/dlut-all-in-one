@@ -74,7 +74,7 @@ function ModuleList({ modules, open, root = false }: { modules: Module[]; open: 
             <span className="w-full text-sm text-muted tabular-nums sm:ml-auto sm:w-auto">
               <strong className="font-medium text-ink">{earned}</strong>
               {(!item.outsideEarned || item.required > 0) && ` / ${item.required}`} 学分
-              {item.outsideEarned != null && <span className="text-amber-800"> · 含计划外 {item.outsideEarned}</span>}
+              {item.outsideEarned != null && <span className="text-amber-800 dark:text-amber-300"> · 含计划外 {item.outsideEarned}</span>}
               {item.taking > 0 && ` · 在读 ${item.taking}`}
             </span>
           </span>
@@ -94,7 +94,7 @@ function CreditProgress({ data }: { data: Program }) {
   return (
     <section className="surface flex flex-wrap items-center justify-between gap-5 p-5 sm:px-7 sm:py-6">
       <div className="flex items-center gap-4 sm:gap-6">
-        <Progress theme="circle" percentage={percent} size={82} strokeWidth={7} trackColor="#e9f1ff"
+        <Progress theme="circle" percentage={percent} size={82} strokeWidth={7} trackColor="var(--color-accent-soft)"
           label={<span className="text-base font-semibold text-brand">{Number(percent.toFixed(1))}%</span>} />
         <div>
           <h2 className="text-sm text-muted">{data.outsideEarned ? "工具箱已完成" : "已完成"} / 要求学分</h2>

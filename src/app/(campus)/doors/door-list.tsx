@@ -153,7 +153,7 @@ export default function DoorList() {
                   </div>
                   {device.result && (
                     <p role={device.result.failed ? "alert" : "status"}
-                      className={`mt-1 text-sm wrap-anywhere ${device.result.failed ? "text-red-700" : "text-muted"}`}>
+                      className={`mt-1 text-sm wrap-anywhere ${device.result.failed ? "text-danger" : "text-muted"}`}>
                       {device.result.message}
                     </p>
                   )}

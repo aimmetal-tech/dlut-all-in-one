@@ -108,7 +108,7 @@ export function Pager({ page, pages }: { page: number; pages: number }) {
         jump(Number(new FormData(e.currentTarget).get("page")));
       }}>
         <input name="page" aria-label="跳至页码" type="number" min="1" max={pages} required
-          className="h-8 w-14 rounded-md border border-[#d8dfe9] bg-white text-center text-ink focus:outline-brand" defaultValue={page} />
+          className="h-8 w-14 rounded-md border border-control bg-surface text-center text-ink focus:outline-brand" defaultValue={page} />
         / {pages}
       </form>
       <Button tag="button" theme="default" variant="outline" disabled={page >= pages} onClick={() => jump(page + 1)}>

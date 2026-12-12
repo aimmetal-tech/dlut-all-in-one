@@ -21,7 +21,8 @@
 |   |       |-- doors/           # 本机同源门禁列表与用户确认操作
 |   |       `-- campus/[view]/   # 校内服务查询、学生信息与学工应用收藏接口
 |   |-- components/              # 账号状态、WebVPN、首页服务卡片和通知筛选
-|   |   |-- app-shell.tsx        # TDesign 布局、桌面侧边栏与移动导航抽屉
+|   |   |-- app-shell.tsx        # TDesign 布局、侧边栏、移动导航抽屉和主题切换
+|   |   |-- account.tsx          # 侧栏账号入口、登录状态与学生信息共享
 |   |   |-- service-links.ts     # 首页、导航与学工共用的服务地址
 |   |   `-- service-art.tsx      # 六张首页服务插画
 |   `-- lib/
@@ -48,6 +49,8 @@
 
 TDesign 组件使用 `tdesign-react/lib`，React 19 适配在 `app-shell.tsx` 引入，样式由 `globals.css` 统一加载。桌面侧边栏按当前路由高亮，宽度低于 1024px 时从顶栏打开抽屉。
 
+顶栏右侧切换深浅色，首次默认浅色。工具箱在浏览器的 `dlut-theme` Cookie 中只保存 `light` 或 `dark`，有效期一年。根布局在服务端读取偏好并设置 `html` 的 `theme-mode`，TDesign、Tailwind 和自定义样式共用该属性。新增页面优先使用 `globals.css` 中的主题颜色变量。
+
 首页在服务端并行获取两个公开栏目，每栏在进程内独立缓存 10 分钟，更新失败保留旧列表。浏览器对当前列表执行搜索与筛选，通知标题和外部服务链接打开学校原站。
 
 ## 个人生活 · 门禁
@@ -62,9 +65,9 @@ TDesign 组件使用 `tdesign-react/lib`，React 19 适配在 `app-shell.tsx` �
 
 Windows 会话文件为 `%LOCALAPPDATA%\DLUT-DevZone-AIO\session.json`，其他环境使用 `~/.local/share/DLUT-DevZone-AIO/session.json`。仅存放学校 Cookie 和恢复验证所需的状态，退出或取消验证时清除。不要打印或提交这些数据。学校网页由浏览器独立登录，工具箱的会话不会传给外部链接。
 
-顶栏和账号管理页在登录后通过 `GET /api/campus/profile` 显示当前教务档案的姓名和学号。该接口只返回 `name` 和 `studentNumber`，不在本机额外保存档案。教务暂不可用时可通过「账号管理」验证会话或退出。
+登录后，侧边栏底部的账号区、手机导航抽屉和账号管理页共享 `GET /api/campus/profile` 返回的姓名和学号。折叠侧栏时仅显示头像，点击可进入账号管理。该接口只返回 `name` 和 `studentNumber`，不在本机额外保存档案。教务暂不可用时可通过「账号管理」验证会话或退出。
 
-自动测试使用模拟学校响应和临时目录。真实验收在本机登录后重启服务，点击顶栏的学生信息并验证会话，最后退出检查清理结果。
+自动测试使用模拟学校响应和临时目录。真实验收在本机登录后重启服务，点击侧栏的学生信息并验证会话，最后退出检查清理结果。
 
 ## 校内服务
 

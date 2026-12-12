@@ -8,7 +8,7 @@ import { usePathname } from "next/navigation";
 import { Button, Drawer, Layout, Menu } from "tdesign-react/lib";
 import {
   ArrowRightUpIcon, BookOpenIcon, CalendarIcon, CloseIcon, CreditcardIcon, EducationIcon, HomeIcon,
-  InstitutionIcon, LocationIcon, MenuFoldIcon, MenuUnfoldIcon,
+  InstitutionIcon, LocationIcon, MenuFoldIcon, MenuUnfoldIcon, MoonIcon, SunnyIcon,
   NotificationIcon, TaskCheckedIcon, TaskIcon, UsergroupIcon, ViewListIcon, ViewModuleIcon,
 } from "tdesign-icons-react";
 import icon from "@/app/icon.svg";
@@ -74,12 +74,33 @@ function Navigation({ collapsed, onSelect }: { collapsed: boolean; onSelect?: ()
   );
 }
 
-export default function AppShell({ children }: { children: ReactNode }) {
-  return <AccountProvider><Workspace>{children}</Workspace></AccountProvider>;
+function ThemeToggle({ initialDark }: { initialDark: boolean }) {
+  const [dark, setDark] = useState(initialDark);
+  const label = dark ? "切换到浅色模式" : "切换到深色模式";
+  function toggle() {
+    const theme = dark ? "light" : "dark";
+    const root = document.documentElement;
+    // 切换这一帧让 TDesign 控件与页面背景一起换色。
+    root.classList.add("changing-theme");
+    root.setAttribute("theme-mode", theme);
+    requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove("changing-theme")));
+    document.cookie = `dlut-theme=${theme}; Path=/; Max-Age=31536000; SameSite=Lax`;
+    setDark(!dark);
+  }
+  return (
+    <Button className="theme-toggle" theme="default" variant="text" shape="circle"
+      title={label} aria-label={label} onClick={toggle}
+      icon={dark ? <SunnyIcon size={20} /> : <MoonIcon size={20} />} />
+  );
 }
 
-function Workspace({ children }: { children: ReactNode }) {
-  const path = usePathname();
+type ShellProps = { children: ReactNode; initialDark: boolean };
+
+export default function AppShell(props: ShellProps) {
+  return <AccountProvider><Workspace {...props} /></AccountProvider>;
+}
+
+function Workspace({ children, initialDark }: ShellProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const toggle = useRef<HTMLElement>(null);
@@ -106,6 +127,9 @@ function Workspace({ children }: { children: ReactNode }) {
         <div className={collapsed ? "brand-row compact" : "brand-row"}><Brand compact={collapsed} /></div>
         <Navigation collapsed={collapsed} />
         {!collapsed && <div aria-hidden className="campus-lineart" />}
+        <div className="sidebar-account">
+          <Suspense><Account compact={collapsed} /></Suspense>
+        </div>
       </Layout.Aside>
       <Layout className="workspace" direction="vertical" inert={drawer}>
         <Layout.Header className="toolbar">
@@ -122,7 +146,7 @@ function Workspace({ children }: { children: ReactNode }) {
           </div>
           <div className="toolbar-end">
             <WebVpnLink />
-            {path !== "/login" && <Suspense><Account /></Suspense>}
+            <ThemeToggle initialDark={initialDark} />
           </div>
         </Layout.Header>
         <Layout.Content className="workspace-body">{children}</Layout.Content>
@@ -137,6 +161,9 @@ function Workspace({ children }: { children: ReactNode }) {
               aria-label="关闭导航" onClick={close} />
           </div>
           <Navigation collapsed={false} onSelect={close} />
+          <div className="sidebar-account">
+            <Suspense><Account onSelect={close} /></Suspense>
+          </div>
         </div>
       </Drawer>
     </Layout>

@@ -154,7 +154,7 @@ export default function LoginForm({ home }: { home: string }) {
     <div className="surface w-full max-w-[420px] px-5 py-7 shadow-[0_8px_32px_rgba(26,56,110,0.05)] sm:p-9">
       <div className="mb-7 text-center" aria-live="polite">
         <svg viewBox="0 0 48 48" fill="none" aria-hidden="true" className="mx-auto mb-4 size-13">
-          <rect width="48" height="48" rx="12" fill="#eaf2ff" />
+          <rect width="48" height="48" rx="12" fill="var(--color-accent-soft)" />
           <path d="m24 8 14 5v10c0 8-6 14-14 18C16 37 10 31 10 23V13Z" fill="#4787f0"/>
           <path d="M24 8v33c8-4 14-10 14-18V13Z" fill="var(--td-brand-color)"/>
           <path d="m18 24 4 4 8-9" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"/>
@@ -189,7 +189,7 @@ export default function LoginForm({ home }: { home: string }) {
             send={code => void submit({ action: "sendSMS", code })} />
         )}
         {stage === "device" && <Checkbox name="trust" disabled={busy}>信任此设备</Checkbox>}
-        {error && <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
+        {error && <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-sm text-danger dark:bg-red-400/10">{error}</p>}
         <div className="mt-1 flex flex-col gap-2">
           <Button tag="button" block type="submit" theme="primary" size="large" loading={busy} disabled={busy}>
             {busy ? "正在连接…" : action}

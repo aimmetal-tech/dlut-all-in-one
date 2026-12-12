@@ -43,7 +43,7 @@ function AppLink({ app }: { app: AffairsApp }) {
         {period && (
           <Tooltip trigger="click" content={`北京时间 ${period}`}>
             <button type="button" aria-label={`${app.name} 开放时段 北京时间 ${period}`}
-              className="relative inline-flex items-center gap-0.5 rounded bg-[#fff3e3] px-1.5 py-0.5 text-[#a45100]">
+              className="relative inline-flex items-center gap-0.5 rounded bg-[#fff3e3] px-1.5 py-0.5 text-[#a45100] dark:bg-amber-400/15 dark:text-amber-300">
               <TimeIcon size={13} aria-hidden="true" />{early ? "未开始" : late ? "已结束" : "限时"}
             </button>
           </Tooltip>
@@ -122,7 +122,7 @@ export default function AppCatalog() {
           <div role="group" aria-label="应用分类" className="mt-4 grid grid-cols-7 gap-1 max-sm:hidden @min-[67rem]:flex @min-[67rem]:flex-wrap">
             {categories.map(({ value, label }) => (
               <button key={value} type="button" aria-pressed={category === value} onClick={() => setCategory(value)}
-                className="rounded-md py-1.5 text-sm text-[#46566f] hover:bg-[#f5f7fa] aria-pressed:bg-[#eaf2ff] aria-pressed:font-medium aria-pressed:text-brand @min-[67rem]:px-2">
+                className="rounded-md py-1.5 text-sm text-secondary hover:bg-subtle aria-pressed:bg-accent-soft aria-pressed:font-medium aria-pressed:text-brand @min-[67rem]:px-2">
                 {label}
               </button>
             ))}
@@ -135,7 +135,7 @@ export default function AppCatalog() {
                 </h2>
                 <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,16rem),1fr))] gap-3">
                   {group.apps.map(app => (
-                    <li key={app.id} className="relative rounded-xl border border-line p-3 transition-colors has-[a:hover]:border-[#a5c6f8] sm:py-4">
+                    <li key={app.id} className="relative rounded-xl border border-line p-3 transition-colors has-[a:hover]:border-brand/40 sm:py-4">
                       <div className="flex items-center gap-2.5">
                         <Image src={app.icon.startsWith("/") ? app.icon : `/api/campus/affairs-icon?id=${encodeURIComponent(app.id)}`}
                           alt="" width={40} height={40} unoptimized referrerPolicy="no-referrer"
@@ -148,10 +148,10 @@ export default function AppCatalog() {
                         <Button tag="button" theme="default" variant="text" shape="square" className="relative shrink-0"
                           title={app.favorite ? "取消收藏" : "收藏"} aria-pressed={app.favorite}
                           aria-label={`${app.favorite ? "取消收藏" : "收藏"} · ${app.name}`}
-                          icon={app.favorite ? <HeartFilledIcon size={19} className="text-[#d53c65]" /> : <HeartIcon size={19} className="text-muted" />}
+                          icon={app.favorite ? <HeartFilledIcon size={19} className="text-[#d53c65] dark:text-rose-400" /> : <HeartIcon size={19} className="text-muted" />}
                           disabled={!!saving} loading={saving === app.id} onClick={() => void toggle(app)} />
                       </div>
-                      {error && error.id === app.id && <p role="alert" className="mt-2 text-sm text-red-700">{error.message}</p>}
+                      {error && error.id === app.id && <p role="alert" className="mt-2 text-sm text-danger">{error.message}</p>}
                     </li>
                   ))}
                 </ul>

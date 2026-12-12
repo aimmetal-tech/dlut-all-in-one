@@ -94,7 +94,7 @@ function Search({ result, params }: { result: CoursePage; params: URLSearchParam
           </div>
         </div>
       </div>
-      {invalidRange && <p role="alert" className="mt-3 text-sm text-red-600">最低学分不能高于最高学分</p>}
+      {invalidRange && <p role="alert" className="mt-3 text-sm text-danger">最低学分不能高于最高学分</p>}
       <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
         <Button type="button" variant="text" theme="primary" aria-expanded={extra} aria-controls="extra-fields"
           suffix={extra ? <ChevronUpIcon /> : <ChevronDownIcon />} onClick={() => setExtra(!extra)}>
@@ -118,7 +118,7 @@ const columns = "grid gap-x-5 gap-y-3 sm:grid-cols-[1.1fr_1fr_1.35fr] xl:grid-co
 function CourseRow({ item }: { item: Offering }) {
   const teachers = item.teachers.join("、") || "教师未公布";
   return (
-    <article className={`${columns} border-b border-line px-4 py-5 text-sm leading-6 wrap-anywhere hover:bg-[#f8faff] sm:px-6`}>
+    <article className={`${columns} border-b border-line px-4 py-5 text-sm leading-6 wrap-anywhere hover:bg-hover sm:px-6`}>
       <div>
         <h3 className="text-[15px] font-semibold text-ink">{item.courseName}</h3>
         <div className="mt-1 text-xs text-muted tabular-nums">{item.courseCode}</div>
@@ -180,7 +180,7 @@ export default function CourseSearch() {
             </div>
             {data.offerings.length > 0 ? (
               <>
-                <div className={`${columns} bg-[#f5f7fa] px-6 py-3 text-sm font-medium text-muted max-sm:hidden`}>
+                <div className={`${columns} bg-subtle px-6 py-3 text-sm font-medium text-muted max-sm:hidden`}>
                   <span>课程信息</span>
                   <span>教学班<span className="xl:hidden">与教师</span></span>
                   <span className="hidden xl:block">授课教师</span>
