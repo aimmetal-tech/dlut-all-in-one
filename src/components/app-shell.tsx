@@ -7,7 +7,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Button, Drawer, Layout, Menu } from "tdesign-react/lib";
 import {
-  ArrowRightUpIcon, BookOpenIcon, CalendarIcon, CloseIcon, CreditcardIcon, EducationIcon, HomeIcon,
+  ArrowRightUpIcon, BookOpenIcon, CalendarIcon, ChatBubbleSmileIcon, CloseIcon, CreditcardIcon, EducationIcon, HomeIcon,
   InstitutionIcon, LocationIcon, MenuFoldIcon, MenuUnfoldIcon, MoonIcon, SunnyIcon,
   NotificationIcon, SettingIcon, TaskCheckedIcon, TaskIcon, UsergroupIcon, ViewListIcon, ViewModuleIcon,
 } from "tdesign-icons-react";
@@ -65,6 +65,7 @@ function Navigation({ collapsed, onSelect }: { collapsed: boolean; onSelect?: ()
     <nav aria-label="主导航" className="shell-nav">
       <Menu value={path} collapsed={collapsed} width={["100%", "100%"]} className="side-menu">
         {entry({ name: "首页", url: "/", icon: HomeIcon })}
+        {entry({ name: "智能助手", url: "/agent", icon: ChatBubbleSmileIcon })}
         {groups.map(({ title, items }) => (
           <Menu.MenuGroup key={title} title={title}>
             {items.map(entry)}

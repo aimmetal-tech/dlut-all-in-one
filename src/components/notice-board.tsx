@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Empty, Input, Loading, Radio, Tag } from "tdesign-react/lib";
-import { ArrowRightUpIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, FullscreenIcon, SearchIcon } from "tdesign-icons-react";
+import { ArrowRightUpIcon, ChatBubbleSmileIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, FullscreenIcon, SearchIcon } from "tdesign-icons-react";
 import { Pager } from "@/app/(campus)/shared";
 import { filterNotices, noticePath, sources, type Feed, type Notice } from "@/lib/notices/feed";
 import type { NoticeArticle } from "@/lib/notices/article";
@@ -171,6 +171,9 @@ export default function NoticeBoard({ feeds }: { feeds: Feed[] }) {
         <h2 className="section-title" id="notices">最新通知</h2>
         <Radio.Group aria-label="通知来源" theme="button" variant="default-filled" className="notice-sources"
           options={filters} value={active} onChange={value => filter("source", String(value))} />
+        <Link href="/agent" className="notice-assistant">
+          <ChatBubbleSmileIcon aria-hidden size={17} />问助手
+        </Link>
         <label className="notice-search">
           <span className="sr-only">搜索通知</span>
           <Input type="search" clearable prefixIcon={<SearchIcon size={17} />} placeholder="搜索通知"

@@ -70,7 +70,7 @@ test("工具箱注册仅接受同源邀请，管理员可发码，普通用户�
 });
 
 test("返回地址只允许面板内部页面，保留筛选和通知详情", () => {
-  for (const path of ["/?q=考试", "/courses?page=2", "/notices/campus/9923", "/account", "/login?back=/doors"]) {
+  for (const path of ["/?q=考试", "/courses?page=2", "/notices/campus/9923", "/account", "/agent", "/login?back=/doors"]) {
     assert.equal(safeReturnPath(path), path);
   }
   for (const bad of [null, "https://example.org", "//example.org", "/api/doors", "/sign-in", "/\\evil.com"]) {

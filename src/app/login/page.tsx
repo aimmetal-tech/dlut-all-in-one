@@ -12,7 +12,7 @@ export default async function Login({ searchParams }: {
   if (typeof q === "string" && q) params.set("q", q);
   if (typeof page === "string" && /^[1-9]\d*$/.test(page)) params.set("page", page);
   if (typeof notice === "string" && /^(?:(campus|courses)\/\d+|wechat\/[\w-]+)$/.test(notice)) params.set("notice", notice);
-  const home = typeof back === "string" && /^\/(account|course-table|courses|program|affairs|affairs-apps|doors|notices\/(campus|courses)\/\d+)(\?|$)/.test(back)
+  const home = typeof back === "string" && /^\/(account|agent|course-table|courses|program|affairs|affairs-apps|doors|notices\/(campus|courses)\/\d+)(\?|$)/.test(back)
     ? back : params.size ? `/?${params}` : "/";
   return (
     <div className="mx-auto w-full max-w-[420px] pt-4 sm:pt-[min(9vh,100px)]">
