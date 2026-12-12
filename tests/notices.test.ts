@@ -30,6 +30,12 @@ test("只取通知正文链接，规范日期、空白及相对地址", () => {
   assert.throws(() => parseNotices(invalid, "courses"), /未找到/);
 });
 
+test("原站转发的微信文章保留入口，不接受其他域名冒充", () => {
+  const notices = parseNotices(fixture.replace("../info/1389/9923.htm", "https://mp.weixin.qq.com/s/article-demo")
+    .replace("../info/1389/9773.htm", "https://mp.weixin.qq.com.example.com/s/untrusted"), "campus");
+  assert.deepEqual(notices.map(n => n.url), ["https://mp.weixin.qq.com/s/article-demo"]);
+});
+
 test("先按来源筛选，再按时间倒序合并，去重且保留同日顺序，支持大小写无关搜索", () => {
   const campus = parseNotices(fixture, "campus");
   const courses = parseNotices(fixture, "courses");
@@ -63,4 +69,89 @@ test("单栏失败时保留其他栏，合并并发请求，10 分钟后失败�
   t.mock.timers.tick(1);
   assert.deepEqual(await read("campus"), { ...first, status: "stale" });
   assert.deepEqual(await read("campus"), first);
+});
+
+const paged = fixture + `
+  <a href="kfqxq/3.htm">2</a><a href="kfqxq/1.htm">4</a>
+  <a href="kfqxq/3.htm">下页</a><a href="kfqxq/1.htm">尾页</a>
+  <a href="https://other.example/tzgg/kfqxq/6.htm">下页</a>
+  <a href="kfqxq/5.htm?redirect=1">下页</a>`;
+
+function historyPage(id: string) {
+  return `<div class="l_text-wrapper_3">
+    <span class="l_text_21"><a href="../../info/1389/${id}.htm">往期通知 ${id}</a></span>
+    <span class="l_text_22">2025年2月1日</span></div>`;
+}
+
+test("首页仅加载最新通知，历史列表按原站倒序编号读取，两栏并行最多四个请求", async () => {
+  const paths: string[] = [];
+  let active = 0, peak = 0;
+  const read = createFeedReader(async (input, init) => {
+    const { pathname } = new URL(String(input));
+    paths.push(pathname);
+    assert.equal(init?.redirect, "error");
+    peak = Math.max(++active, peak);
+    await Promise.resolve();
+    active--;
+    const id = /\/(\d+)\.htm$/.exec(pathname)?.[1];
+    const html = id ? historyPage(id) : paged;
+    return new Response(pathname.includes("xkgl") ? html.replaceAll("kfqxq", "xkgl").replaceAll("1389", "1156") : html);
+  });
+  const latest = await read("campus");
+  assert.equal(latest.notices.length, 2);
+  assert.deepEqual(paths, ["/tzgg/kfqxq.htm"]);
+  const [campus, duplicate, courses] = await Promise.all([read("campus", true), read("campus", true), read("courses", true)]);
+  assert.equal(campus, duplicate);
+  assert.equal(latest.notices.length, 2);
+  assert.equal(paths.length, 8);
+  assert.equal(new Set(paths).size, 8);
+  assert.ok(peak <= 4);
+  assert.deepEqual(campus.notices.slice(2).map(item => item.url),
+    [3, 2, 1].map(n => `https://jxyxbzzx.dlut.edu.cn/info/1389/${n}.htm`));
+  assert.match(courses.notices.at(-1)!.url, /\/info\/1156\/1\.htm$/);
+  assert.equal(campus.partial, undefined);
+});
+
+test("历史页首次失败只影响该页，单页恢复后缓存一小时，过期加载失败时展示旧数据", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10_000 });
+  t.mock.method(console, "warn", () => {});
+  const calls: string[] = [];
+  let fail = true;
+  const read = createFeedReader(async input => {
+    const file = new URL(String(input)).pathname.split("/").at(-1)!;
+    calls.push(file);
+    if (file === "2.htm" && fail) return new Response("故障", { status: 503 });
+    return new Response(file === "kfqxq.htm" ? paged : historyPage(file[0]));
+  });
+  const partial = await read("campus", true);
+  assert.equal(partial.partial, true);
+  assert.equal(partial.notices.length, 4);
+  fail = false;
+  const complete = await read("campus", true);
+  assert.equal(complete.notices.length, 5);
+  assert.equal(complete.partial, undefined);
+  assert.deepEqual(calls, ["kfqxq.htm", "3.htm", "2.htm", "1.htm", "2.htm"]);
+  t.mock.timers.tick(600_000);
+  assert.deepEqual(await read("campus", true), complete);
+  assert.deepEqual(calls.slice(5), ["kfqxq.htm"]);
+  fail = true;
+  t.mock.timers.tick(3_000_000);
+  assert.deepEqual(await read("campus", true), { ...complete, status: "stale" });
+});
+
+test("新增通知把原首页条目移到历史页时，立即刷新对应历史列表", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  let published = false;
+  const read = createFeedReader(async input => {
+    if (String(input).endsWith("/kfqxq.htm")) {
+      return new Response(historyPage(published ? "3" : "2") + '<a href="kfqxq/1.htm">下页</a>');
+    }
+    return new Response((published ? historyPage("2") : "") + historyPage("1"));
+  });
+  assert.equal((await read("campus", true)).notices.length, 2);
+  t.mock.timers.tick(600_000);
+  published = true;
+  await read("campus");
+  const archive = await read("campus", true);
+  assert.deepEqual(archive.notices.map(n => n.title), ["往期通知 3", "往期通知 2", "往期通知 1"]);
 });

@@ -15,8 +15,25 @@ export type Notice = {
 export type Feed = {
   source: Source;
   status: "ok" | "stale" | "unavailable";
+  partial?: boolean;
   notices: Notice[];
 };
+
+export const noticeOrigin = new URL(sources.campus.url).origin;
+const sections = { campus: "1389", courses: "1156" } as const;
+
+export function noticePath(input: string) {
+  const url = URL.parse(input);
+  if (!url || url.origin !== noticeOrigin || url.username || url.password || url.search) return null;
+  const match = /^\/info\/(1389|1156)\/(\d+)\.htm$/.exec(url.pathname);
+  if (!match) return null;
+  return `/notices/${match[1] === sections.campus ? "campus" : "courses"}/${match[2]}`;
+}
+
+export function noticeRef(source: string, id: string): { source: Source; id: string; url: string } | null {
+  if ((source !== "campus" && source !== "courses") || !/^\d+$/.test(id)) return null;
+  return { source, id, url: `${noticeOrigin}/info/${sections[source]}/${id}.htm` };
+}
 
 export function filterNotices(feeds: Feed[], filter: Filter, query: string) {
   const search = query.trim().toLowerCase();

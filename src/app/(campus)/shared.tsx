@@ -88,10 +88,11 @@ export function updateQuery(params: URLSearchParams) {
   window.history.pushState(null, "", location.pathname + query);
 }
 
-export function Pager({ page, pages }: { page: number; pages: number }) {
+export function Pager({ page, pages, onJump }: { page: number; pages: number; onJump?: (n: number) => void }) {
   const params = useSearchParams();
   if (pages < 2) return null;
   function jump(n: number) {
+    if (onJump) return onJump(n);
     const query = new URLSearchParams(params);
     if (n === 1) query.delete("page");
     else query.set("page", String(n));

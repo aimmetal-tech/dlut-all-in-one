@@ -4,13 +4,15 @@ import LoginForm from "./login-form";
 export const metadata = { title: "统一登录" };
 
 export default async function Login({ searchParams }: {
-  searchParams: Promise<{ source?: string; q?: string; back?: string }>;
+  searchParams: Promise<{ source?: string; q?: string; page?: string; notice?: string; back?: string }>;
 }) {
-  const { source, q, back } = await searchParams;
+  const { source, q, page, notice, back } = await searchParams;
   const params = new URLSearchParams();
   if (source === "campus" || source === "courses") params.set("source", source);
   if (typeof q === "string" && q) params.set("q", q);
-  const home = typeof back === "string" && /^\/(course-table|courses|program|affairs|affairs-apps|doors)(\?|$)/.test(back)
+  if (typeof page === "string" && /^[1-9]\d*$/.test(page)) params.set("page", page);
+  if (typeof notice === "string" && /^(?:(campus|courses)\/\d+|wechat\/[\w-]+)$/.test(notice)) params.set("notice", notice);
+  const home = typeof back === "string" && /^\/(course-table|courses|program|affairs|affairs-apps|doors|notices\/(campus|courses)\/\d+)(\?|$)/.test(back)
     ? back : params.size ? `/?${params}` : "/";
   return (
     <div className="mx-auto w-full max-w-[420px] pt-4 sm:pt-[min(9vh,100px)]">

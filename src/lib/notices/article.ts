@@ -1,0 +1,134 @@
+import { load } from "cheerio";
+import { noticeOrigin, type noticeRef } from "./feed.ts";
+
+type Reference = NonNullable<ReturnType<typeof noticeRef>>;
+type Attachment = { id: string; name: string; url: string };
+export type NoticeNode = string | {
+  tag: string;
+  children: NoticeNode[];
+  href?: string;
+  src?: string;
+  alt?: string;
+  colSpan?: number;
+  rowSpan?: number;
+  align?: "left" | "center" | "right";
+};
+export type NoticeArticle = Reference & {
+  title: string;
+  date: string;
+  body: NoticeNode[];
+  attachments: Attachment[];
+  stale?: boolean;
+};
+
+const tags = new Set("p div br strong em u s sub sup a img h2 h3 h4 h5 h6 ul ol li table thead tbody tfoot tr td th caption blockquote hr pre".split(" "));
+
+function httpUrl(value: string | undefined, base: string) {
+  const url = value && URL.parse(value, base);
+  if (!url || url.username || url.password || !["http:", "https:"].includes(url.protocol)) return null;
+  return url;
+}
+
+export function parseArticle(html: string, ref: Reference): NoticeArticle {
+  const $ = load(html);
+  const title = $(".c_text_34").first().text().replace(/\s+/g, " ").trim();
+  const date = $(".c_text_35").first().text().match(/\d{4}-\d{2}-\d{2}/)?.[0];
+  const content = $("#vsb_content, .v_news_content").first();
+  if (!title || !date || !content.length) throw new Error("未识别通知正文");
+
+  const files = new Map<string, Attachment>();
+  $("a[href*='download.jsp']").each((_, el) => {
+    const url = httpUrl($(el).attr("href"), ref.url);
+    if (url?.origin !== noticeOrigin || url.pathname !== "/system/_content/download.jsp") return;
+    const id = url.searchParams.get("wbfileid");
+    const name = $(el).text().replace(/[\x00-\x1f\x7f/\\]/g, " ").trim();
+    if (!name || !id || !/^[a-zA-Z0-9_-]+$/.test(id) || url.searchParams.get("urltype") !== "news.DownloadAttachUrl") return;
+    files.set(id, { id, name, url: url.href });
+  });
+
+  // 学校发布的正文包含 Word 样式和脚本，只重建阅读需要的节点及属性。
+  content.find("script,style,noscript,iframe,object,embed,svg,form,template").remove();
+  type Node = ReturnType<typeof content.contents>[number];
+  function convert(node: Node): NoticeNode[] {
+    if (node.type === "text") {
+      if (node.parent?.type === "tag" && /^(table|thead|tbody|tfoot|tr)$/.test(node.parent.name)) return [];
+      return node.data.trim() || node.data === " " ? [node.data] : [];
+    }
+    if (node.type !== "tag") return [];
+    const children = node.children.flatMap(convert);
+    const tag = node.name === "b" ? "strong" : node.name === "i" ? "em" : node.name;
+    if (!tags.has(tag)) return children;
+    const a = node.attribs;
+    if (tag === "img") {
+      const image = httpUrl(a.src, ref.url);
+      return image?.origin === noticeOrigin ? [{ tag, src: image.href, alt: a.alt || "通知配图", children: [] }] : [];
+    }
+    if (tag === "a") {
+      const link = httpUrl(a.href, ref.url);
+      if (!link) return children;
+      return [{ tag, href: link.href, children }];
+    }
+    if ((tag === "p" || tag === "div") && children.every(child => typeof child !== "string" && child.tag === "br")) return [];
+    const item: NoticeNode = { tag, children };
+    if (tag === "td" || tag === "th") {
+      if (/^\d{1,3}$/.test(a.colspan)) item.colSpan = Number(a.colspan);
+      if (/^\d{1,3}$/.test(a.rowspan)) item.rowSpan = Number(a.rowspan);
+    }
+    const align = a.align || a.style?.match(/text-align:\s*(center|right|left)/i)?.[1];
+    if (align === "left" || align === "center" || align === "right") item.align = align;
+    return [item];
+  }
+  const body = content.contents().toArray().flatMap(convert);
+  if (!body.length && !files.size) throw new Error("通知正文为空");
+  return { ...ref, title, date, body, attachments: [...files.values()] };
+}
+
+export function createArticleReader(request: typeof fetch) {
+  const cache = new Map<string, { time: number; article: NoticeArticle }>();
+  const pending = new Map<string, Promise<NoticeArticle>>();
+  async function read(ref: Reference) {
+    const response = await request(ref.url, {
+      cache: "no-store", redirect: "error", signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) throw new Error("原站未返回通知");
+    const article = parseArticle(await response.text(), ref);
+    if (cache.size >= 64 && !cache.has(ref.url)) cache.delete(cache.keys().next().value!);
+    cache.set(ref.url, { time: Date.now(), article });
+    return article;
+  }
+  return function get(ref: Reference) {
+    const previous = cache.get(ref.url);
+    if (previous && Date.now() - previous.time < 600_000) return Promise.resolve(previous.article);
+    const active = pending.get(ref.url);
+    if (active) return active;
+    const task = read(ref).catch(error => {
+      if (previous) return { ...previous.article, stale: true };
+      throw error;
+    }).finally(() => pending.delete(ref.url));
+    pending.set(ref.url, task);
+    return task;
+  };
+}
+
+// 预览、详情和下载校验共享同一份文章，不缓存附件内容。
+const local = globalThis as typeof globalThis & { dlutArticles?: ReturnType<typeof createArticleReader> };
+export const getArticle = local.dlutArticles ??= createArticleReader(fetch);
+
+export async function downloadAttachment(article: NoticeArticle, id: string, request = fetch) {
+  const file = article.attachments.find(item => item.id === id);
+  if (!file) return new Response("通知中没有此附件。", { status: 404 });
+  const result = await request(file.url, {
+    headers: { Referer: article.url }, redirect: "error", cache: "no-store", signal: AbortSignal.timeout(60_000),
+  });
+  if (!result.ok || !result.body || /text\/html/i.test(result.headers.get("content-type") ?? "")) {
+    await result.body?.cancel();
+    throw new Error("附件不可用");
+  }
+  const filename = encodeURIComponent(file.name).replace(/'/g, "%27");
+  return new Response(result.body, { headers: {
+    "Content-Disposition": `attachment; filename*=UTF-8''${filename}`,
+    "Content-Type": "application/octet-stream",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "private, no-store",
+  } });
+}

@@ -14,7 +14,7 @@ export default function Home() {
     <>
       <h1 className="sr-only">大连理工大学开发区校区工具箱</h1>
       <Services />
-      <section className="surface notice-panel" aria-labelledby="notices">
+      <section className="surface notice-panel" id="notice-board" aria-labelledby="notices">
         <Suspense fallback={
           <>
             <h2 className="section-title" id="notices">最新通知</h2>
