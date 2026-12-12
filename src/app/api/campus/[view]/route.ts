@@ -40,6 +40,6 @@ export async function GET(req: Request, { params }: { params: Promise<{ view: st
     }
     if (cause instanceof SyntaxError) return error("学校服务返回的格式异常，请重新加载。", 502);
     if (cause instanceof Error && cause.name === "TimeoutError") return error("学校服务响应超时，请稍后重试。", 504);
-    return error("无法读取学校数据，请检查校园网连接或打开原站。", 502);
+    return error("暂时无法读取学校数据。", 502);
   }
 }

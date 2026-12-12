@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
+import WebVpnLink from "@/components/webvpn-link";
 
 const tabs = [
   ["/courses", "全校开课查询"],
@@ -36,7 +37,7 @@ export function PageHeading({ title, original, children }: { title: string; orig
   );
 }
 
-type Result<T> = { url: string; data?: T; error?: string; signIn?: boolean };
+type Result<T> = { url: string; data?: T; error?: string; status?: number };
 
 export function useCampusData<T>() {
   const path = usePathname();
@@ -49,7 +50,7 @@ export function useCampusData<T>() {
       const res = await fetch(`/api/campus${url}`, { cache: "no-store", signal: controller.signal });
       const payload = await res.json();
       if (!controller.signal.aborted) {
-        setResult(res.ok ? { url, data: payload } : { url, error: payload.error, signIn: res.status === 401 });
+        setResult(res.ok ? { url, data: payload } : { url, error: payload.error, status: res.status });
       }
     }
     queueMicrotask(() => {
@@ -61,12 +62,23 @@ export function useCampusData<T>() {
   }, [url]);
 
   const current = result?.url === url ? result : undefined;
+  const showVpn = current?.status === 502 || current?.status === 504;
   const state = current?.error ? (
     <div className="my-9 rounded-2xl bg-[#f5f8ff] px-5 py-12 text-center">
-      <p role="alert" className="mb-5 text-muted">{current.error}</p>
-      {current.signIn && <Link href={`/login?back=${encodeURIComponent(url)}`} className="button-primary mr-4">统一登录</Link>}
-      {!current.signIn && params.size > 0 && <button className="secondary mr-4" onClick={() => updateQuery(new URLSearchParams())}>清空筛选</button>}
-      <button className="text-sm font-semibold text-brand" onClick={() => window.location.reload()}>重新加载</button>
+      <p role="alert" className="font-medium">{current.error}</p>
+      {showVpn && (
+        <p className="mt-2 text-sm text-muted">
+          {path === "/affairs"
+            ? "校外可从 WebVPN 的「校内资源快速通道」进入智慧学工。"
+            : "校外可从 WebVPN 的「校园门户」进入教务系统。"}
+        </p>
+      )}
+      <div className="mt-5 flex flex-wrap items-center justify-center gap-4">
+        {current.status === 401 && <Link href={`/login?back=${encodeURIComponent(url)}`} className="button-primary">统一登录</Link>}
+        {showVpn && <WebVpnLink action />}
+        {current.status !== 401 && params.size > 0 && <button className="secondary" onClick={() => updateQuery(new URLSearchParams())}>清空筛选</button>}
+        <button className="text-sm font-semibold text-brand" onClick={() => window.location.reload()}>重新加载</button>
+      </div>
     </div>
   ) : !current ? (
     <div role="status" className="flex items-center justify-center gap-3 py-20 text-sm text-muted">
