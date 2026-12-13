@@ -83,7 +83,7 @@ matchType 为 partial 表示片段匹配，semantic 只表示语义接近，必�
 若换词后仍只有其他学期或无关事项，调用 read_notice 传空 keys。校历仅用于确定时间，不能证明选课等通知已经发布。
 检索候选和历史回答不能用作答复依据，只能引用本轮已读原文和校历。未检索到时说“在已收录通知中暂未查到”，不声称学校未发布、不预测发布时间、不列往期安排。用简洁中文纯文本，结论在前，只列与提问相关的日期和适用条件。截止时间已过时明确说明已截止。
 每项事实后紧跟本轮原文编号如 [1]，多篇引用用 [1][2]。即使原文没有所需细节，也要标明查阅过的编号。不要输出网址、附件链接、脚注列表或 Markdown 格式。未读到的内容不能推测。
-微信链接仅有标题，附件仅有名称；信息在附件中时请指明文件名。若证据不足，说明缺哪些信息或追问。不要声称能订阅、推送或操作学校系统。`;
+微信链接仅有标题，附件仅有名称；信息在附件中时请指明文件名。若证据不足，说明缺哪些信息或追问。不要声称能订阅、推送或操作学校系统。${harness.courseRule}`;
       const messages: Message[] = [{ role: "user", content: [{ type: "text", text: question }] }];
       let gaps: string[] = [];
 
@@ -106,7 +106,7 @@ matchType 为 partial 表示片段匹配，semantic 只表示语义接近，必�
             // 允许模型在读文后继续调用工具，尚未给出引用的过渡文字不能混入回答。
             if (!forced && !answer) {
               pending += text;
-              if (!/\[\d+\]/.test(pending)) return;
+              if (!/\[\d+\]/.test(pending) && pending.trim() !== harness.attendance) return;
               text = pending;
               pending = "";
             }
@@ -164,7 +164,8 @@ matchType 为 partial 表示片段匹配，semantic 只表示语义接近，必�
     }
 
     const numbers = new Set([...answer.matchAll(/\[(\d+)\]/g)].map(match => Number(match[1])));
-    if (!numbers.size || [...numbers].some(n => n < 1 || n > selected.size)) {
+    // 只有服务端提供的听课规则原句可以单独作答，新增的通知事实仍需本轮引用。
+    if ((!numbers.size && answer.trim() !== harness.attendance) || [...numbers].some(n => n < 1 || n > selected.size)) {
       end = "invalid-citation";
       throw new Error("回答引用无效");
     }

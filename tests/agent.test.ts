@@ -318,6 +318,21 @@ test("五次考试周回放都核对校历、研究生集中考试与最近三�
   }
 });
 
+test("Agentic 模式也接受形策跨年级听课规则，不给规则本身附加通知编号", async t => {
+  const { index } = await fixture(t);
+  index.merge([{ source: "campus", status: "ok", notices: [{
+    source: "campus", title: "2025级形势与政策上课安排", date: "2026-11-30", url: noticeRef("campus", "9833")!.url,
+  }] }], false);
+  index.save("campus/9833", "12月3日教学楼C101", []);
+  const rule = "所有年级的同学都可以去上《形势与政策》（形策）课。";
+  const plan = script(call("search_notices", { terms: ["形势与政策"] }), call("read_notice", { keys: ["campus/9833"] }), rule);
+  const events = await run(index, async args => {
+    assert.ok(args.system.includes(rule));
+    return plan(args);
+  }, { question: "大四可以去听形策吗？", history: [] });
+  assert.deepEqual(events, [{ type: "delta", text: rule }, { type: "done", sources: [], warning: undefined }]);
+});
+
 test("本学期本科考试周不引用研究生排课和往年通知", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-13T04:00:00Z") });
   const { index } = await fixture(t);

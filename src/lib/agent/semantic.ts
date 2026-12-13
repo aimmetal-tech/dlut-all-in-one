@@ -86,7 +86,8 @@ export function createHybridSearch(
     if (!date) return literal(normalize(id));
     const [, y, m, d] = date;
     const pattern = new RegExp(`(?<![0-9])${y}[-./年]0?${Number(m)}[-./月]0?${Number(d)}(?![0-9])`);
-    return (text: string) => pattern.test(text);
+    // 课表里班号和日期常用制表符分隔，去空白后两串数字会连在一起。
+    return (text: string, spaced: string) => pattern.test(text) || pattern.test(spaced);
   }));
   const audience = data.origins.audience === "question" && data.audience;
   const accepts: Search["accepts"] = (notice, compact, spaced) => {

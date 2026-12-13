@@ -78,6 +78,40 @@ test("无候选跳过模型，无证据标记跨分片不展示，无效引用�
   await assert.rejects(run("CSP认证", { index, model: stream("没有引文") }), /引用/);
 });
 
+test("形策允许跨年级听课，追问沿用规则，具体排课仍引用原通知", async t => {
+  const index = await fixture(t);
+  const title = "2025级形势与政策上课安排";
+  index.merge([{ source: "campus", status: "ok", notices: [{
+    source: "campus", title, date: "2026-11-30", url: noticeRef("campus", "9833")!.url,
+  }] }], false);
+  index.save("campus/9833", "软智2501-2504\t2026年12月3日\t教学楼C101", []);
+  const rule = "所有年级的同学都可以去上《形势与政策》（形策）课。";
+  const model: Model = async args => {
+    assert.ok(args.system.includes(rule));
+    assert.match(args.system, /考勤.*学分/);
+    return stream(rule)(args);
+  };
+  const direct = await run("2024级可以去听2025级的形策吗？", { index, model });
+  assert.equal(direct.text, rule);
+  assert.deepEqual(direct.done.sources, []);
+  const history = [{ question: "最近一次形策什么时候上？", references: [] }];
+  assert.equal((await run("那大三也能去吗？", { index, model }, history)).text, rule);
+
+  const mixed = await run("大三能上2025级的形势与政策吗？2026年12月3日在哪上？", {
+    index, model: async args => {
+      assert.ok(args.system.includes(rule));
+      assert.match(JSON.stringify(args.messages), /软智2501-2504.*C101/);
+      return stream(rule, "2025级这场在教学楼C101。[1]")(args);
+    },
+  });
+  assert.equal(mixed.done.sources[0].title, title);
+  await assert.rejects(run("形策听课就有学分吗？", { index, model: stream(rule + "可以直接拿学分。") }), /引用/);
+  await assert.rejects(run("换个话题，CSP怎么报名？", { index, model: async args => {
+    assert.ok(!args.system.includes(rule));
+    return stream(rule)(args);
+  } }, history), /引用/);
+});
+
 test("按历史编号查询时只读当前原文及附件，不能使用旧标题或附件地址替代", async t => {
   const index = await fixture(t);
   const reference = { key: "campus/402", title: "历史标题", number: 2, date: "2026-09-01", files: ["旧.pdf"] };

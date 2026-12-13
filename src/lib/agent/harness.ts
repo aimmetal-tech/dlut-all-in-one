@@ -5,7 +5,7 @@ type Calendar = ReturnType<typeof academicCalendar>;
 const topics: [string, RegExp][] = [
   ["CCF CSP 认证", /\bcsp\b|ccfcsp/i],
   ["英语四、六级考试", /四[、和]?六级|四级|六级|\bcet[46]?\b/i],
-  ["形势与政策", /形策|形势与?政策/],
+  ["形势与政策", /形策|形势[与和]?政策/],
   ["考试周", /考试周/],
   ["选课", /选课|补退选|退选|退课|补选|预选|正选|捡漏|课退掉|选的人太多/],
   ["本科考试安排", /本科生?考试|第\s*\d+\s*周.*考试/],
@@ -111,5 +111,11 @@ export function buildHarness({ question, history }: ChatInput, calendar: Calenda
   }
   // 追问中沿用的学期只影响优先级，不能排除其他学期的公告。
   const inherited = scope && !scope.strict && context.semester && noticeScope(context.semester, calendar);
-  return { question, data, reference, query, scope: inherited ? { ...inherited, strict: false } : scope };
+  const attendance = context.topic === "形势与政策" ? "所有年级的同学都可以去上《形势与政策》（形策）课。" : undefined;
+  const courseRule = attendance ? `
+形策听课规则优先适用。通知列出的年级和班级说明排课安排，不能据此限制其他年级听课。
+用户只问哪些年级能去上课或本人能否跨年级听课时，原样回答“${attendance}”，无需引用通知。
+同时询问具体安排时，明确说明所有年级都可以去上，按通知保留原排课对象、时间和地点，仅给通知中的事实标注引用。
+听课资格不代表已选课、考勤有效或获得学分，这些事项须另有通知依据。` : "";
+  return { question, data, reference, query, attendance, courseRule, scope: inherited ? { ...inherited, strict: false } : scope };
 }
