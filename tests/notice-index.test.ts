@@ -14,7 +14,7 @@ async function fixture(t: TestContext) {
     index.close();
     await rm(dir, { recursive: true, force: true });
   });
-  return { index, restart() {
+  return { index, dir, restart() {
     index.close();
     return index = new NoticeIndex(dir);
   } };
@@ -47,9 +47,48 @@ test("相关性第 11 名的分周考试从最新路补回，三路独立排名�
   assert.ok(index.search({ terms: ["考试周"] }).some(h => h.key === "campus/16" && h.ranks.expansion));
 });
 
+test("FTS 按需构建并合并连续变更，只读连接能看到新增、改名、正文和附件更新及撤稿", async t => {
+  const { index, dir } = await fixture(t);
+  const reader = new NoticeIndex(dir, { readOnly: true });
+  const query = (db: NoticeIndex, term: string) => db.search({ terms: [term] }).map(h => h.key);
+  try {
+    assert.equal(index.searchStats, undefined);
+    assert.deepEqual(query(reader, "旧标题"), []);
+    index.merge([{ source: "campus", status: "ok", notices: [notice(1, "旧标题")] }], true);
+    assert.deepEqual(query(index, "旧标题"), ["campus/1"]);
+    assert.deepEqual(query(reader, "旧标题"), ["campus/1"]);
+    const built = index.searchStats;
+    assert.ok(built);
+    index.merge([{ source: "campus", status: "ok", notices: [notice(1, "旧标题")] }], false);
+    query(index, "旧标题");
+    assert.equal(index.searchStats, built);
+    index.merge([{ source: "campus", status: "ok", notices: [notice(1, "新标题"), notice(2, "另一条")] }], true);
+    index.save("campus/1", "首次正文", [{ id: "file", name: "周次.xlsx" }]);
+    index.save("campus/2", "其他正文", []);
+    assert.equal(index.searchStats, built);
+    for (const db of [index, reader]) {
+      assert.deepEqual(query(db, "旧标题"), []);
+      assert.deepEqual(query(db, "新标题"), ["campus/1"]);
+      assert.deepEqual(query(db, "首次正文"), ["campus/1"]);
+      assert.deepEqual(query(db, "周次.xlsx"), ["campus/1"]);
+    }
+    assert.notEqual(index.searchStats, built);
+    index.save("campus/1", "改后内容", []);
+    for (const db of [index, reader]) {
+      assert.deepEqual(query(db, "首次正文"), []);
+      assert.deepEqual(query(db, "周次.xlsx"), []);
+      assert.deepEqual(query(db, "改后内容"), ["campus/1"]);
+    }
+    index.merge([{ source: "campus", status: "ok", notices: [notice(2, "另一条")] }], true);
+    for (const db of [index, reader]) assert.deepEqual(query(db, "新标题"), []);
+  } finally {
+    reader.close();
+  }
+});
+
 test("校园别名双向命中，扩展词遵循栏目与发布日限制，原始关键词排名不变", async t => {
   const { index } = await fixture(t);
-  const notices = ["本科生考试安排", "本科考试安排", "形势与政策", "补选", "退选", "补退选"].map((s, i) => notice(i + 1, s));
+  const notices = ["本科生考试安排", "本科考试安排", "形势与政策", "补选", "退选", "补退选", "研究生招生考试"].map((s, i) => notice(i + 1, s));
   index.merge([{ source: "campus", status: "ok", notices }], true);
   for (const term of ["本科考试", "本科生考试", "本科生考试安排"]) {
     const hits = index.search({ terms: [term] });
@@ -62,7 +101,58 @@ test("校园别名双向命中，扩展词遵循栏目与发布日限制，原�
   assert.equal(index.search({ terms: ["补退选"] })[0].ranks.relevance, 1);
 });
 
-test("中文短词、全角、正文和附件名可检索，多词按覆盖和标题命中排序，日期含首尾", async t => {
+test("BM25 优先完整短语，按实际片段补充召回，不向最新或别名路混入片段", async t => {
+  const { index } = await fixture(t);
+  const notices = [notice(1, "退课名额释放"), notice(2, "选课安排"), notice(3, "退课退课"), notice(4, "时间通知安排")];
+  index.merge([{ source: "campus", status: "ok", notices }], true);
+  index.save("campus/2", "课程介绍。".repeat(55) + "退课后不会立刻释放容量。", []);
+  const hits = index.search({ terms: ["退课名额释放"] });
+  assert.deepEqual(hits.map(h => [h.key, h.matchType]), [["campus/1", "exact"], ["campus/2", "partial"]]);
+  assert.ok(hits.every(h => Number.isFinite(h.bm25) && h.bm25! < 0));
+  assert.deepEqual(hits[1].matchedTerms, ["退课", "释放"]);
+  assert.deepEqual(hits[1].ranks, { relevance: 2 });
+  assert.match(hits[1].snippet, /释放容量/);
+  assert.deepEqual(index.search({ terms: ["考试时间通知安排"] }), []);
+  assert.deepEqual(index.search({ terms: ["退课退课退课"] }).map(h => h.key), ["campus/3"]);
+  assert.equal(index.search({ terms: ["退课名额释放"], from: "2026-12-02", to: "2026-12-02" })[0].key, "campus/2");
+});
+
+test("长词包含标识时须完整命中，数字、缩写、课程代码及 FTS 运算符不做字符级模糊匹配", async t => {
+  const { index } = await fixture(t);
+  const notices = [notice(1, "CCF CSP 认证"), notice(2, "CCSP 考试"), notice(3, "CET 考试"),
+    notice(4, "课程 CS101"), notice(5, "课程 CS1010")];
+  index.merge([{ source: "campus", status: "ok", notices }], true);
+  for (let i = 1; i <= 3; i++) index.save("campus/" + i, "统一报名，个人缴费，时间另行通知。", []);
+  index.save("campus/4", "2026-12-13 123456789，2026年12月13日认证现场报名", []);
+  index.save("campus/5", "2026-12-14 123456788，2026年12月14日第13次认证现场报名", []);
+  const find = (term: string) => index.search({ terms: [term] }).map(h => h.key);
+  assert.deepEqual(find("ＣＳＰ统一缴费截止"), ["campus/1"]);
+  assert.deepEqual(find("CET"), ["campus/3"]);
+  assert.deepEqual(find("CS101"), ["campus/4"]);
+  assert.deepEqual(find("123456789"), ["campus/4"]);
+  assert.deepEqual(find("2026-12-13"), ["campus/4"]);
+  assert.deepEqual(find("2026年12月13日认证报名"), ["campus/4"]);
+  for (const term of ['" OR "CSP', 'CSP*', 'title:CSP', 'NEAR(CET)', '"""', "12345678", "2026-12-1"]) {
+    assert.deepEqual(find(term), []);
+  }
+});
+
+test("相同文档长度下 BM25 权重为标题、附件、正文，同分按日期倒序", async t => {
+  const { index } = await fixture(t);
+  const notices = Array.from({ length: 10 }, (_, i) => notice(i + 1, i === 0 ? "校考" : "事项"));
+  index.merge([{ source: "campus", status: "ok", notices }], true);
+  index.save("campus/1", "计划", []);
+  index.save("campus/2", "", [{ id: "file", name: "校考" }]);
+  index.save("campus/3", "校考", []);
+  index.save("campus/4", "校考", []);
+  const hits = index.search({ terms: ["校考"] });
+  assert.deepEqual(hits.map(h => h.key), ["campus/1", "campus/2", "campus/4", "campus/3"]);
+  assert.ok(hits[0].bm25! < hits[1].bm25! && hits[1].bm25! < hits[2].bm25!);
+  assert.equal(hits[2].bm25, hits[3].bm25);
+  assert.equal(hits[2].ranks.latest, 1);
+});
+
+test("中文短词、全角、正文和附件名可检索，单字按 BM25 排序，日期含首尾", async t => {
   const { index } = await fixture(t);
   assert.deepEqual(index.status(), { partial: true, stale: false });
   const notices = Array.from({ length: 12 }, (_, i) => notice(i + 1, "校区通知"));
@@ -72,7 +162,9 @@ test("中文短词、全角、正文和附件名可检索，多词按覆盖和�
   index.save("courses/3", "报名".repeat(150) + "补选结束时间", []);
   assert.deepEqual(index.search({ terms: ["cCfCsp", "考场", "考场"] }).map(hit => hit.key),
     ["campus/14", "campus/15"]);
-  assert.deepEqual(index.search({ terms: ["考"] }).map(hit => hit.key), ["campus/15", "wechat/entrance-exam", "campus/14"]);
+  const short = index.search({ terms: ["考"] });
+  assert.deepEqual(short.map(hit => hit.key), ["wechat/entrance-exam", "campus/15", "campus/14"]);
+  assert.equal(short[1].ranks.latest, 1);
   assert.deepEqual(index.search({ terms: ["16周"], from: "2026-12-15", to: "2026-12-15" }).map(hit => hit.key), ["campus/15"]);
   assert.equal(index.search({ terms: ["考场"], source: "courses" }).length, 0);
   assert.equal(index.search({ terms: ["%' OR 1=1 --"] }).length, 0);

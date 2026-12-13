@@ -1,0 +1,163 @@
+import { DatabaseSync } from "node:sqlite";
+import type { Notice, Source } from "./feed.ts";
+
+export const normalize = (s: string) => s.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
+
+type Ranks = { relevance?: number; latest?: number; expansion?: number };
+export type NoticeHit = Notice & {
+  key: string;
+  snippet: string;
+  matchedTerms: string[];
+  ranks: Ranks;
+  bm25: number | null;
+  matchType: "exact" | "partial" | "alias" | "latest";
+};
+export type Search = {
+  terms: string[]; source?: Source; from?: string; to?: string;
+  scope?: { strict: boolean; matches: (title: string) => boolean };
+};
+type Row = Notice & { key: string; text: string; attachments: string };
+
+const aliases = {
+  考试周: ["期末考试", "考试安排", "校内本科考试"],
+  本科生考试: ["本科考试"],
+  本科考试: ["本科生考试"],
+  形策: ["形势与政策"],
+  补退选: ["补选", "退选"],
+};
+
+// 每个 Unicode 字符对应一个十六进制位置词。标点也参与短语匹配，输入不能成为 MATCH 语法。
+const tokens = (s: string) => Array.from(s, c => c.codePointAt(0)!.toString(16)).join(" ");
+
+function parts(word: string) {
+  const pairs = new Set<string>();
+  if ((word.match(/\p{Script=Han}/gu)?.length ?? 0) >= 4) {
+    // 先划分通用词边界，防止“时间通知”产生“间通”。两种本科考试写法共用片段，避免匹配“招生考试”。
+    const text = word.replaceAll("本科生考试", "本科考试").replace(/通知|安排|时间|公告|关于|工作|学期|截止/g, " ");
+    for (const [, pair] of text.matchAll(/(?=(\p{Script=Han}{2}))/gu)) pairs.add(pair);
+  }
+  if (pairs.size < 2) return { word, pairs: [], ids: [] };
+  const ids = word.match(/(?:\d{4}年)?\d{1,2}月\d{1,2}日|[a-z0-9]+(?:[-./_:][a-z0-9]+)*/g) ?? [];
+  return { word, pairs: [...pairs], ids };
+}
+
+// 既允许 CCF CSP 与 CCFCSP，又不把 CSP 当作 CCSP、CS101 当作 CS1010。
+function literal(term: string) {
+  const left = /^[a-z0-9]/.test(term) ? "(?<![a-z0-9])" : "";
+  const right = /[a-z0-9]$/.test(term) ? "(?![a-z0-9])" : "";
+  if (!left && !right) return (text: string) => text.includes(term);
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(left + escaped + right);
+  return (text: string, spaced: string) => pattern.test(text) || pattern.test(spaced);
+}
+
+function snippet(text: string, terms: string[]) {
+  const content = text.normalize("NFKC").replace(/\s+/g, " ").trim();
+  if (content.length <= 160) return content;
+  const compact = normalize(content);
+  let offset = 0, best = 0;
+  for (const term of terms) {
+    const at = compact.indexOf(term);
+    if (at < 0) continue;
+    const window = compact.slice(Math.max(0, at - 40), at + 110);
+    const score = terms.filter(t => window.includes(t)).length;
+    if (score > best || (score === best && at < offset)) {
+      offset = at;
+      best = score;
+    }
+  }
+  let position = 0;
+  while (offset > 0 && position < content.length) {
+    if (content[position++] !== " ") offset--;
+  }
+  const start = Math.max(0, position - 40);
+  return (start ? "…" : "") + content.slice(start, start + 160) + (start + 160 < content.length ? "…" : "");
+}
+
+export class NoticeSearch {
+  private db = new DatabaseSync(":memory:");
+  private docs;
+  readonly stats;
+
+  constructor(source: DatabaseSync) {
+    const start = performance.now();
+    this.db.exec("CREATE VIRTUAL TABLE corpus USING fts5(heading, files, body)");
+    const insert = this.db.prepare("INSERT INTO corpus(rowid, heading, files, body) VALUES (?, ?, ?, ?)");
+    const rows = source.prepare("SELECT key, source, title, date, url, text, attachments FROM notices ORDER BY date DESC, key DESC")
+      .all() as Row[];
+    this.db.exec("BEGIN");
+    this.docs = rows.map(({ text, attachments, ...notice }, i) => {
+      const files = (JSON.parse(attachments) as { name: string }[]).map(f => f.name);
+      const heading = normalize(notice.title), body = normalize(text), names = files.map(normalize).join("\n");
+      insert.run(i + 1, tokens(heading), tokens(names), tokens(body));
+      const spaced = [notice.title, text, ...files].map(field => field.normalize("NFKC").toLowerCase()
+        .replace(/\s+/g, " ").replace(/(?<![a-z0-9]) | (?![a-z0-9])/g, "")).join("\n");
+      return { notice, heading, compact: [heading, body, names].join("\n"), spaced, excerpt: [text, ...files].join("\n") };
+    });
+    this.db.exec("COMMIT");
+    const size = this.db.prepare("SELECT page_count * page_size AS bytes FROM pragma_page_count(), pragma_page_size()").get()!;
+    this.stats = { buildMs: performance.now() - start, sqliteBytes: Number(size.bytes) };
+  }
+
+  close() { this.db.close(); }
+
+  search({ terms, source, from, to, scope }: Search): NoticeHit[] {
+    const words = [...new Set(terms.map(normalize).filter(Boolean))];
+    const queries = words.map(parts);
+    const aliasesUsed = [...new Set(words.flatMap(word => Object.entries(aliases).flatMap(([term, variants]) =>
+      word.includes(term) ? variants.map(variant => word.replace(term, variant)) : [])))];
+    const phrases = new Set(queries.flatMap(({ word, pairs, ids }) => [word, ...pairs, ...ids]));
+    const checks = new Map([...phrases, ...aliasesUsed].map(p => [p, literal(p)]));
+    const scores = new Map<number, number>();
+    if (phrases.size) {
+      const match = [...phrases].map(p => `"${tokens(p)}"`).join(" OR ");
+      const rows = this.db.prepare("SELECT rowid, bm25(corpus, 5.0, 2.0, 1.0) AS score FROM corpus WHERE corpus MATCH ?")
+        .all(match) as { rowid: number; score: number }[];
+      for (const row of rows) scores.set(row.rowid, row.score);
+    }
+
+    const candidates = this.docs.flatMap(({ notice, heading, compact, spaced, excerpt }, i) => {
+      if ((source && source !== notice.source) || (from && notice.date < from) || (to && notice.date > to)) return [];
+      const has = (term: string) => checks.get(term)!(compact, spaced);
+      const aliases = aliasesUsed.filter(has);
+      const score = scores.get(i + 1);
+      if (words.length && score === undefined && !aliases.length) return [];
+      const other = scope && !scope.matches(notice.title) ? 1 : 0;
+      if (other && scope?.strict) return [];
+      const exact = words.filter(has);
+      const partial = exact.length ? [] : queries.flatMap(({ pairs, ids }) => {
+        const matched = pairs.filter(has);
+        return matched.length >= 2 && ids.every(has) ? [...matched, ...ids] : [];
+      });
+      if (words.length && !exact.length && !partial.length && !aliases.length) return [];
+      const matchType: NoticeHit["matchType"] = !words.length ? "latest"
+        : exact.length ? "exact" : partial.length ? "partial" : "alias";
+      const ranks: Ranks = {};
+      return [{ notice, excerpt, ranks, other, matchType, matchedTerms: [...new Set([...exact, ...partial, ...aliases])],
+        bm25: exact.length || partial.length ? score! : null,
+        count: aliases.length, titles: aliases.filter(a => heading.includes(a)).length }];
+    });
+
+    // 三路分别截断。初始顺序是发布日期、编号降序，稳定排序保留同分顺序。
+    const merged = new Set<typeof candidates[number]>();
+    function take(lane: keyof Ranks, items: typeof candidates, limit: number) {
+      items.slice(0, limit).forEach((item, i) => {
+        item.ranks[lane] = i + 1;
+        merged.add(item);
+      });
+    }
+    const full = candidates.filter(c => c.matchType === "exact" || c.matchType === "latest");
+    const relevant = candidates.filter(c => c.matchType !== "alias");
+    if (words.length) relevant.sort((a, b) => a.other - b.other ||
+      Number(a.matchType === "partial") - Number(b.matchType === "partial") || a.bm25! - b.bm25!);
+    take("relevance", relevant, 10);
+    take("latest", full, 5);
+    take("expansion", candidates.filter(c => c.count).sort((a, b) =>
+      a.other - b.other || b.count - a.count || b.titles - a.titles), 5);
+    // 保留原词和校园别名的完整命中，再补充只匹配了片段的通知。
+    const weak = (item: typeof candidates[number]) => item.matchType === "partial" && !item.ranks.expansion;
+    return [...merged].sort((a, b) => a.other - b.other || Number(weak(a)) - Number(weak(b)))
+      .map(({ notice, matchedTerms, ranks, matchType, bm25, excerpt }) =>
+        ({ ...notice, matchedTerms, ranks, matchType, bm25, snippet: snippet(excerpt, matchedTerms) }));
+  }
+}

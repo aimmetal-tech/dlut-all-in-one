@@ -2,60 +2,23 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { dataDir } from "../site/paths.ts";
-import { noticePath, sources, type Feed, type Notice, type Source } from "./feed.ts";
+import { noticePath, sources, type Feed, type Notice } from "./feed.ts";
+import { normalize, NoticeSearch, type Search } from "./bm25.ts";
 
-type Ranks = { relevance?: number; latest?: number; expansion?: number };
-export type NoticeHit = Notice & { key: string; snippet: string; matchedTerms: string[]; ranks: Ranks };
+export type { NoticeHit } from "./bm25.ts";
 export type IndexedNotice = Notice & {
   key: string;
   text: string;
   attachments: { id: string; name: string }[];
 };
-type Search = {
-  terms: string[]; source?: Source; from?: string; to?: string;
-  scope?: { strict: boolean; matches: (title: string) => boolean };
-};
 type Row = Omit<IndexedNotice, "attachments"> & { attachments: string };
 
 const day = 86_400_000;
 export const pollInterval = 600_000;
-const normalize = (s: string) => s.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
-const aliases = {
-  考试周: ["期末考试", "考试安排", "校内本科考试"],
-  本科生考试: ["本科考试"],
-  本科考试: ["本科生考试"],
-  形策: ["形势与政策"],
-  补退选: ["补选", "退选"],
-};
-
-function expand(words: Set<string>) {
-  const extra = new Set<string>();
-  for (const word of words) {
-    for (const [term, variants] of Object.entries(aliases)) {
-      if (word.includes(term)) {
-        for (const variant of variants) extra.add(word.replace(term, variant));
-      }
-    }
-  }
-  return extra;
-}
-
-function snippet(text: string, terms: string[]) {
-  const content = text.normalize("NFKC").replace(/\s+/g, " ").trim();
-  if (content.length <= 160) return content;
-  const compact = normalize(content);
-  const matches = terms.map(term => compact.indexOf(term)).filter(i => i >= 0);
-  let offset = matches.length ? Math.min(...matches) : 0;
-  let position = 0;
-  while (offset > 0 && position < content.length) {
-    if (content[position++] !== " ") offset--;
-  }
-  const start = Math.max(0, position - 40);
-  return (start ? "…" : "") + content.slice(start, start + 160) + (start + 160 < content.length ? "…" : "");
-}
 
 export class NoticeIndex {
   private db: DatabaseSync;
+  private cache?: { version: number; engine: NoticeSearch };
 
   constructor(directory: string, { readOnly = false } = {}) {
     if (!readOnly) mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -76,53 +39,23 @@ export class NoticeIndex {
     `);
   }
 
-  close() { this.db.close(); }
-
-  search({ terms, source, from, to, scope }: Search): NoticeHit[] {
-    const words = new Set(terms.map(normalize).filter(Boolean));
-    const extra = expand(words);
-    // 三路共用一次匹配，先按发布日期排序。学期过滤和每路截断都在合并之前完成。
-    const rows = this.db.prepare(`
-      SELECT n.key, source, title, date, url, heading, json_group_array(term.value) matched
-      FROM notices n, json_each(?) term
-      WHERE (? IS NULL OR source = ?) AND date BETWEEN ? AND ?
-        AND (instr(heading, term.value) > 0 OR instr(content, term.value) > 0)
-      GROUP BY n.key ORDER BY date DESC, n.key DESC
-    `).all(JSON.stringify(words.size ? [...new Set([...words, ...extra])] : [""]),
-      source ?? null, source ?? null, from ?? "", to ?? "9999-12-31") as
-      (Notice & { key: string; heading: string; matched: string })[];
-    const candidates = rows.flatMap(({ heading, matched, ...notice }) => {
-      const other = scope && !scope.matches(notice.title) ? 1 : 0;
-      if (other && scope?.strict) return [];
-      const matchedTerms: string[] = words.size ? JSON.parse(matched) : [];
-      const ranks: Ranks = {};
-      return [{ notice, matchedTerms, ranks, heading, other }];
-    });
-    const merged = new Set<typeof candidates[number]>();
-    function rank(lane: keyof Ranks, vocabulary: Set<string>, limit: number) {
-      const ranked = candidates.flatMap(item => {
-        const hits = item.matchedTerms.filter(word => vocabulary.has(word));
-        if (!hits.length && words.size) return [];
-        return [{ item, count: hits.length, titles: hits.filter(word => item.heading.includes(word)).length }];
-      });
-      if (lane !== "latest") ranked.sort((a, b) =>
-        a.item.other - b.item.other || b.count - a.count || b.titles - a.titles);
-      ranked.slice(0, limit).forEach(({ item }, i) => {
-        item.ranks[lane] = i + 1;
-        merged.add(item);
-      });
-    }
-    rank("relevance", words, 10);
-    rank("latest", words, 5);
-    if (extra.size) rank("expansion", extra, 5);
-    const body = this.db.prepare("SELECT text, attachments FROM notices WHERE key=?");
-    return [...merged].sort((a, b) => a.other - b.other).map(({ notice, matchedTerms, ranks }) => {
-      const { text, attachments } = body.get(notice.key) as Pick<Row, "text" | "attachments">;
-      const files: IndexedNotice["attachments"] = JSON.parse(attachments);
-      return { ...notice, matchedTerms, ranks,
-        snippet: snippet([text, ...files.map(file => file.name)].join("\n"), matchedTerms) };
-    });
+  close() {
+    this.cache?.engine.close();
+    this.db.close();
   }
+
+  search(query: Search) {
+    // data_version 只反映其他连接提交的更改，本连接在成功写入后主动失效。
+    const version = Number(this.db.prepare("PRAGMA data_version").get()!.data_version);
+    if (this.cache?.version !== version) {
+      const engine = new NoticeSearch(this.db);
+      this.cache?.engine.close();
+      this.cache = { version, engine };
+    }
+    return this.cache.engine.search(query);
+  }
+
+  get searchStats() { return this.cache?.engine.stats; }
 
   read(key: string): IndexedNotice | undefined {
     const row = this.db.prepare(`SELECT key, source, title, date, url, text, attachments
@@ -162,23 +95,25 @@ export class NoticeIndex {
         stale=excluded.stale, archived=CASE WHEN ? THEN excluded.archived ELSE archived END`);
     const prune = this.db.prepare("DELETE FROM notices WHERE source=? AND key NOT IN (SELECT value FROM json_each(?))");
     const seen = new Set<string>();
+    let changed = 0;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const now = Date.now();
       for (const feed of feeds) {
         const keys = feed.notices.map(({ source, title, date, url }) => {
           const key = noticePath(url)?.slice("/notices/".length) ?? `wechat/${url.split("/").at(-1)}`;
-          upsert.run(key, source, title, date, url, normalize(title));
+          changed += Number(upsert.run(key, source, title, date, url, normalize(title)).changes);
           seen.add(key);
           return key;
         });
         // 只用完整且新鲜的整栏快照判定撤稿，首页滚动和缺页都不能删掉历史数据。
         const complete = archive && feed.status === "ok" && !feed.partial && keys.length > 0;
-        if (complete) prune.run(feed.source, JSON.stringify(keys));
+        if (complete) changed += Number(prune.run(feed.source, JSON.stringify(keys)).changes);
         record.run(feed.source, now, complete ? now : null,
           Number(!!feed.partial || !keys.length), Number(feed.status !== "ok"), Number(archive));
       }
       this.db.exec("COMMIT");
+      if (changed && this.cache) this.cache.version = -1;
       return seen;
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -196,6 +131,7 @@ export class NoticeIndex {
     const content = [text, ...attachments.map(file => file.name)].map(normalize).join("\n");
     this.db.prepare(`UPDATE notices SET text=?, attachments=?, content=?, fetched=?, stale=0 WHERE key=?`)
       .run(text, JSON.stringify(attachments), content, Date.now(), key);
+    if (this.cache) this.cache.version = -1;
   }
 
   markStale(key: string) {
