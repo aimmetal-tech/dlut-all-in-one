@@ -1,0 +1,120 @@
+// 真实问答回放。只读公开通知，题目和答案不写日志，标注不传给模型。
+import { createHash } from "node:crypto";
+import { answerNotices } from "../src/lib/agent/assistant.ts";
+import { createModel, modelConfig } from "../src/lib/agent/model.ts";
+import { localVectors } from "../src/lib/agent/semantic.ts";
+import { ollama } from "../src/lib/notices/embedding.ts";
+import { NoticeIndex } from "../src/lib/notices/index.ts";
+import { dataDir } from "../src/lib/site/paths.ts";
+import { cases, covers, grade, groups } from "./answer-cases.mjs";
+
+const config = modelConfig();
+if (!config) throw new Error("真实回放需要配置对话模型。");
+const model = createModel(config);
+const index = new NoticeIndex(dataDir, { readOnly: true });
+const client = ollama();
+const digest = () => client.digest(AbortSignal.timeout(3000));
+const fingerprint = docs => createHash("sha256").update(JSON.stringify(docs)).digest("hex");
+const history = new Map();
+
+async function run(sample) {
+  const { id, question, parent } = sample;
+  const events = [];
+  let answer = "", references = [], embeddings = 0, done = false, calls = 0;
+  const signal = AbortSignal.timeout(90_000);
+  const vectors = localVectors(index, dataDir, {
+    digest: client.digest,
+    embed(input, abort) { embeddings++; return client.embed(input, abort); },
+  });
+  try {
+    await answerNotices({ question, history: parent && history.has(parent) ? [history.get(parent)] : [] }, {
+      index, vectors, model: args => { calls++; return model(args); }, trace: e => events.push(e),
+    }, signal, event => {
+      if (event.type === "delta") answer += event.text;
+      if (event.type !== "done") return;
+      done = true;
+      references = event.sources.map(({ href, number, title, date, files }) => ({
+        key: href.startsWith("/notices/") ? href.slice(9) : "wechat/" + href.split("/").at(-1),
+        number, title, date, files: files.map(f => f.name),
+      }));
+    });
+  } catch (error) {
+    // 与线上一样，失败的轮次不产生历史。按失败计入分母，不重跑挑选答案。
+    if (!(error instanceof Error) || error instanceof TypeError || error instanceof ReferenceError) throw error;
+  }
+  if (done) history.set(id, { question, references });
+  const { end, ms } = events.at(-1);
+  const searches = events.filter(e => e.hits);
+  const top = k => searches.flatMap(e => e.hits.slice(0, k).map(h => h.key));
+  const read = events.flatMap(e => e.documents?.map(d => d.key) ?? []);
+  const semantic = searches.map(e => e.semantic?.status ?? "reference");
+  const result = { id, end, ms, calls, embeddings, semantic, ids: references.map(r => r.key) };
+  if (!sample.absent) {
+    result.top10 = covers(sample, top(10));
+    result.retrieved = covers(sample, top(20));
+    result.read = covers(sample, read);
+  }
+  if (!done) return { ...result, pass: false, reason: signal.aborted ? "timeout" : "error" };
+  const score = grade(sample, answer, references, end);
+  if (!sample.absent && !score.pass) {
+    if (!result.retrieved) score.reason = "retrieval";
+    else if (!result.read) score.reason = "read";
+  }
+  return { ...result, ...score };
+}
+
+function summarize(rows) {
+  const count = flag => rows.filter(r => r[flag]).length;
+  return { total: rows.length, pass: count("pass"),
+    failed: rows.filter(r => !r.pass).map(r => r.id), rate: +(100 * count("pass") / rows.length).toFixed(2) };
+}
+
+try {
+  const docs = index.vectorDocuments();
+  const hash = fingerprint(docs);
+  const version = await digest();
+  const passages = localVectors(index).snapshot(version);
+  if (index.status().partial || !passages?.length) throw new Error("请等待两个公开栏目和本机向量库同步完毕。");
+  for (const sample of cases) {
+    const targets = sample.sources.flat().map(k => index.read(k));
+    if (targets.some(t => !t) || (sample.file && !targets.some(t => t.attachments.some(f => f.name === sample.file))) ||
+        (sample.absent && docs.some(d => [d.title, d.text, ...d.attachments.map(f => f.name)].some(s => s.includes(sample.absent))))) {
+      throw new Error(sample.id + " 的标注和本机通知不符，请先复核测试集。");
+    }
+  }
+  console.log(JSON.stringify({ model: config.model, documents: docs.length, chunks: passages.length,
+    hash, digest: version, status: index.status(), started: new Date().toISOString() }));
+  const results = [];
+  // 两路限流，追问在前置题结束后才执行，每条链独立。
+  for (const batch of [cases.filter(s => !s.parent), cases.filter(s => s.parent)]) {
+    for (let i = 0; i < batch.length; i += 2) {
+      const rows = await Promise.all(batch.slice(i, i + 2).map(run));
+      for (const r of rows) console.log(JSON.stringify(r));
+      results.push(...rows);
+    }
+  }
+  if (fingerprint(index.vectorDocuments()) !== hash || await digest() !== version) {
+    throw new Error("测试期间通知或模型发生变化，请在同步结束后重新测试。");
+  }
+  const positive = results.filter(r => r.retrieved !== undefined);
+  const times = results.map(r => r.ms).sort((a, b) => a - b);
+  const count = flag => positive.filter(r => r[flag]).length;
+  const summary = {
+    overall: summarize(results), answerable: summarize(positive),
+    groups: Object.fromEntries(Object.entries(groups).map(([id, name]) =>
+      [name, summarize(results.filter(r => r.id.startsWith(id)))])),
+    counts: { top10: count("top10"), retrieved: count("retrieved"), read: count("read"),
+      facts: count("facts"), cited: count("cited") },
+    calls: results.reduce((n, r) => n + r.calls, 0), embeddings: results.reduce((n, r) => n + r.embeddings, 0),
+    maxCalls: Math.max(...results.map(r => r.calls)), maxEmbeddings: Math.max(...results.map(r => r.embeddings)),
+    degraded: results.filter(r => r.semantic.some(s => !["ok", "below-threshold", "reference", "browse", "budget"].includes(s))).length,
+    medianMs: (times[Math.floor((times.length - 1) / 2)] + times[Math.floor(times.length / 2)]) / 2,
+    p95Ms: times[Math.ceil(times.length * 0.95) - 1],
+  };
+  console.log(JSON.stringify(summary));
+  if (summary.maxCalls > 6 || summary.maxEmbeddings > 2 || results.some(r => ["error", "timeout"].includes(r.reason))) {
+    process.exitCode = 1;
+  }
+} finally {
+  index.close();
+}

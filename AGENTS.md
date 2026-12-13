@@ -11,6 +11,7 @@
 |-- .gitattributes               # 部署文件统一 LF 换行
 |-- Dockerfile                   # Node 24 构建和非 root Standalone 运行镜像
 |-- docs/
+|   |-- AGENT-ACCURACY.md        # 固定问答集的实测结果、计分口径和失分分析
 |   |-- DEPLOYMENT.md            # 服务器首次初始化、发布与回滚验收
 |   `-- RESOURCES.md             # 学校服务入口
 |-- scripts/
@@ -18,6 +19,8 @@
 |   |-- notice-samples.mjs       # 三版共用的固定查询、相关通知和指标计算
 |   |-- evaluate-notices.mjs     # 只读对照固定标注集的 V2、BM25 排名和检索耗时
 |   |-- evaluate-semantic.mjs    # 本机向量阈值校准、V3/V4 对照、追问和无关问题
+|   |-- answer-cases.mjs         # 60 道合成问题、原文依据、事实与附件评分规则
+|   |-- evaluate-answers.mjs     # 真实 Agent 回放、检索到引用的逐题统计
 |   |-- replay-notices.mjs       # 真实模型回放、混合检索跟踪、调用次数及引用覆盖
 |   |-- setup-server.sh          # 管理员安装受限 SSH 入口与可信根
 |   |-- dispatch-deploy.sh       # GitHub Runner 通过固定主机密钥传送发布包
@@ -110,6 +113,7 @@
 |   |-- agent-conversation.test.ts # 账号隔离、重启恢复、重答和过期写入
 |   |-- agent-harness.test.ts    # 追问继承、明确更正、引用及附件定位
 |   |-- agent-semantic.test.ts   # 语义融合、过滤、查询预算、降级与无证据保护
+|   |-- agent-accuracy.test.ts   # 题库一致性、日期时间、证据覆盖和无依据判分
 |   |-- agent-model.test.ts      # 模型协议、分片、错误与中断
 |   |-- agent.test.ts            # 学期、考试周回放、补查、调用预算、引用与会话校验
 |   `-- webvpn.test.ts           # 模拟线路切换、网关单点登录及请求隔离
@@ -179,6 +183,8 @@ Harness 从本轮提问、校历及最近 6 轮有效提问与引用元数据组
 本机公开通知和向量库同步完成后运行 `node scripts/evaluate-semantic.mjs`，只需 Ollama。用独立的 8 条相关、12 条无关样本检查相似度阈值。以 2026 年 12 月 13 日为基准，分别对照原有 36 条、24 条口语、6 条追问的 V3 与 V4 排名，检查另外 8 条无关问题及检索耗时。口语和追问直接用原句作检索词，结果衡量召回能力，不代表对话模型作答正确率。
 
 已配置对话模型时运行 `node scripts/replay-notices.mjs`，真实提问 5 次考试周和 1 次 CSP。核验 2026 年秋季集中考试周和近期三份本科分周通知、适用人群、CSP 引用及两类模型调用预算。更换验收学期时同步更新固定标注。调试输出包括公开编号、匹配类型、各路排名、BM25 分值、余弦相似度、RRF 得分、阅读与复用、模型轮数、检索和总耗时、降级及结束原因。两种回放均只读公开资料，不读写账号和会话，不持久化调试记录。模型密钥、账号会话、查询向量及问答正文不得写入日志。日常 `pnpm test` 仍使用本地模拟。
+
+评估最终回答时，在本机两个公开栏目和向量库同步后，配置对话模型并运行 `node scripts/evaluate-answers.mjs`。该命令真实调用对话模型和 Ollama，两题并行，不属于日常离线测试。共 52 道有据问题和 8 道无依据问题，其中 6 道追问使用前置题本次真实返回的引用元数据。每道题只跑一次，出现错误仍计入分母。脚本核对前后通知快照及向量模型摘要，仅输出公开编号、判分、耗时及调用统计。更新题目时先按原文标注支持通知和必答事实，结果及局限见[问答准确率报告](docs/AGENT-ACCURACY.md)。
 
 ## 个人生活 · 门禁
 
