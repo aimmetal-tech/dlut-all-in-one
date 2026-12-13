@@ -7,6 +7,7 @@ import { answerNotices } from "../src/lib/agent/assistant.ts";
 import { academicCalendar, matchesTerm, noticeScope } from "../src/lib/agent/calendar.ts";
 import type { AnswerEvent, ChatInput } from "../src/lib/agent/chat.ts";
 import { ConversationStore } from "../src/lib/agent/conversation.ts";
+import { buildHarness } from "../src/lib/agent/harness.ts";
 import { handleChat } from "../src/lib/agent/http.ts";
 import type { Block, Model } from "../src/lib/agent/model.ts";
 import { createRetrieval, type RetrievalTrace } from "../src/lib/agent/retrieval.ts";
@@ -332,8 +333,10 @@ test("本学期本科考试周不引用研究生排课和往年通知", async t 
 test("工具只返回实际命中的短语，调试信息保留分数、匹配类型和排名，不输出检索词或正文", async t => {
   const { index } = await fixture(t);
   const trace: RetrievalTrace[] = [];
-  const tools = createRetrieval(index, "补退选截止时间", undefined, event => trace.push(event));
-  const result = tools.run({ type: "tool_use", id: "test", name: "search_notices",
+  const now = new Date();
+  const harness = buildHarness({ question: "补退选截止时间", history: [] }, academicCalendar(now), now);
+  const tools = createRetrieval(index, harness, undefined, new AbortController().signal, event => trace.push(event));
+  const result = await tools.run({ type: "tool_use", id: "test", name: "search_notices",
     input: { terms: ["补退选截止时间"] } }, 1);
   assert.equal(result.type, "tool_result");
   const [hit] = JSON.parse(result.content);
@@ -355,8 +358,10 @@ test("考试人群筛选先于排名截断，研究生通知不会挤掉本科�
     source: "campus" as const, title: "研究生考试安排", date: "2026-12-12", url: noticeRef("campus", String(600 + i))!.url,
   }));
   index.merge([{ source: "campus", status: "ok", notices }], false);
-  const tools = createRetrieval(index, "本科考试周", undefined);
-  tools.run({ type: "tool_use", name: "search_notices", id: "one", input: { terms: ["考试安排"] } }, 1);
+  const now = new Date();
+  const harness = buildHarness({ question: "本科考试周", history: [] }, academicCalendar(now), now);
+  const tools = createRetrieval(index, harness, undefined, new AbortController().signal);
+  await tools.run({ type: "tool_use", name: "search_notices", id: "one", input: { terms: ["考试安排"] } }, 1);
   assert.deepEqual([...tools.hits.keys()], ["campus/9923"]);
 });
 

@@ -35,7 +35,7 @@ test("编号来自结构化历史，检索时绑定本轮重新查到的通知�
   const tools = createRetrieval({ search: ({ terms }) => {
     assert.deepEqual(terms, [second.title]);
     return [];
-  }, read: () => assert.fail("未检索到时不能直接读取") }, question, undefined, undefined, harness);
+  }, read: () => assert.fail("未检索到时不能直接读取") }, harness, undefined, new AbortController().signal);
   await tools.run({ type: "tool_use", name: "search_notices", id: "lookup", input: { terms: ["附件"] } }, 1);
   assert.equal(tools.hits.size, 0);
 });

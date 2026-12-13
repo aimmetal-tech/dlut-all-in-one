@@ -3,18 +3,21 @@ import type { Notice, Source } from "./feed.ts";
 
 export const normalize = (s: string) => s.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
 
-type Ranks = { relevance?: number; latest?: number; expansion?: number };
+type Ranks = { relevance?: number; latest?: number; expansion?: number; semantic?: number };
 export type NoticeHit = Notice & {
   key: string;
   snippet: string;
   matchedTerms: string[];
   ranks: Ranks;
   bm25: number | null;
-  matchType: "exact" | "partial" | "alias" | "latest";
+  matchType: "exact" | "partial" | "alias" | "latest" | "semantic";
+  similarity?: number;
+  rrf?: number;
 };
 export type Search = {
   terms: string[]; source?: Source; from?: string; to?: string;
   scope?: { strict: boolean; matches: (title: string) => boolean };
+  accepts?: (notice: Notice, compact: string, spaced: string) => boolean;
 };
 type Row = Notice & { key: string; text: string; attachments: string };
 
@@ -42,7 +45,7 @@ function parts(word: string) {
 }
 
 // 既允许 CCF CSP 与 CCFCSP，又不把 CSP 当作 CCSP、CS101 当作 CS1010。
-function literal(term: string) {
+export function literal(term: string) {
   const left = /^[a-z0-9]/.test(term) ? "(?<![a-z0-9])" : "";
   const right = /[a-z0-9]$/.test(term) ? "(?![a-z0-9])" : "";
   if (!left && !right) return (text: string) => text.includes(term);
@@ -101,7 +104,7 @@ export class NoticeSearch {
 
   close() { this.db.close(); }
 
-  search({ terms, source, from, to, scope }: Search): NoticeHit[] {
+  search({ terms, source, from, to, scope, accepts }: Search): NoticeHit[] {
     const words = [...new Set(terms.map(normalize).filter(Boolean))];
     const queries = words.map(parts);
     const aliasesUsed = [...new Set(words.flatMap(word => Object.entries(aliases).flatMap(([term, variants]) =>
@@ -118,6 +121,7 @@ export class NoticeSearch {
 
     const candidates = this.docs.flatMap(({ notice, heading, compact, spaced, excerpt }, i) => {
       if ((source && source !== notice.source) || (from && notice.date < from) || (to && notice.date > to)) return [];
+      if (accepts && !accepts(notice, compact, spaced)) return [];
       const has = (term: string) => checks.get(term)!(compact, spaced);
       const aliases = aliasesUsed.filter(has);
       const score = scores.get(i + 1);

@@ -58,7 +58,8 @@ export function buildHarness({ question, history }: ChatInput, calendar: Calenda
   for (const k of keys) if (current[k]) origins[k] = "question";
   let previous: string | undefined;
   let references: Reference[] = [];
-  if (!reset.test(question) && (follow.test(question.trim()) || file)) {
+  const paymentFollowUp = /学院帮忙|统一缴费|个人缴费|自己付/.test(question) && /CSP/i.test(history.at(-1)?.question ?? "");
+  if (!reset.test(question) && (follow.test(question.trim()) || file || paymentFollowUp)) {
     for (const prior of history.slice(-historyLimit).reverse()) {
       const known = fields(prior.question, calendar);
       const relevant = number ? prior.references.filter(r => r.number === number) : prior.references;
@@ -85,7 +86,7 @@ export function buildHarness({ question, history }: ChatInput, calendar: Calenda
     origins.topic = "question";
   }
   const period = week(question, now);
-  const identifiers = question.normalize("NFKC").match(/[A-Za-z]{2,}[-_]?\d+[A-Za-z\d]*|第\d+次|\d{4}[-./年]\d{1,2}[-./月]\d{1,2}日?|\b(?:CSP|CET)\b/gi) ?? [];
+  const identifiers = question.normalize("NFKC").match(/[A-Za-z]{2,}[-_]?\d+[A-Za-z\d]*|第\d+次|第\d+周|\d{4}[-./年]\d{1,2}[-./月]\d{1,2}日?|\b(?:CSP|CET)\b/gi) ?? [];
   const reference = (number || file) && references.length === 1 ? references[0] : undefined;
   if (period) origins.period = "calendar";
   if (identifiers.length) origins.identifiers = "question";
@@ -98,8 +99,8 @@ export function buildHarness({ question, history }: ChatInput, calendar: Calenda
     const topic = context.topic ?? terms.slice(0, 3).join("、");
     const values = [question, topic && "事项：" + topic, context.intent && "查询目标：" + context.intent,
       context.semester, context.audience, period, reference?.title, file && reference?.files[file - 1],
-      !context.topic && previous, gaps.length && terms.join("、")];
+      (!context.topic || origins.topic === "history") && previous, gaps.length && terms.join("、")];
     return values.filter(Boolean).join("\n");
   }
-  return { data, reference, query };
+  return { question, data, reference, query };
 }

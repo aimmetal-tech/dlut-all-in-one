@@ -1,11 +1,13 @@
 import type { IndexedNotice, NoticeHit, NoticeIndex } from "../notices/index.ts";
+import type { Search } from "../notices/bm25.ts";
 import type { noticeScope } from "./calendar.ts";
 import type { buildHarness } from "./harness.ts";
 import type { Block, Tool } from "./model.ts";
+import { createHybridSearch, type SemanticBackend, type SemanticStatus } from "./semantic.ts";
 
 export const search: Tool = {
   name: "search_notices",
-  description: "检索校区通知和选课管理的标题、正文及附件名。返回 BM25 相关性、最新、校园别名三路去重后的最多20篇。保留课程代码和缩写，空数组查最新，日期只限制发布日期。",
+  description: "检索校区通知和选课管理的标题、正文及附件名。合并 BM25、最新、校园别名与可用的语义结果，最多20篇。给出简短检索词，保留代码和缩写，空数组查最新，日期只限制发布日期。",
   input_schema: {
     type: "object", required: ["terms"], additionalProperties: false,
     properties: {
@@ -32,7 +34,8 @@ function validDate(value: unknown): value is string | undefined {
 
 type Invocation = Extract<Block, { type: "tool_use" }>;
 export type RetrievalTrace = { round: number; ms: number } & (
-  | { tool: "search_notices"; hits: Pick<NoticeHit, "key" | "ranks" | "bm25" | "matchType">[] }
+  | { tool: "search_notices"; semantic?: SemanticStatus;
+      hits: Pick<NoticeHit, "key" | "ranks" | "bm25" | "matchType" | "rrf" | "similarity">[] }
   | { tool: "read_notice"; documents: { key: string; number: number; reused: boolean }[] }
   | { tool: "search_notices" | "read_notice" | "unknown"; invalid: true }
   | { model: "tools" | "answer" | "forced" }
@@ -43,9 +46,10 @@ type Scope = ReturnType<typeof noticeScope>;
 type Evidence = { article: IndexedNotice; number: number; snippet: string };
 
 export function createRetrieval(
-  index: Pick<NoticeIndex, "search" | "read">, question: string, scope: Scope, trace?: (entry: RetrievalTrace) => void,
-  harness?: ReturnType<typeof buildHarness>,
+  index: Pick<NoticeIndex, "search" | "read">, harness: ReturnType<typeof buildHarness>, scope: Scope,
+  signal: AbortSignal, trace?: (entry: RetrievalTrace) => void, vectors?: SemanticBackend,
 ) {
+  const { question, reference } = harness;
   const hits = new Map<string, NoticeHit>();
   const selected = new Map<string, Evidence>();
   const exam = question.includes("考试周");
@@ -53,6 +57,7 @@ export function createRetrieval(
   const graduate = question.includes("研究生");
   const needUndergrad = undergraduate || !graduate;
   const needGraduate = graduate || !undergraduate;
+  const hybrid = createHybridSearch(index, harness, vectors, signal);
   // 对考试周既要按学期排除旧安排，也要在截断候选前排除不适用的学生类别。
   const searchScope = exam ? {
     strict: true,
@@ -67,7 +72,7 @@ export function createRetrieval(
   let stopped = false;
   let checkedExamWeek = false;
 
-  function run({ name, input, id }: Invocation, round: number): Block {
+  async function run({ name, input, id }: Invocation, round: number): Promise<Block> {
     const start = performance.now();
     const ms = () => Math.round((performance.now() - start) * 100) / 100;
     const result = (data: unknown): Block => ({ type: "tool_result", tool_use_id: id, content: JSON.stringify(data) });
@@ -84,15 +89,15 @@ export function createRetrieval(
           !terms.every(t => typeof t === "string" && t.trim() && t.length <= 64) ||
           (source !== undefined && source !== "campus" && source !== "courses") ||
           !validDate(from) || !validDate(to)) return invalid("请检查关键词、栏目和发布日期。");
-      const reference = harness?.reference;
-      const results = reference
-        ? index.search({ terms: [reference.title], source, from, to, scope: searchScope }).filter(h => h.key === reference.key)
-        : index.search({ terms, source, from, to, scope: searchScope });
+      const query: Search = { terms, source, from, to, scope: searchScope };
+      const { results, semantic } = reference
+        ? { results: index.search({ ...query, terms: [reference.title] }).filter(h => h.key === reference.key), semantic: undefined }
+        : await hybrid(query, gaps());
       searched = true;
       if (terms.length === 1 && terms[0] === "考试周" && !source && !from && !to) checkedExamWeek = true;
       for (const hit of results) hits.set(hit.key, hit);
-      trace?.({ round, ms: ms(), tool: "search_notices",
-        hits: results.map(({ key, ranks, bm25, matchType }) => ({ key, ranks, bm25, matchType })) });
+      trace?.({ round, ms: ms(), tool: "search_notices", semantic,
+        hits: results.map(({ key, ranks, bm25, matchType, similarity, rrf }) => ({ key, ranks, bm25, matchType, similarity, rrf })) });
       return result(results.map(({ key, source, title, date, snippet, matchedTerms, ranks, matchType }) =>
         ({ key, source, title, date, snippet, matchedTerms, ranks, matchType })));
     }

@@ -6,6 +6,7 @@ import { answerNotices, type Assistant } from "./assistant.ts";
 import { questionLimit, type ChatEvent } from "./chat.ts";
 import { conversationStore, type ConversationStore } from "./conversation.ts";
 import { createModel, modelConfig } from "./model.ts";
+import { localVectors } from "./semantic.ts";
 
 const headers = { "Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin" };
 
@@ -13,7 +14,9 @@ const conflict = "对话已在其他页面更新，本次操作未生效。";
 
 function service() {
   const config = modelConfig();
-  return config && { model: createModel(config), index: noticeIndex(), sync: startNoticeSync() };
+  if (!config) return null;
+  const index = noticeIndex();
+  return { model: createModel(config), index, sync: startNoticeSync(), vectors: localVectors(index) };
 }
 
 export async function handleChat(req: Request, store?: SiteStore, connect: () => Assistant | null = service,
