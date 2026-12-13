@@ -1,20 +1,29 @@
 // 仅使用固定公开问题和现有的只读通知库，不经过站点会话或对话持久化接口。
 import { answerNotices } from "../src/lib/agent/assistant.ts";
 import { createModel, modelConfig } from "../src/lib/agent/model.ts";
+import { localVectors } from "../src/lib/agent/semantic.ts";
+import { ollama } from "../src/lib/notices/embedding.ts";
 import { NoticeIndex } from "../src/lib/notices/index.ts";
 import { dataDir } from "../src/lib/site/paths.ts";
+import { weekly } from "./notice-samples.mjs";
 
 const config = modelConfig();
 if (!config) throw new Error("请配置 LLM_API_KEY 和 LLM_BASE_URL。");
 const model = createModel(config);
 const index = new NoticeIndex(dataDir, { readOnly: true });
+const client = ollama();
 
 async function replay(question, scenario) {
   let answer = "";
   let sources = [];
+  let embeddingCalls = 0;
+  const vectors = localVectors(index, dataDir, { digest: client.digest, embed(input, signal) {
+    embeddingCalls++;
+    return client.embed(input, signal);
+  } });
   const trace = [];
   try {
-    await answerNotices({ question, history: [] }, { index, model, trace: event => trace.push(event) },
+    await answerNotices({ question, history: [] }, { index, model, vectors, trace: event => trace.push(event) },
       AbortSignal.timeout(90_000), event => {
         if (event.type === "delta") answer += event.text;
         if (event.type === "done") sources = event.sources;
@@ -24,8 +33,10 @@ async function replay(question, scenario) {
     throw error;
   }
   const citations = sources.map(s => s.href.startsWith("/notices/") ? s.href.slice(9) : "wechat");
-  const searchMs = trace.filter(e => e.tool === "search_notices").reduce((sum, e) => sum + e.ms, 0);
-  const summary = { scenario, ...trace.at(-1), searchMs: +searchMs.toFixed(2), citations };
+  const searches = trace.filter(e => e.tool === "search_notices");
+  const searchMs = searches.reduce((sum, e) => sum + e.ms, 0);
+  const summary = { scenario, ...trace.at(-1), searchMs: +searchMs.toFixed(2), embeddingCalls,
+    semantic: searches.map(e => e.semantic?.status), citations };
   if (scenario.startsWith("exam")) {
     summary.weeks = [...new Set([...answer.matchAll(/第\s*(\d+)\s*周/g)].map(m => Number(m[1])))];
     summary.audiences = ["本科", "研究生"].filter(word => answer.includes(word));
@@ -44,7 +55,10 @@ try {
   const citations = new Set(runs.flatMap(r => r.citations));
   const counts = Object.fromEntries([...citations].map(key => [key, runs.filter(r => r.citations.includes(key)).length]));
   console.log(JSON.stringify({ counts, runs, ordinary }));
-  if ([...runs, ordinary].some(r => r.round > 6 || !r.citations.length)) process.exitCode = 1;
+  const covered = runs.every(r => ["courses/8913", ...weekly].every(key => r.citations.includes(key))
+    && [19, 16, 15, 14].every(week => r.weeks.includes(week)) && r.audiences.length === 2);
+  if (!covered || !ordinary.citations.includes("campus/9773") ||
+      [...runs, ordinary].some(r => r.round > 6 || r.embeddingCalls > 2 || !r.semantic.includes("ok"))) process.exitCode = 1;
 } finally {
   index.close();
 }

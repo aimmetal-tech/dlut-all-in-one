@@ -1,4 +1,4 @@
-import type { academicCalendar } from "./calendar.ts";
+import { noticeScope, semesterLabel, type academicCalendar } from "./calendar.ts";
 import { historyLimit, type ChatInput, type Reference } from "./chat.ts";
 
 type Calendar = ReturnType<typeof academicCalendar>;
@@ -27,9 +27,9 @@ function fields(text: string, calendar: Calendar) {
   const intent = intents.find(([, pattern]) => pattern.test(text))?.[0];
   const ug = /本科/.test(text), grad = /研究生|硕士|博士/.test(text);
   const audience = ug === grad ? undefined : ug ? "本科生" : "研究生";
-  const semester = text.match(/\d{4}[-—~]\d{4}学年(?:第[一二三]学期|[春秋夏]季)?|\d{4}年[春秋夏]季/)?.[0]
-    ?? (/下一?个?学期/.test(text) ? calendar.nextName : /(?:本|这一?个?)学期/.test(text) ? calendar.current?.name : undefined);
-  return { topic, intent, audience, semester };
+  const scope = noticeScope(text, calendar);
+  const semester = scope?.strict ? scope.name : undefined;
+  return { topic, intent, audience, semester, scope };
 }
 
 function ordinal(value: string | undefined) {
@@ -52,7 +52,7 @@ export function buildHarness({ question, history }: ChatInput, calendar: Calenda
   const current = fields(question, calendar);
   const number = ordinal(question.match(/第([一二三四五\d]+)[条篇]/)?.[1]);
   const file = ordinal(question.match(/第([一二三四五六七八九十\d]+)[个份]?附件/)?.[1]);
-  const context = { ...current };
+  const { scope, ...context } = current;
   const origins: Record<string, string> = {};
   const keys = ["topic", "intent", "audience", "semester"] as const;
   for (const k of keys) if (current[k]) origins[k] = "question";
@@ -88,19 +88,28 @@ export function buildHarness({ question, history }: ChatInput, calendar: Calenda
   const period = week(question, now);
   const identifiers = question.normalize("NFKC").match(/[A-Za-z]{2,}[-_]?\d+[A-Za-z\d]*|第\d+次|第\d+周|\d{4}[-./年]\d{1,2}[-./月]\d{1,2}日?|\b(?:CSP|CET)\b/gi) ?? [];
   const reference = (number || file) && references.length === 1 ? references[0] : undefined;
-  if (period) origins.period = "calendar";
+  if (period) origins.period = period.startsWith("第") ? "question" : "calendar";
   if (identifiers.length) origins.identifiers = "question";
   if (references.length) origins.references = "citation";
+  const campus = question.match(/开发区校区|主校区|盘锦校区/)?.[0];
+  origins.campus = campus ? "question" : "service";
   const data = {
-    ...context, campus: "开发区校区", followUp: !!previous, previous, references,
+    ...context, semester: context.semester ? semesterLabel(context.semester) : undefined,
+    campus: campus ?? "开发区校区", followUp: !!previous, previous, references,
     file, number, period, identifiers, origins,
   };
   function query(terms: string[], gaps: string[] = []) {
     const topic = context.topic ?? terms.slice(0, 3).join("、");
     const values = [question, topic && "事项：" + topic, context.intent && "查询目标：" + context.intent,
-      context.semester, context.audience, period, reference?.title, file && reference?.files[file - 1],
-      (!context.topic || origins.topic === "history") && previous, gaps.length && terms.join("、")];
+      context.semester, context.audience, (previous || campus) && data.campus,
+      period, reference?.title ?? (!context.topic && references.length === 1 && references[0].title),
+      file && reference?.files[file - 1],
+      (!context.topic || origins.topic === "history") && previous];
+    const extra = terms.filter(t => !question.includes(t) && !topic.includes(t));
+    if (gaps.length || (context.topic && extra.length)) values.push(extra.join("、"));
     return values.filter(Boolean).join("\n");
   }
-  return { question, data, reference, query };
+  // 追问中沿用的学期只影响优先级，不能排除其他学期的公告。
+  const inherited = scope && !scope.strict && context.semester && noticeScope(context.semester, calendar);
+  return { question, data, reference, query, scope: inherited ? { ...inherited, strict: false } : scope };
 }

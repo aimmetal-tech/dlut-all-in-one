@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { answerNotices } from "../src/lib/agent/assistant.ts";
+import type { AnswerEvent } from "../src/lib/agent/chat.ts";
 import { academicCalendar } from "../src/lib/agent/calendar.ts";
 import { buildHarness } from "../src/lib/agent/harness.ts";
 import { createHybridSearch, fuse, nearest, type SemanticBackend } from "../src/lib/agent/semantic.ts";
@@ -103,4 +105,38 @@ test("向量相似不能覆盖课程代码、考试序号、日期或明确的�
   }, signal);
   const result = await search({ terms: ["考试"] }, []);
   assert.deepEqual(result.results.map(h => h.key), ["campus/0"]);
+});
+
+test("多词查考试周时广义考试安排不能淹没集中考试周及最新三篇通知", async () => {
+  const weekly = Array.from({ length: 10 }, (_, i) => keyword(i + 1));
+  weekly.forEach((h, i) => { h.ranks.latest = 10 - i; h.matchedTerms = ["考试安排"]; });
+  const central = { ...keyword(11), matchedTerms: ["考试周"] };
+  const backend = { ...online, snapshot: () => weekly.map((_, i) => ({
+    article: article(i + 1), text: "分周安排", vector: unit(1),
+  })) };
+  const search = createHybridSearch({ search: () => [...weekly, central] }, context("考试周怎么安排"), backend, signal);
+  const { results } = await search({ terms: ["考试安排", "考试周"] }, []);
+  assert.deepEqual(results.slice(0, 4).map(h => h.key), ["campus/10", "campus/9", "campus/8", central.key]);
+});
+
+test("只有向量候选，未读原文时不展示模型猜测或引用，调试事件不含提问与片段", async () => {
+  const events: AnswerEvent[] = [], trace: unknown[] = [];
+  const question = "图书馆馆际互借要等几天？";
+  let calls = 0;
+  await answerNotices({ question, history: [] }, {
+    index: { hasContent: () => true, status: () => ({ partial: false, stale: false }),
+      search: () => [], read: () => assert.fail("不应读取") },
+    vectors: online, trace: event => trace.push(event),
+    model: async ({ onText }) => {
+      if (!calls++) return [{ type: "tool_use", id: "s", name: "search_notices", input: { terms: ["馆际互借"] } }];
+      onText("错误回答[1]");
+      return [{ type: "text", text: "错误回答[1]" }];
+    },
+  }, signal, event => events.push(event));
+  assert.equal(calls, 2);
+  assert.match(JSON.stringify(trace), /"matchType":"semantic"/);
+  assert.match(JSON.stringify(trace), /no-evidence/);
+  assert.doesNotMatch(JSON.stringify(trace), /馆际互借|原文段落|错误回答|vector/);
+  assert.doesNotMatch(JSON.stringify(events), /错误回答/);
+  assert.deepEqual(events.at(-1), { type: "done", sources: [], warning: undefined });
 });

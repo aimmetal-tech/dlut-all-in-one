@@ -1,6 +1,5 @@
 import type { IndexedNotice, NoticeHit, NoticeIndex } from "../notices/index.ts";
 import type { Search } from "../notices/bm25.ts";
-import type { noticeScope } from "./calendar.ts";
 import type { buildHarness } from "./harness.ts";
 import type { Block, Tool } from "./model.ts";
 import { createHybridSearch, type SemanticBackend, type SemanticStatus } from "./semantic.ts";
@@ -42,14 +41,13 @@ export type RetrievalTrace = { round: number; ms: number } & (
   | { end: "answered" | "budget" | "no-evidence" | "unavailable" | "cancelled" | "invalid-citation" | "error" }
 );
 
-type Scope = ReturnType<typeof noticeScope>;
 type Evidence = { article: IndexedNotice; number: number; snippet: string };
 
 export function createRetrieval(
-  index: Pick<NoticeIndex, "search" | "read">, harness: ReturnType<typeof buildHarness>, scope: Scope,
+  index: Pick<NoticeIndex, "search" | "read">, harness: ReturnType<typeof buildHarness>,
   signal: AbortSignal, trace?: (entry: RetrievalTrace) => void, vectors?: SemanticBackend,
 ) {
-  const { question, reference } = harness;
+  const { question, reference, scope } = harness;
   const hits = new Map<string, NoticeHit>();
   const selected = new Map<string, Evidence>();
   const exam = question.includes("考试周");
@@ -62,7 +60,7 @@ export function createRetrieval(
   const searchScope = exam ? {
     strict: true,
     matches(title: string) {
-      if (scope && !scope.matches(title)) return false;
+      if (scope && (scope.strict || !harness.data.semester) && !scope.matches(title)) return false;
       if (!needUndergrad && title.includes("本科") && !title.includes("研究生")) return false;
       if (!needGraduate && title.includes("研究生") && !title.includes("本科")) return false;
       return true;
@@ -90,8 +88,10 @@ export function createRetrieval(
           (source !== undefined && source !== "campus" && source !== "courses") ||
           !validDate(from) || !validDate(to)) return invalid("请检查关键词、栏目和发布日期。");
       const query: Search = { terms, source, from, to, scope: searchScope };
-      const { results, semantic } = reference
-        ? { results: index.search({ ...query, terms: [reference.title] }).filter(h => h.key === reference.key), semantic: undefined }
+      // 按上一轮的真实编号定位，避免同名标题、标题修订或候选截断指向其他通知。
+      const { results, semantic } = reference || (harness.data.followUp && harness.data.number)
+        ? { results: reference ? index.search({ ...query, terms: [], accepts: n => n.key === reference.key }) : [],
+          semantic: undefined }
         : await hybrid(query, gaps());
       searched = true;
       if (terms.length === 1 && terms[0] === "考试周" && !source && !from && !to) checkedExamWeek = true;

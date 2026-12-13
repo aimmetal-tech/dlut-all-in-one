@@ -19,7 +19,16 @@ test("辅修追问同时补全主题、意图和学期，明确更正或换话�
   assert.equal(harness.data.followUp, true);
   assert.match(harness.query(["辅修"]), /辅修选课.*查询截止时间.*2026-2027.*本科生/s);
   assert.equal(ask("那研究生呢？").data.audience, "研究生");
-  assert.equal(ask("我是说下学期").data.semester, calendar.nextName);
+  assert.equal(harness.scope?.strict, false);
+  const spring = buildHarness({ question: "那去哪儿领乘车证呢？", history: [{
+    question: "辅修课怎么坐车？", references: [{ ...first, title: "2026-2027学年春季学期辅修乘车证安排" }],
+  }] }, calendar, now);
+  assert.equal(spring.scope?.name, calendar.nextName);
+  assert.equal(spring.scope?.strict, false);
+  assert.match(spring.query(["领证"]), /春季学期辅修乘车证安排/);
+  assert.equal(ask("我是说下学期").data.semester?.name, calendar.nextName);
+  assert.deepEqual(harness.data.semester, { name: calendar.current!.name, academicYear: "2026-2027", term: 1, season: "秋季" });
+  assert.match(harness.query(["辅修"]), /开发区校区/);
   assert.equal(ask("那CSP呢？").data.previous, undefined);
   assert.equal(ask("换个话题，报名时间呢？").data.audience, undefined);
   assert.equal(ask("下周有什么考试？").data.period, "2026-12-14至2026-12-20");
@@ -32,10 +41,12 @@ test("编号来自结构化历史，检索时绑定本轮重新查到的通知�
   assert.equal(harness.reference?.key, second.key);
   assert.equal(ask("第二个附件是什么？").reference?.key, first.key);
   assert.match(ask("第二个附件是什么？").query(["附件"]), /指南.pdf/);
-  const tools = createRetrieval({ search: ({ terms }) => {
-    assert.deepEqual(terms, [second.title]);
+  const tools = createRetrieval({ search: ({ accepts }) => {
+    const current = { ...second, title: "已修订标题", source: "campus" as const, url: "" };
+    assert.ok(accepts!(current, "", ""));
+    assert.ok(!accepts!({ ...current, key: first.key }, "", ""));
     return [];
-  }, read: () => assert.fail("未检索到时不能直接读取") }, harness, undefined, new AbortController().signal);
+  }, read: () => assert.fail("未检索到时不能直接读取") }, harness, new AbortController().signal);
   await tools.run({ type: "tool_use", name: "search_notices", id: "lookup", input: { terms: ["附件"] } }, 1);
   assert.equal(tools.hits.size, 0);
 });

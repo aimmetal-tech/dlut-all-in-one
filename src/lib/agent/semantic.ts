@@ -58,7 +58,7 @@ export function nearest(passages: Passage[], vector: Float32Array, search: Searc
     || b.date.localeCompare(a.date) || b.key.localeCompare(a.key)).slice(0, 10);
 }
 
-export function fuse(lexical: NoticeHit[], semantic: NoticeHit[], latest: boolean, scope: Search["scope"]) {
+export function fuse(lexical: NoticeHit[], semantic: NoticeHit[], latest: boolean, scope: Search["scope"], topic?: string) {
   if (!semantic.length) return lexical;
   const merged = new Map<string, NoticeHit>();
   lexical.forEach((h, i) => merged.set(h.key, { ...h, rrf: 1 / (61 + i) }));
@@ -69,8 +69,10 @@ export function fuse(lexical: NoticeHit[], semantic: NoticeHit[], latest: boolea
       rrf: (existing?.rrf ?? 0) + 1 / (61 + i), snippet: hit.snippet,
     });
   });
-  // 同分保持原始顺序。显式查最新时，给最新三条原词命中保留位置。
-  const priority = (hit: NoticeHit) => latest && (hit.ranks.latest ?? Infinity) <= 3 ? hit.ranks.latest! : 4;
+  // 多词补查时，宽泛的扩展词可能挤走唯一完整命中用户原始事项的通知。
+  const direct = topic && lexical.find(h => h.matchType === "exact" && h.matchedTerms.includes(topic));
+  const priority = (hit: NoticeHit) => latest && (hit.ranks.latest ?? Infinity) <= 3
+    ? hit.ranks.latest! : direct && hit.key === direct.key ? 4 : 5;
   const other = (hit: NoticeHit) => scope && !scope.matches(hit.title) ? 1 : 0;
   return [...merged.values()].sort((a, b) => other(a) - other(b) || priority(a) - priority(b) || b.rrf! - a.rrf!).slice(0, 20);
 }
@@ -94,7 +96,8 @@ export function createHybridSearch(
     if (audience === "研究生" && /本科/.test(notice.title) && !/研究生/.test(notice.title)) return false;
     return identifiers.every(matches => matches(notice.date + "\n" + compact, spaced));
   };
-  const latest = /最近|最新|近期|刚发布/.test(harness.question);
+  const latest = /最近|最新|近期|刚发布|考试周/.test(harness.question);
+  const topic = data.topic && normalize(harness.question).includes(normalize(data.topic)) ? normalize(data.topic) : undefined;
   let unavailable: string | undefined;
   return async function search(input: Search, gaps: string[]) {
     signal.throwIfAborted();
@@ -126,7 +129,7 @@ export function createHybridSearch(
         return accepts(article, normalize(raw), raw);
       });
       const semantic = nearest(eligible, vector, filtered);
-      return { results: fuse(lexical, semantic, latest, input.scope),
+      return { results: fuse(lexical, semantic, latest, input.scope, input.terms.length > 1 ? topic : undefined),
         semantic: { status: semantic.length ? "ok" : "below-threshold", reused, ms: elapsed() } };
     } catch (error) {
       signal.throwIfAborted();

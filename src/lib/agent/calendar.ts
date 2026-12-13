@@ -52,13 +52,33 @@ export function matchesTerm(title: string, term: string) {
     season ? term.includes(season) : term.includes(year) && (!semester || term.includes(semester)));
 }
 
+// 将“2026年春季”和“2025-2026学年第二学期”解析为同一学期，不推算校历外的起止日期。
+export function semesterLabel(text: string) {
+  const match = /(\d{4})-(\d{4})学年(?:第([一二三])学期|([春秋夏])季)?|(\d{4})年([春秋夏])季/
+    .exec(text.normalize("NFKC").replace(/\s/g, "").replace(/[—–~]/g, "-"));
+  if (!match) return;
+  const [, from, to, number, label, year, season] = match;
+  const term = number ? "一二三".indexOf(number) + 1 : label || season ? "秋春夏".indexOf(label || season) + 1 : undefined;
+  const start = from ? Number(from) : Number(year) - Number(term !== 1);
+  const academicYear = from ? from + "-" + to : start + "-" + (start + 1);
+  if (!term) return { academicYear, name: academicYear + "学年" };
+  const part = "秋春夏"[term - 1] + "季";
+  const name = academicYear + "学年第" + "一二三"[term - 1] + "学期（" + (start + Number(term !== 1)) + "年" + part + "）";
+  return { academicYear, term, season: part, name };
+}
+
 export function noticeScope(question: string, calendar: ReturnType<typeof academicCalendar>) {
   const current = /(?:本|这一?个?)学期/.test(question);
   const next = /下一?个?学期/.test(question);
   if ((current && next) || /往年|往期|以往|历年|去年|前年|历史|参考|对比|比较|上一?个?学期|上学年/.test(question)) return;
-  const name = next ? calendar.nextName : calendar.current?.name;
+  const explicit = semesterLabel(question);
+  const name = explicit?.name ?? (next ? calendar.nextName : calendar.current?.name);
   if (!name) return;
-  const explicit = /\d{4}\s*[-~—–～]\s*\d{4}学年|\d{4}年[春秋夏]季/.test(question);
-  if (explicit && !matchesTerm(question, name)) return;
-  return { name, strict: current || next || explicit, matches: (title: string) => matchesTerm(title, name) };
+  if (explicit && !explicit.term) {
+    return { name, strict: true, matches(title: string) {
+      const label = semesterLabel(title);
+      return !label || label.academicYear === explicit.academicYear;
+    } };
+  }
+  return { name, strict: current || next || !!explicit, matches: (title: string) => matchesTerm(title, name) };
 }

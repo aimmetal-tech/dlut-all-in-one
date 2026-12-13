@@ -17,7 +17,7 @@ export type NoticeHit = Notice & {
 export type Search = {
   terms: string[]; source?: Source; from?: string; to?: string;
   scope?: { strict: boolean; matches: (title: string) => boolean };
-  accepts?: (notice: Notice, compact: string, spaced: string) => boolean;
+  accepts?: (notice: Notice & { key: string }, compact: string, spaced: string) => boolean;
 };
 type Row = Notice & { key: string; text: string; attachments: string };
 

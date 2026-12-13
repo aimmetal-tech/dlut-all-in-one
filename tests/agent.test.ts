@@ -116,6 +116,12 @@ test("截断前按标题筛选本学期，未指定时优先适用学期，比�
   for (const question of ["往年选课", "本学期与上学期选课对比", "2025-2026学年第一学期选课"]) {
     assert.equal(search(question)[0].title, title);
   }
+  const previous = noticeScope("2026年春季选课", calendar)!;
+  assert.equal(previous.strict, true);
+  assert.equal(previous.matches("2025-2026学年第二学期选课"), true);
+  assert.equal(previous.matches("2026年秋季选课"), false);
+  assert.equal(previous.matches("本科生选课通知"), true);
+  assert.equal(noticeScope("2025-2026学年选课", calendar)!.matches("2026年春季选课"), true);
 });
 
 test("标题核对同时识别学年与自然年，保留未注明学期和仅含年级的通知", () => {
@@ -335,7 +341,7 @@ test("工具只返回实际命中的短语，调试信息保留分数、匹配�
   const trace: RetrievalTrace[] = [];
   const now = new Date();
   const harness = buildHarness({ question: "补退选截止时间", history: [] }, academicCalendar(now), now);
-  const tools = createRetrieval(index, harness, undefined, new AbortController().signal, event => trace.push(event));
+  const tools = createRetrieval(index, harness, new AbortController().signal, event => trace.push(event));
   const result = await tools.run({ type: "tool_use", id: "test", name: "search_notices",
     input: { terms: ["补退选截止时间"] } }, 1);
   assert.equal(result.type, "tool_result");
@@ -360,7 +366,7 @@ test("考试人群筛选先于排名截断，研究生通知不会挤掉本科�
   index.merge([{ source: "campus", status: "ok", notices }], false);
   const now = new Date();
   const harness = buildHarness({ question: "本科考试周", history: [] }, academicCalendar(now), now);
-  const tools = createRetrieval(index, harness, undefined, new AbortController().signal);
+  const tools = createRetrieval(index, harness, new AbortController().signal);
   await tools.run({ type: "tool_use", name: "search_notices", id: "one", input: { terms: ["考试安排"] } }, 1);
   assert.deepEqual([...tools.hits.keys()], ["campus/9923"]);
 });
