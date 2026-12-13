@@ -63,6 +63,12 @@ export class NoticeIndex {
     if (row) return { ...row, attachments: JSON.parse(row.attachments) };
   }
 
+  vectorDocuments(): IndexedNotice[] {
+    const rows = this.db.prepare(`SELECT key, source, title, date, url, text, attachments FROM notices
+      WHERE (stale=0 AND fetched IS NOT NULL) OR key LIKE 'wechat/%' ORDER BY date DESC, key DESC`).all() as Row[];
+    return rows.map(row => ({ ...row, attachments: JSON.parse(row.attachments) }));
+  }
+
   hasContent() {
     return !!this.db.prepare("SELECT 1 FROM notices WHERE fetched IS NOT NULL OR key LIKE 'wechat/%' LIMIT 1").get();
   }

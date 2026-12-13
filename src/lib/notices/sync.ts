@@ -2,6 +2,7 @@ import { getArticle, type NoticeNode } from "./article.ts";
 import { noticeRef } from "./feed.ts";
 import { noticeIndex, pollInterval, type NoticeIndex } from "./index.ts";
 import { getFeeds, getNoticeArchive } from "./server.ts";
+import { updateVectors } from "./vectors.ts";
 
 function plainText(node: NoticeNode): string {
   if (typeof node === "string") return node.replace(/\s+/g, " ");
@@ -73,12 +74,13 @@ const local = globalThis as typeof globalThis & {
 };
 export function startNoticeSync() {
   if (local.dlutNoticeTimer || local.dlutNoticeTask) return local.dlutNoticeTask;
-  const sync = createNoticeSync(noticeIndex());
+  const index = noticeIndex();
+  const sync = createNoticeSync(index);
   // 首页缓存从收到响应起算，若按请求发起时间轮询会隔一轮才更新。
   function run() {
     const task = sync(() => {
       local.dlutNoticeTimer = setTimeout(run, pollInterval).unref();
-    }).catch(error => console.warn("公开通知索引同步失败", error)).finally(() => {
+    }).then(() => { void updateVectors(index); }).catch(error => console.warn("公开通知索引同步失败", error)).finally(() => {
       if (local.dlutNoticeTask === task) local.dlutNoticeTask = undefined;
     });
     local.dlutNoticeTask = task;

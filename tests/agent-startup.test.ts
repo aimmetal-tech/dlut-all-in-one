@@ -11,6 +11,7 @@ test("跳过启动钩子时，直接提问也会补启动一次同步，等正�
   });
   let pages = 0, articles = 0, requests = 0;
   t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url === "http://127.0.0.1:11434/api/tags") throw new TypeError("本机未启动 Ollama");
     if (url.startsWith("https://model.invalid/")) {
       requests++;
       const blocks = [
