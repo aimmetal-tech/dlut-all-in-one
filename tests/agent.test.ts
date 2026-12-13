@@ -134,7 +134,7 @@ test("下学期选课按校历定位到下一年春季，只有往年通知时�
     url: noticeRef("courses", "7733")!.url,
   }] }], false);
   index.save("courses/7733", "补退选于2026年3月16日结束。", []);
-  // 重放历史中存在错误答案时，模型仍选中往年春季通知的情况。
+  // 即使模型主动选中往年春季通知，也不能用它回答下学期的问题。
   const model = script(call("search_notices", { terms: ["选课"] }), call("read_notice", { keys: ["courses/7733"] }),
     "下学期选课已结束。[1]");
   const events = await run(index, args => {
@@ -143,7 +143,7 @@ test("下学期选课按校历定位到下一年春季，只有往年通知时�
     assert.match(args.system, /下学期.*2026-2027学年第二学期（2027年春季）/);
     assert.match(args.system, /2027-02-22/);
     return model(args);
-  }, { question: "现在有没有下个学期选课的消息？", history: [{ question: "选课呢？", answer: "下学期是2025-2026学年春季学期。" }] });
+  }, { question: "现在有没有下个学期选课的消息？", history: [{ question: "选课呢？", references: [] }] });
   assert.match(JSON.stringify(events), /2027年春季/);
   assert.doesNotMatch(JSON.stringify(events), /2025-2026|3月16日|7733/);
 });
@@ -207,11 +207,14 @@ test("追问携带历史，按本轮结果生成微信原文与已核实的附�
   const model = script(call("search_notices", { terms: ["考试", "研考"] }),
     call("read_notice", { keys: ["campus/9923", "wechat/demo"] }), "查看附件 [1] 和微信原文 [2]");
   const events = await run(index, args => {
-    if (args.messages.length === 3) assert.deepEqual(args.choice, { type: "tool", name: "search_notices" });
-    assert.equal(args.messages[1].role, "assistant");
-    assert.deepEqual(args.messages[1].content, [{ type: "text", text: "有考试安排（历史引用3）和研考提醒（历史引用4）" }]);
+    if (args.messages.length === 1) assert.deepEqual(args.choice, { type: "tool", name: "search_notices" });
+    assert.match(args.system, /"previous":"考试通知"/);
+    assert.match(args.system, /"number":4/);
     return model(args);
-  }, { question: "这两条通知有附件吗", history: [{ question: "考试通知", answer: "有考试安排[3]和研考提醒[4]" }] });
+  }, { question: "这两条通知有附件吗", history: [{ question: "考试通知", references: [
+    { key: "campus/9923", title: "考试安排", number: 3, date: "2026-12-09", files: ["16周.xlsx"] },
+    { key: "wechat/entrance-exam", title: "研考提醒", number: 4, date: "2026-11-30", files: [] },
+  ] }] });
   const done = events.at(-1)!;
   assert.equal(done.type, "done");
   assert.deepEqual(done.sources[0].files, [{ name: "16周.xlsx", href: "/api/notices/campus/9923?file=abc-16" }]);
@@ -466,7 +469,7 @@ test("登录后恢复已提交问答，追问使用服务端引用，旧页面�
   const follow = reply();
   let context = "";
   const next = await execute(request(token, { question: "第一条呢？", revision: 1 }), async args => {
-    context = JSON.stringify(args.messages[1]);
+    context = args.system;
     return follow(args);
   });
   assert.match(await next.text(), /"revision":2/);

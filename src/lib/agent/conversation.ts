@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { dataDir } from "../site/paths.ts";
-import { historyLimit, type Exchange, type SavedTurn } from "./chat.ts";
+import { historyLimit, type ChatInput, type SavedTurn } from "./chat.ts";
 
 export class ConversationStore {
   private db: DatabaseSync;
@@ -41,13 +41,16 @@ export class ConversationStore {
     return this.snapshot(userId, -1);
   }
 
-  context(userId: string, revision: number, retry: boolean): Exchange[] | null {
+  context(userId: string, revision: number, retry: boolean): ChatInput["history"] | null {
     const current = this.snapshot(userId, historyLimit + Number(retry));
     if (current.revision !== revision || (retry && !current.turns.length)) return null;
     if (retry) current.turns.pop();
-    return current.turns.map(({ question, answer, sources }) => ({
+    return current.turns.map(({ question, sources }) => ({
       question,
-      answer: [answer, ...sources.map(s => `[${s.number}] ${s.date} ${s.title}`)].join("\n").slice(0, 8000),
+      references: sources.map(({ href, number, title, date, files }) => ({
+        key: href.startsWith("/notices/") ? href.slice(9) : `wechat/${href.split("/").at(-1)}`,
+        number, title, date, files: files.map(f => f.name),
+      })),
     }));
   }
 

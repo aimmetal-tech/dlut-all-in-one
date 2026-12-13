@@ -1,5 +1,6 @@
 import type { IndexedNotice, NoticeHit, NoticeIndex } from "../notices/index.ts";
 import type { noticeScope } from "./calendar.ts";
+import type { buildHarness } from "./harness.ts";
 import type { Block, Tool } from "./model.ts";
 
 export const search: Tool = {
@@ -43,6 +44,7 @@ type Evidence = { article: IndexedNotice; number: number; snippet: string };
 
 export function createRetrieval(
   index: Pick<NoticeIndex, "search" | "read">, question: string, scope: Scope, trace?: (entry: RetrievalTrace) => void,
+  harness?: ReturnType<typeof buildHarness>,
 ) {
   const hits = new Map<string, NoticeHit>();
   const selected = new Map<string, Evidence>();
@@ -82,7 +84,10 @@ export function createRetrieval(
           !terms.every(t => typeof t === "string" && t.trim() && t.length <= 64) ||
           (source !== undefined && source !== "campus" && source !== "courses") ||
           !validDate(from) || !validDate(to)) return invalid("请检查关键词、栏目和发布日期。");
-      const results = index.search({ terms, source, from, to, scope: searchScope });
+      const reference = harness?.reference;
+      const results = reference
+        ? index.search({ terms: [reference.title], source, from, to, scope: searchScope }).filter(h => h.key === reference.key)
+        : index.search({ terms, source, from, to, scope: searchScope });
       searched = true;
       if (terms.length === 1 && terms[0] === "考试周" && !source && !from && !to) checkedExamWeek = true;
       for (const hit of results) hits.set(hit.key, hit);

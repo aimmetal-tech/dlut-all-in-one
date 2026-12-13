@@ -44,14 +44,15 @@ test("重开数据库仍能恢复全部问答、引用、附件及提示，不�
   const other = open();
   assert.deepEqual(other.read("a"), { revision: 1, turns: [exam] });
   assert.deepEqual(other.context("a", 1, false), [
-    { question: exam.question, answer: "见附件 [2]。\n[2] 2026-12-09 第16周考试安排" },
+    { question: exam.question, references: [{ number: 2, title: "第16周考试安排", date: "2026-12-09",
+      files: ["16周.xlsx"], key: "campus/9923" }] },
   ]);
-  assert.deepEqual(other.context("b", 1, false), [{ question: "选课", answer: "预选" }]);
+  assert.deepEqual(other.context("b", 1, false), [{ question: "选课", references: [] }]);
   assert.equal(other.reset("b", 1), 2);
   assert.deepEqual(other.read("a").turns, [exam]);
 });
 
-test("完整记录与六轮模型窗口分离，重答先排除末轮，限制上下文长度", async t => {
+test("完整记录与六轮提问窗口分离，重答先排除末轮，不透传历史答案", async t => {
   const db = (await fixture(t)).open();
   const turns = Array.from({ length: 8 }, (_, i) => ({
     question: String(i), answer: i === 7 ? "答".repeat(8001) : "答", sources: [],
@@ -60,7 +61,7 @@ test("完整记录与六轮模型窗口分离，重答先排除末轮，限制�
   assert.deepEqual(db.read("a"), { revision: 8, turns });
   const history = db.context("a", 8, false)!;
   assert.deepEqual(history.map(t => t.question), ["2", "3", "4", "5", "6", "7"]);
-  assert.equal(history.at(-1)!.answer.length, 8000);
+  assert.equal("answer" in history.at(-1)!, false);
   assert.deepEqual(db.context("a", 8, true)?.map(t => t.question), ["1", "2", "3", "4", "5", "6"]);
   assert.equal(db.save("a", 8, exam, true), null);
   const replacement = { ...turns[7], answer: "新回答" };
