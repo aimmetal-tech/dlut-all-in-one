@@ -73,13 +73,26 @@ export function fuse(lexical: NoticeHit[], semantic: NoticeHit[], latest: boolea
   return [...merged.values()].sort((a, b) => other(a) - other(b) || priority(a) - priority(b) || b.rrf! - a.rrf!).slice(0, 20);
 }
 
+// 只有活动日期的考试通知也可以命中。若有明确考试日期，不能把准考证打印、报名日期当作考试日。
+function examInWeek(text: string, published: string, start: string, end: string) {
+  const normalized = text.replace(/(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?!\d)/g, "$1年$2月$3日");
+  const dates = [...normalized.matchAll(/(考试(?:时间|日期|将于|定于|安排在)(?:为|是)?[:\s]*)?(?<!\d)(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日/g)];
+  const explicit = dates.filter(([, event]) => event);
+  return (explicit.length ? explicit : dates).some(([, , year, month, day]) => {
+    // 十二月可提前发布次年一月的考试，活动日期可能省去年份。
+    const nextYear = published.slice(5, 7) === "12" && Number(month) === 1;
+    const date = [year || Number(published.slice(0, 4)) + Number(nextYear), month.padStart(2, "0"), day.padStart(2, "0")].join("-");
+    return start <= date && date <= end;
+  });
+}
+
 export function createHybridSearch(
   index: Pick<NoticeIndex, "search">, harness: ReturnType<typeof buildHarness>,
   backend: SemanticBackend | undefined, signal: AbortSignal,
   identifierGroups?: string[][],
 ) {
   const cache = new Map<string, Promise<Encoded>>();
-  const { data } = harness;
+  const { data, weeklyExam } = harness;
   const groups = identifierGroups ?? data.identifiers.map(id => [id]);
   const identifiers = groups.map(group => group.map(id => {
     const date = /^(\d{4})[-./年](\d{1,2})[-./月](\d{1,2})日?$/.exec(id);
@@ -93,6 +106,12 @@ export function createHybridSearch(
   const accepts: Search["accepts"] = (notice, compact, spaced) => {
     if (audience === "本科生" && /研究生/.test(notice.title) && !/本科/.test(notice.title)) return false;
     if (audience === "研究生" && /本科/.test(notice.title) && !/研究生/.test(notice.title)) return false;
+    if (weeklyExam) {
+      // 同周的上课、封楼等通知不能代替考试安排。活动日从通知内容取，不能用发布日期代替。
+      const { label, start, end } = weeklyExam;
+      if (!/考试|考场|补考|缓考/.test(notice.title) && !compact.includes(label + "为考试周")) return false;
+      if (!compact.includes(label) && !examInWeek(spaced, notice.date, start, end)) return false;
+    }
     return identifiers.every(group => group.some(matches => matches(notice.date + "\n" + compact, spaced)));
   };
   const latest = /最近|最新|近期|刚发布|考试周/.test(harness.question);
@@ -100,10 +119,10 @@ export function createHybridSearch(
   let unavailable: string | undefined;
   return async function search(input: Search, gaps: string[]) {
     signal.throwIfAborted();
-    const filtered = audience || identifiers.length ? { ...input, accepts } : input;
+    const filtered = audience || identifiers.length || weeklyExam ? { ...input, accepts } : input;
     const start = performance.now();
     // 单轮检索在纯关键词模式下也要遵守原问题的编号和对象约束。
-    const fallback = identifierGroups ? filtered : input;
+    const fallback = identifierGroups || weeklyExam ? filtered : input;
     const skip = (status: string) => ({ results: index.search(fallback), semantic: { status, reused: false, ms: 0 } });
     if (!backend) return skip("disabled");
     if (unavailable) return skip(unavailable);
@@ -125,7 +144,7 @@ export function createHybridSearch(
       const passages = backend.snapshot(digest);
       if (!passages?.length) throw new EmbeddingError("not-ready");
       const eligible = !filtered.accepts ? passages : passages.filter(({ article }) => {
-        const raw = [article.title, article.date, article.text, ...article.attachments.map(a => a.name)].join("\n")
+        const raw = [article.title, article.text, ...article.attachments.map(a => a.name)].join("\n")
           .normalize("NFKC").toLowerCase();
         return accepts(article, normalize(raw), raw);
       });

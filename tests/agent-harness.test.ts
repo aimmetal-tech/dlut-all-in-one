@@ -11,6 +11,37 @@ const second = { number: 2, key: "campus/9923", title: "第16周本科考试", f
 const previous = { question: "这学期本科生补退选什么时候结束？", references: [first] };
 const ask = (question: string) => buildHarness({ question, history: [previous] }, calendar, now);
 
+test("相对周按北京时间和目标周校历定位，跨年、假期和换学期不串周", () => {
+  const at = (iso: string, question: string) => {
+    const day = new Date(iso);
+    return buildHarness({ question, history: [] }, academicCalendar(day), day);
+  };
+  const sunday = "2026-12-13T15:59:59Z";
+  for (const [word, week] of [["上周", 14], ["本周", 15], ["这周", 15], ["下周", 16]] as const) {
+    const h = at(sunday, word + "的考试安排");
+    assert.equal(h.data.week, week);
+    assert.equal(h.data.origins.week, "calendar");
+    assert.equal(h.data.topic, "考试安排");
+    assert.ok(h.query(["考试安排"]).includes(`第${week}周`));
+  }
+  assert.equal(at("2026-12-13T16:00:00Z", "本周考试").data.week, 16);
+  assert.equal(at("2026-12-27T08:00:00Z", "下周考试").data.period, "2026-12-28至2027-01-03");
+  assert.equal(at("2027-01-01T08:00:00Z", "下周考试").data.week, 19);
+  for (const date of ["2027-01-10", "2027-07-18", "2027-09-05"]) {
+    const vacation = at(date, "下周考试");
+    assert.ok(vacation.data.period);
+    assert.equal(vacation.data.week, undefined);
+    assert.equal(vacation.weekTerm, undefined);
+  }
+  const spring = at("2027-02-21", "下周考试");
+  assert.equal(spring.data.week, 1);
+  assert.equal(spring.data.semester?.term, 2);
+  assert.equal(spring.scope?.matches("2026年秋季第1周考试"), false);
+  assert.equal(at("2027-06-20", "下周考试").data.semester?.term, 3);
+  assert.equal(at("2027-06-21", "上周考试").data.week, 17);
+  assert.equal(at(sunday, "本周和下周的考试对比").weekTerm, undefined);
+});
+
 test("辅修追问同时补全主题、意图和学期，明确更正或换话题时丢弃冲突条件", () => {
   const harness = ask("那辅修呢？");
   assert.equal(harness.data.topic, "辅修选课");

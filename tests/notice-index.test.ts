@@ -117,6 +117,22 @@ test("BM25 优先完整短语，按实际片段补充召回，不向最新或别
   assert.equal(index.search({ terms: ["退课名额释放"], from: "2026-12-02", to: "2026-12-02" })[0].key, "campus/2");
 });
 
+test("相对周和助词不会生成跨词片段，保留完整原句和有效双字短语", async t => {
+  const { index } = await fixture(t);
+  const notices = ["往年的考试公告", "下周开会，另有考试", "上周考完的考试", "下周的考试安排", "退课后释放容量",
+    "报名人数超过容量会自动抽签", "参加抽签的人名单"]
+    .map((title, i) => notice(i + 1, title));
+  index.merge([{ source: "campus", status: "ok", notices }], true);
+  const hits = index.search({ terms: ["下周的考试安排"] });
+  assert.deepEqual(hits.map(h => h.key), ["campus/4"]);
+  assert.equal(hits[0].matchType, "exact");
+  assert.deepEqual(index.search({ terms: ["下周考试安排的通知。"] }), []);
+  const partial = index.search({ terms: ["退课的名额释放"] });
+  assert.deepEqual(partial[0].matchedTerms, ["退课", "释放"]);
+  const draw = index.search({ terms: ["选的人太多是拼手速还是抽签？"] });
+  assert.deepEqual(draw.map(h => h.matchedTerms), [["人数", "抽签"]]);
+});
+
 test("长词包含标识时须完整命中，数字、缩写、课程代码及 FTS 运算符不做字符级模糊匹配", async t => {
   const { index } = await fixture(t);
   const notices = [notice(1, "CCF CSP 认证"), notice(2, "CCSP 考试"), notice(3, "CET 考试"),

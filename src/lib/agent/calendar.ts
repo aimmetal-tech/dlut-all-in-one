@@ -13,6 +13,20 @@ function weekOf(day: string, start: string) {
   return 1 + Math.floor((Date.parse(day) - Date.parse(start)) / (7 * 86_400_000));
 }
 
+// 按目标周查找所属学期。寒暑假和校历外只保留日期，不沿用上学期的周次。
+export function relativeWeek(text: string, now: Date) {
+  const offsets = new Set([...text.matchAll(/(上|下|本|这)周/g)].map(([, word]) =>
+    word === "上" ? -7 : word === "下" ? 7 : 0));
+  if (offsets.size !== 1) return;
+  const [offset] = offsets;
+  const today = new Date(now.toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" }));
+  const monday = today.getTime() + (offset - (today.getUTCDay() + 6) % 7) * 86_400_000;
+  const start = new Date(monday).toISOString().slice(0, 10);
+  const end = new Date(monday + 6 * 86_400_000).toISOString().slice(0, 10);
+  const term = terms.find(t => t.start <= start && end <= t.end);
+  return { start, end, semester: term?.name, week: term && weekOf(start, term.start) };
+}
+
 function describe({ name, start, end, exam }: typeof terms[number]) {
   const examWeek = exam ? { start: exam, end, week: weekOf(exam, start) } : undefined;
   const dates = `${start}至${end}` + (examWeek

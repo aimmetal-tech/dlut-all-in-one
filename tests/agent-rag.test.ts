@@ -150,6 +150,57 @@ test("长文保留尾部命中段，限制正文总量并只引用本次实际�
   } });
 });
 
+test("下周考试两种问法都优先给出第16周通知，模型拒答时仍可查看已核实的附件", async t => {
+  const index = await fixture(t);
+  const titles = ["开发区校区第16周校内本科考试安排-2026年秋季", "第15周本科考试安排-2026年秋季",
+    "第16周本科考试安排-2025年秋季", "第16周形势与政策", "12月19日考试安排",
+    "英语考试安排", "校内课程考试安排", "本科考试安排", "关于教学楼封闭管理的通知"];
+  index.merge([{ source: "campus", status: "ok", notices: titles.map((title, i) => ({
+    title, source: "campus" as const, date: "2026-12-09", url: noticeRef("campus", String(701 + i))!.url,
+  })) }], true);
+  index.save("campus/701", "第16周校内本科考试见附件。", [{ id: "weekly", name: "16周.xlsx" }]);
+  for (const n of [702, 703, 704, 705]) index.save("campus/" + n, "见附件。", [{ id: "other", name: "其他.xlsx" }]);
+  index.save("campus/706", "考试将于2026年12月26日举行，12月15日打印准考证。", []);
+  index.save("campus/707", "考试时间为2026-12-18。", []);
+  index.save("campus/708", "2025年12月19日开考。", []);
+  index.save("campus/709", "第16周部分楼层封闭。", []);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-13T03:00:00Z") });
+  const model: Model = async args => {
+    assert.match(args.system, /2026-12-14至2026-12-20.*第16周/);
+    assert.match(args.system, /通知本身就是有效依据/);
+    const block = args.messages[0].content[0];
+    assert.equal(block.type, "text");
+    const titlesInPrompt = JSON.parse(block.text).sources.map((s: { title: string }) => s.title);
+    assert.equal(titlesInPrompt[0], titles[0]);
+    assert.deepEqual(new Set(titlesInPrompt), new Set([titles[0], titles[4], titles[6]]));
+    return stream("NO_", "EVIDENCE")(args);
+  };
+  for (const question of ["下周的考试安排", "下周考试安排的通知。"]) {
+    const result = await run(question, { index, model });
+    assert.match(result.text, /2026-12-14至2026-12-20.*第16周.*16周\.xlsx.*\[1\]/);
+    assert.doesNotMatch(result.text, /未找到|NO_EVIDENCE|其他\.xlsx/);
+    assert.deepEqual(result.done.sources.map(s => s.href), ["/notices/campus/701"]);
+    assert.equal(result.done.sources[0].files[0].href, "/api/notices/campus/701?file=weekly");
+    assert.equal(result.trace.filter(e => "model" in e).length, 1);
+  }
+  for (const question of ["下周研究生的考试安排", "下周《量子密码》的考试安排", "下周形策在哪上？"]) {
+    const result = await run(question, { index, model: stream("NO_EVIDENCE") });
+    assert.deepEqual(result.done.sources, []);
+    assert.doesNotMatch(result.text, /16周\.xlsx/);
+  }
+});
+
+test("跨年时按活动日期查考试，不按发布日筛掉提前通知", async t => {
+  const index = await fixture(t);
+  index.merge([{ source: "campus", status: "ok", notices: [{
+    title: "高等数学考试安排", source: "campus", date: "2026-12-25", url: noticeRef("campus", "881")!.url,
+  }] }], true);
+  index.save("campus/881", "考试时间为1月5日。", []);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-31T08:00:00Z") });
+  const result = await run("下周的考试安排", { index, model: stream("1月5日高等数学考试。[1]") });
+  assert.equal(result.done.sources[0].href, "/notices/campus/881");
+});
+
 test("考试周概览按发布时间选取最近三份本科周考，并单列研究生集中考试依据", async t => {
   const index = await fixture(t);
   const rows = [12, 15, 16, 14, 13].map(week => ({

@@ -1,8 +1,10 @@
 import type { IndexedNotice, NoticeHit, NoticeIndex } from "../notices/index.ts";
-import type { Search } from "../notices/bm25.ts";
+import { normalize, type Search } from "../notices/bm25.ts";
 import type { buildHarness } from "./harness.ts";
 import type { Block, Tool } from "./model.ts";
 import { createHybridSearch, type SemanticBackend, type SemanticStatus } from "./semantic.ts";
+
+export const attachmentRule = "仅当事项、适用对象及时间均匹配，且正文明确将所问安排指向附件时，通知本身就是有效依据。此时应说明已知安排、列出附件名并引用通知，告知具体细节需查看附件。附件只提供名称，不得臆测内容。";
 
 export const search: Tool = {
   name: "search_notices",
@@ -53,7 +55,7 @@ export function createRetrieval(
   index: Pick<NoticeIndex, "search" | "read">, harness: ReturnType<typeof buildHarness>,
   signal: AbortSignal, trace?: (entry: RetrievalTrace) => void, vectors?: SemanticBackend, identifierGroups?: string[][],
 ) {
-  const { question, reference, scope } = harness;
+  const { question, reference, scope, weekTerm, weeklyExam } = harness;
   const hits = new Map<string, NoticeHit>();
   const selected = new Map<string, Evidence>();
   const exam = question.includes("考试周");
@@ -62,11 +64,16 @@ export function createRetrieval(
   const needUndergrad = undergraduate || !graduate;
   const needGraduate = graduate || !undergraduate;
   const hybrid = createHybridSearch(index, harness, vectors, signal, identifierGroups);
-  // 对考试周既要按学期排除旧安排，也要在截断候选前排除不适用的学生类别。
-  const searchScope = exam ? {
+  // 候选截断前排除明确冲突的周次，保留只写活动日期或提前发布的通知。
+  const searchScope = exam || weekTerm ? {
     strict: true,
     matches(title: string) {
       if (scope && (scope.strict || !harness.data.semester) && !scope.matches(title)) return false;
+      if (weekTerm) {
+        const weeks = normalize(title).match(/第\d+周/g);
+        if (weeks && !weeks.includes(weekTerm)) return false;
+      }
+      if (!exam) return true;
       if (!needUndergrad && title.includes("本科") && !title.includes("研究生")) return false;
       if (!needGraduate && title.includes("研究生") && !title.includes("本科")) return false;
       return true;
@@ -78,6 +85,8 @@ export function createRetrieval(
 
   async function lookup({ terms, source, from, to }: Search, round: number) {
     const start = performance.now();
+    // 仅分周考试可单独按周次召回，避免查询“下周形策”时混入同周的考试。
+    if (weeklyExam && !terms.includes(weeklyExam.label)) terms = [...terms, weeklyExam.label];
     const query: Search = { terms, source, from, to, scope: searchScope };
     // 按上一轮的真实编号定位，避免同名标题、标题修订或候选截断指向其他通知。
     const { results, semantic } = reference || (harness.data.followUp && harness.data.number)
@@ -86,6 +95,10 @@ export function createRetrieval(
       : await hybrid(query, gaps());
     searched = true;
     if (terms.length === 1 && terms[0] === "考试周" && !source && !from && !to) checkedExamWeek = true;
+    if (weeklyExam) {
+      const direct = (hit: NoticeHit) => hit.title.includes("考试") && normalize(hit.title).includes(weeklyExam.label);
+      results.sort((a, b) => Number(direct(b)) - Number(direct(a)));
+    }
     for (const hit of results) hits.set(hit.key, hit);
     trace?.({ round, ms: Math.round((performance.now() - start) * 100) / 100, tool: "search_notices", semantic,
       hits: results.map(({ key, ranks, bm25, matchType, similarity, rrf }) => ({ key, ranks, bm25, matchType, similarity, rrf })) });

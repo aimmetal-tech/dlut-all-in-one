@@ -35,8 +35,10 @@ const tokens = (s: string) => Array.from(s, c => c.codePointAt(0)!.toString(16))
 function parts(word: string) {
   const pairs = new Set<string>();
   if ((word.match(/\p{Script=Han}/gu)?.length ?? 0) >= 4) {
-    // 先划分通用词边界，防止“时间通知”产生“间通”。两种本科考试写法共用片段，避免匹配“招生考试”。
-    const text = word.replaceAll("本科生考试", "本科考试").replace(/通知|安排|时间|公告|关于|工作|学期|截止/g, " ");
+    // 只对模糊片段划分边界，完整短语照常检索。避免“下周的考试”拆出“周的”“的考”。
+    const text = word.replaceAll("本科生考试", "本科考试")
+      .replace(/的人(?:太|很)?[多少]/g, " 人数 ")
+      .replace(/[上本这下]周|第\d+周|的|通知|安排|时间|公告|关于|工作|学期|截止/g, " ");
     for (const [, pair] of text.matchAll(/(?=(\p{Script=Han}{2}))/gu)) pairs.add(pair);
   }
   if (pairs.size < 2) return { word, pairs: [], ids: [] };
