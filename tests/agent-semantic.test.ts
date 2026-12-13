@@ -132,7 +132,7 @@ test("只有向量候选，未读原文时不展示模型猜测或引用，调�
       onText("错误回答[1]");
       return [{ type: "text", text: "错误回答[1]" }];
     },
-  }, signal, event => events.push(event));
+  }, signal, event => events.push(event), "agentic");
   assert.equal(calls, 2);
   assert.match(JSON.stringify(trace), /"matchType":"semantic"/);
   assert.match(JSON.stringify(trace), /no-evidence/);

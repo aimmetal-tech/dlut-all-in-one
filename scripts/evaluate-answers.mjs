@@ -8,6 +8,9 @@ import { NoticeIndex } from "../src/lib/notices/index.ts";
 import { dataDir } from "../src/lib/site/paths.ts";
 import { cases, covers, grade, groups } from "./answer-cases.mjs";
 
+const option = process.argv[2];
+if (option && !["--compare", "--agentic"].includes(option)) throw new Error("可选参数为 --compare 或 --agentic。");
+const modes = option === "--compare" ? ["rag", "agentic"] : [option === "--agentic" ? "agentic" : "rag"];
 const config = modelConfig();
 if (!config) throw new Error("真实回放需要配置对话模型。");
 const model = createModel(config);
@@ -15,9 +18,10 @@ const index = new NoticeIndex(dataDir, { readOnly: true });
 const client = ollama();
 const digest = () => client.digest(AbortSignal.timeout(3000));
 const fingerprint = docs => createHash("sha256").update(JSON.stringify(docs)).digest("hex");
-const history = new Map();
+const histories = new Map(modes.map(mode => [mode, new Map()]));
 
-async function run(sample) {
+async function run(sample, mode) {
+  const history = histories.get(mode);
   const { id, question, parent } = sample;
   const events = [];
   let answer = "", references = [], embeddings = 0, done = false, calls = 0;
@@ -26,18 +30,23 @@ async function run(sample) {
     digest: client.digest,
     embed(input, abort) { embeddings++; return client.embed(input, abort); },
   });
+  let firstMs;
+  const start = performance.now();
   try {
     await answerNotices({ question, history: parent && history.has(parent) ? [history.get(parent)] : [] }, {
       index, vectors, model: args => { calls++; return model(args); }, trace: e => events.push(e),
     }, signal, event => {
-      if (event.type === "delta") answer += event.text;
+      if (event.type === "delta") {
+        firstMs ??= Math.round(performance.now() - start);
+        answer += event.text;
+      }
       if (event.type !== "done") return;
       done = true;
       references = event.sources.map(({ href, number, title, date, files }) => ({
         key: href.startsWith("/notices/") ? href.slice(9) : "wechat/" + href.split("/").at(-1),
         number, title, date, files: files.map(f => f.name),
       }));
-    });
+    }, mode);
   } catch (error) {
     // 与线上一样，失败的轮次不产生历史。按失败计入分母，不重跑挑选答案。
     if (!(error instanceof Error) || error instanceof TypeError || error instanceof ReferenceError) throw error;
@@ -48,7 +57,10 @@ async function run(sample) {
   const top = k => searches.flatMap(e => e.hits.slice(0, k).map(h => h.key));
   const read = events.flatMap(e => e.documents?.map(d => d.key) ?? []);
   const semantic = searches.map(e => e.semantic?.status ?? "reference");
-  const result = { id, end, ms, calls, embeddings, semantic, ids: references.map(r => r.key) };
+  const sum = entries => Math.round(entries.reduce((n, e) => n + e.ms, 0));
+  const result = { id, mode, end, ms, firstMs: done ? firstMs : undefined, calls, embeddings, semantic,
+    searchMs: sum(searches), readMs: sum(events.filter(e => e.documents)), modelMs: sum(events.filter(e => e.model)),
+    ids: references.map(r => r.key) };
   if (!sample.absent) {
     result.top10 = covers(sample, top(10));
     result.retrieved = covers(sample, top(20));
@@ -69,6 +81,32 @@ function summarize(rows) {
     failed: rows.filter(r => !r.pass).map(r => r.id), rate: +(100 * count("pass") / rows.length).toFixed(2) };
 }
 
+function timing(rows, key) {
+  const times = rows.map(row => row[key]).filter(ms => ms !== undefined).sort((a, b) => a - b);
+  const n = times.length;
+  if (!n) return null;
+  return { n, meanMs: Math.round(times.reduce((sum, ms) => sum + ms, 0) / n),
+    medianMs: (times[Math.floor((n - 1) / 2)] + times[Math.floor(n / 2)]) / 2,
+    p95Ms: times[Math.ceil(n * 0.95) - 1] };
+}
+
+function report(results) {
+  const positive = results.filter(r => r.retrieved !== undefined);
+  const count = flag => positive.filter(r => r[flag]).length;
+  return {
+    overall: summarize(results), answerable: summarize(positive),
+    groups: Object.fromEntries(Object.entries(groups).map(([id, name]) =>
+      [name, summarize(results.filter(r => r.id.startsWith(id)))])),
+    counts: { top10: count("top10"), retrieved: count("retrieved"), read: count("read"),
+      facts: count("facts"), cited: count("cited") },
+    calls: results.reduce((n, r) => n + r.calls, 0), embeddings: results.reduce((n, r) => n + r.embeddings, 0),
+    maxCalls: Math.max(...results.map(r => r.calls)), maxEmbeddings: Math.max(...results.map(r => r.embeddings)),
+    degraded: results.filter(r => r.semantic.some(s => !["ok", "below-threshold", "reference", "browse", "budget"].includes(s))).length,
+    ...timing(results, "ms"), first: timing(results, "firstMs"), positive: timing(positive, "ms"),
+    search: timing(results, "searchMs"), read: timing(results, "readMs"), model: timing(results, "modelMs"),
+  };
+}
+
 try {
   const docs = index.vectorDocuments();
   const hash = fingerprint(docs);
@@ -84,36 +122,31 @@ try {
   }
   console.log(JSON.stringify({ model: config.model, documents: docs.length, chunks: passages.length,
     hash, digest: version, status: index.status(), started: new Date().toISOString() }));
-  const results = [];
-  // 两路限流，追问在前置题结束后才执行，每条链独立。
+  // 对照时预热共享的检索服务。相邻两题在同一模式下并发运行，逐批轮换先后顺序。
+  if (modes.length > 1) {
+    index.search({ terms: ["教学通知"] });
+    await client.embed(["教学通知"], AbortSignal.timeout(120_000));
+  }
+  const results = new Map(modes.map(mode => [mode, []]));
+  let pairs = 0;
   for (const batch of [cases.filter(s => !s.parent), cases.filter(s => s.parent)]) {
     for (let i = 0; i < batch.length; i += 2) {
-      const rows = await Promise.all(batch.slice(i, i + 2).map(run));
-      for (const r of rows) console.log(JSON.stringify(r));
-      results.push(...rows);
+      const order = pairs++ % 2 ? [...modes].reverse() : modes;
+      for (const mode of order) {
+        const rows = await Promise.all(batch.slice(i, i + 2).map(sample => run(sample, mode)));
+        for (const r of rows) console.log(JSON.stringify(r));
+        results.get(mode).push(...rows);
+      }
     }
   }
   if (fingerprint(index.vectorDocuments()) !== hash || await digest() !== version) {
     throw new Error("测试期间通知或模型发生变化，请在同步结束后重新测试。");
   }
-  const positive = results.filter(r => r.retrieved !== undefined);
-  const times = results.map(r => r.ms).sort((a, b) => a - b);
-  const count = flag => positive.filter(r => r[flag]).length;
-  const summary = {
-    overall: summarize(results), answerable: summarize(positive),
-    groups: Object.fromEntries(Object.entries(groups).map(([id, name]) =>
-      [name, summarize(results.filter(r => r.id.startsWith(id)))])),
-    counts: { top10: count("top10"), retrieved: count("retrieved"), read: count("read"),
-      facts: count("facts"), cited: count("cited") },
-    calls: results.reduce((n, r) => n + r.calls, 0), embeddings: results.reduce((n, r) => n + r.embeddings, 0),
-    maxCalls: Math.max(...results.map(r => r.calls)), maxEmbeddings: Math.max(...results.map(r => r.embeddings)),
-    degraded: results.filter(r => r.semantic.some(s => !["ok", "below-threshold", "reference", "browse", "budget"].includes(s))).length,
-    medianMs: (times[Math.floor((times.length - 1) / 2)] + times[Math.floor(times.length / 2)]) / 2,
-    p95Ms: times[Math.ceil(times.length * 0.95) - 1],
-  };
-  console.log(JSON.stringify(summary));
-  if (summary.maxCalls > 6 || summary.maxEmbeddings > 2 || results.some(r => ["error", "timeout"].includes(r.reason))) {
-    process.exitCode = 1;
+  for (const [mode, rows] of results) {
+    const summary = report(rows);
+    console.log(JSON.stringify({ mode, ...summary }));
+    if (summary.maxCalls > (mode === "rag" ? 1 : 6) || summary.maxEmbeddings > (mode === "rag" ? 1 : 2)
+        || rows.some(r => ["error", "timeout"].includes(r.reason))) process.exitCode = 1;
   }
 } finally {
   index.close();

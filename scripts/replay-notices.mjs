@@ -58,7 +58,7 @@ try {
   const covered = runs.every(r => ["courses/8913", ...weekly].every(key => r.citations.includes(key))
     && [19, 16, 15, 14].every(week => r.weeks.includes(week)) && r.audiences.length === 2);
   if (!covered || !ordinary.citations.includes("campus/9773") ||
-      [...runs, ordinary].some(r => r.round > 6 || r.embeddingCalls > 2 || !r.semantic.includes("ok"))) process.exitCode = 1;
+      [...runs, ordinary].some(r => r.round !== 1 || r.embeddingCalls !== 1 || !r.semantic.includes("ok"))) process.exitCode = 1;
 } finally {
   index.close();
 }

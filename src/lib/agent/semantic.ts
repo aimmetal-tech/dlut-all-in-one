@@ -80,21 +80,23 @@ export function fuse(lexical: NoticeHit[], semantic: NoticeHit[], latest: boolea
 export function createHybridSearch(
   index: Pick<NoticeIndex, "search">, harness: ReturnType<typeof buildHarness>,
   backend: SemanticBackend | undefined, signal: AbortSignal,
+  identifierGroups?: string[][],
 ) {
   const cache = new Map<string, Promise<Encoded>>();
   const { data } = harness;
-  const identifiers = data.identifiers.map(id => {
+  const groups = identifierGroups ?? data.identifiers.map(id => [id]);
+  const identifiers = groups.map(group => group.map(id => {
     const date = /^(\d{4})[-./年](\d{1,2})[-./月](\d{1,2})日?$/.exec(id);
     if (!date) return literal(normalize(id));
     const [, y, m, d] = date;
     const pattern = new RegExp(`(?<![0-9])${y}[-./年]0?${Number(m)}[-./月]0?${Number(d)}(?![0-9])`);
     return (text: string) => pattern.test(text);
-  });
+  }));
   const audience = data.origins.audience === "question" && data.audience;
   const accepts: Search["accepts"] = (notice, compact, spaced) => {
     if (audience === "本科生" && /研究生/.test(notice.title) && !/本科/.test(notice.title)) return false;
     if (audience === "研究生" && /本科/.test(notice.title) && !/研究生/.test(notice.title)) return false;
-    return identifiers.every(matches => matches(notice.date + "\n" + compact, spaced));
+    return identifiers.every(group => group.some(matches => matches(notice.date + "\n" + compact, spaced)));
   };
   const latest = /最近|最新|近期|刚发布|考试周/.test(harness.question);
   const topic = data.topic && normalize(harness.question).includes(normalize(data.topic)) ? normalize(data.topic) : undefined;
@@ -103,7 +105,9 @@ export function createHybridSearch(
     signal.throwIfAborted();
     const filtered = audience || identifiers.length ? { ...input, accepts } : input;
     const start = performance.now();
-    const skip = (status: string) => ({ results: index.search(input), semantic: { status, reused: false, ms: 0 } });
+    // 单轮检索在纯关键词模式下也要遵守原问题的编号和对象约束。
+    const fallback = identifierGroups ? filtered : input;
+    const skip = (status: string) => ({ results: index.search(fallback), semantic: { status, reused: false, ms: 0 } });
     if (!backend) return skip("disabled");
     if (unavailable) return skip(unavailable);
     if (!input.terms.length) return skip("browse");
@@ -137,7 +141,7 @@ export function createHybridSearch(
       else if (error instanceof Error && error.name === "TimeoutError") unavailable = "timeout";
       else if (error instanceof Error && "code" in error && error.code === "ERR_SQLITE_ERROR") unavailable = "index-error";
       else throw error;
-      return { results: filtered === input ? lexical : index.search(input),
+      return { results: filtered === fallback ? lexical : index.search(fallback),
         semantic: { status: unavailable, reused, ms: elapsed() } };
     }
   };

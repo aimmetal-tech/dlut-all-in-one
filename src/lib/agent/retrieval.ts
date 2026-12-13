@@ -43,9 +43,15 @@ export type RetrievalTrace = { round: number; ms: number } & (
 
 type Evidence = { article: IndexedNotice; number: number; snippet: string };
 
+export function examGroups(candidates: NoticeHit[]) {
+  const weekly = candidates.filter(hit => /第\s*\d+\s*周.*本科生?考试/.test(hit.title));
+  const central = candidates.filter(hit => hit.title.includes("考试周") || hit.snippet.includes("考试周"));
+  return { weekly, central };
+}
+
 export function createRetrieval(
   index: Pick<NoticeIndex, "search" | "read">, harness: ReturnType<typeof buildHarness>,
-  signal: AbortSignal, trace?: (entry: RetrievalTrace) => void, vectors?: SemanticBackend,
+  signal: AbortSignal, trace?: (entry: RetrievalTrace) => void, vectors?: SemanticBackend, identifierGroups?: string[][],
 ) {
   const { question, reference, scope } = harness;
   const hits = new Map<string, NoticeHit>();
@@ -55,7 +61,7 @@ export function createRetrieval(
   const graduate = question.includes("研究生");
   const needUndergrad = undergraduate || !graduate;
   const needGraduate = graduate || !undergraduate;
-  const hybrid = createHybridSearch(index, harness, vectors, signal);
+  const hybrid = createHybridSearch(index, harness, vectors, signal, identifierGroups);
   // 对考试周既要按学期排除旧安排，也要在截断候选前排除不适用的学生类别。
   const searchScope = exam ? {
     strict: true,
@@ -69,6 +75,22 @@ export function createRetrieval(
   let searched = false;
   let stopped = false;
   let checkedExamWeek = false;
+
+  async function lookup({ terms, source, from, to }: Search, round: number) {
+    const start = performance.now();
+    const query: Search = { terms, source, from, to, scope: searchScope };
+    // 按上一轮的真实编号定位，避免同名标题、标题修订或候选截断指向其他通知。
+    const { results, semantic } = reference || (harness.data.followUp && harness.data.number)
+      ? { results: reference ? index.search({ ...query, terms: [], accepts: n => n.key === reference.key }) : [],
+        semantic: undefined }
+      : await hybrid(query, gaps());
+    searched = true;
+    if (terms.length === 1 && terms[0] === "考试周" && !source && !from && !to) checkedExamWeek = true;
+    for (const hit of results) hits.set(hit.key, hit);
+    trace?.({ round, ms: Math.round((performance.now() - start) * 100) / 100, tool: "search_notices", semantic,
+      hits: results.map(({ key, ranks, bm25, matchType, similarity, rrf }) => ({ key, ranks, bm25, matchType, similarity, rrf })) });
+    return results;
+  }
 
   async function run({ name, input, id }: Invocation, round: number): Promise<Block> {
     const start = performance.now();
@@ -87,17 +109,7 @@ export function createRetrieval(
           !terms.every(t => typeof t === "string" && t.trim() && t.length <= 64) ||
           (source !== undefined && source !== "campus" && source !== "courses") ||
           !validDate(from) || !validDate(to)) return invalid("请检查关键词、栏目和发布日期。");
-      const query: Search = { terms, source, from, to, scope: searchScope };
-      // 按上一轮的真实编号定位，避免同名标题、标题修订或候选截断指向其他通知。
-      const { results, semantic } = reference || (harness.data.followUp && harness.data.number)
-        ? { results: reference ? index.search({ ...query, terms: [], accepts: n => n.key === reference.key }) : [],
-          semantic: undefined }
-        : await hybrid(query, gaps());
-      searched = true;
-      if (terms.length === 1 && terms[0] === "考试周" && !source && !from && !to) checkedExamWeek = true;
-      for (const hit of results) hits.set(hit.key, hit);
-      trace?.({ round, ms: ms(), tool: "search_notices", semantic,
-        hits: results.map(({ key, ranks, bm25, matchType, similarity, rrf }) => ({ key, ranks, bm25, matchType, similarity, rrf })) });
+      const results = await lookup({ terms, source, from, to }, round);
       return result(results.map(({ key, source, title, date, snippet, matchedTerms, ranks, matchType }) =>
         ({ key, source, title, date, snippet, matchedTerms, ranks, matchType })));
     }
@@ -143,8 +155,7 @@ export function createRetrieval(
         term.length >= 2 && hit.title.toLowerCase().includes(term) && a.title.toLowerCase().includes(term))));
     if (update) missing.push(`可能有更新，先核对 ${update.key}。`);
     if (exam) {
-      const weekly = candidates.filter(hit => /第\s*\d+\s*周.*本科生?考试/.test(hit.title));
-      const central = candidates.filter(hit => hit.title.includes("考试周") || hit.snippet.includes("考试周"));
+      const { weekly, central } = examGroups(candidates);
       const relevant = [];
       if (needUndergrad) {
         relevant.push(central.find(hit => hit.title.includes("本科")), ...weekly.slice(0, 3));
@@ -161,5 +172,5 @@ export function createRetrieval(
     return missing;
   }
 
-  return { hits, selected, run, gaps, get searched() { return searched; }, get stopped() { return stopped; } };
+  return { hits, selected, lookup, run, gaps, get searched() { return searched; }, get stopped() { return stopped; } };
 }

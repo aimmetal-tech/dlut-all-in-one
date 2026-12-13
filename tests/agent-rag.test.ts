@@ -1,0 +1,143 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { answerNotices, type Assistant } from "../src/lib/agent/assistant.ts";
+import type { AnswerEvent, ChatInput } from "../src/lib/agent/chat.ts";
+import type { Model } from "../src/lib/agent/model.ts";
+import type { RetrievalTrace } from "../src/lib/agent/retrieval.ts";
+import { noticeRef } from "../src/lib/notices/feed.ts";
+import { NoticeIndex } from "../src/lib/notices/index.ts";
+
+async function fixture(t: TestContext) {
+  const dir = await mkdtemp(join(tmpdir(), "rag-"));
+  const index = new NoticeIndex(dir);
+  t.after(async () => {
+    index.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const titles = ["第43次CSP认证", "第44次CSP认证", "第45次CSP认证", "第44次其他考试"];
+  index.merge([{ source: "campus", status: "ok", notices: titles.map((title, i) => ({
+    title, source: "campus" as const, url: noticeRef("campus", String(401 + i))!.url, date: "2026-10-0" + (i + 1),
+  })) }, { source: "courses", status: "ok", notices: [
+    { title: "普通通知", source: "courses", url: noticeRef("courses", "901")!.url, date: "2026-10-01" },
+  ] }], true);
+  index.save("courses/901", "普通课程", []);
+  for (let i = 0; i < titles.length; i++) {
+    index.save("campus/" + (401 + i), "第" + (i + 1) + "份报名办法", [{ id: "abc", name: (i + 1) + ".pdf" }]);
+  }
+  return index;
+}
+
+async function run(question: string, assistant: Assistant, history: ChatInput["history"] = []) {
+  const events: AnswerEvent[] = [];
+  const trace: RetrievalTrace[] = [];
+  await answerNotices({ question, history }, { ...assistant, trace: e => trace.push(e) },
+    new AbortController().signal, e => events.push(e));
+  const done = events.at(-1)!;
+  assert.equal(done.type, "done");
+  return { trace, done, text: events.map(e => e.type === "delta" ? e.text : "").join("") };
+}
+
+const stream = (...parts: string[]): Model => async ({ onText }) => {
+  parts.forEach(onText);
+  return [{ type: "text", text: parts.join("") }];
+};
+
+test("默认单轮检索后只生成一次，比较题保留两个届次并排除其他考试和届次", async t => {
+  const index = await fixture(t);
+  let calls = 0;
+  const answer = await run("第43次和第44次CSP报名办法有什么区别？", { index, model: async args => {
+    calls++;
+    assert.deepEqual(args.tools, []);
+    assert.equal(args.choice, undefined);
+    const payload = JSON.stringify(args.messages);
+    assert.match(payload, /第1份报名办法/);
+    assert.match(payload, /第2份报名办法/);
+    assert.doesNotMatch(payload, /第[34]份报名办法/);
+    return stream("两份通知分别说明了办理方式。[", "1][2]")(args);
+  } });
+  assert.equal(calls, 1);
+  assert.equal(answer.trace.filter(e => "hits" in e).length, 1);
+  assert.equal(answer.text, "两份通知分别说明了办理方式。[1][2]");
+  assert.deepEqual(answer.done.sources.map(s => s.href).sort(), ["/notices/campus/401", "/notices/campus/402"]);
+  assert.doesNotMatch(JSON.stringify(answer.trace), /报名|CSP|办理方式|\.pdf/);
+});
+
+test("无候选跳过模型，无证据标记跨分片不展示，无效引用不能提交", async t => {
+  const index = await fixture(t);
+  const none = await run("第99次CSP认证", { index, model: async () => assert.fail("不应请求模型") });
+  assert.deepEqual(none.done.sources, []);
+  assert.match(none.text, /未找到/);
+  const skipped = await run("CSP认证", { index, model: stream("  NO", "_EVI", "DENCE\n") });
+  assert.deepEqual(skipped.done.sources, []);
+  assert.doesNotMatch(skipped.text, /NO|EVI/);
+  assert.match(skipped.text, /未找到/);
+  await assert.rejects(run("CSP认证", { index, model: stream("参考通知[99]") }), /引用/);
+  await assert.rejects(run("CSP认证", { index, model: stream("没有引文") }), /引用/);
+});
+
+test("按历史编号查询时只读当前原文及附件，不能使用旧标题或附件地址替代", async t => {
+  const index = await fixture(t);
+  const reference = { key: "campus/402", title: "历史标题", number: 2, date: "2026-09-01", files: ["旧.pdf"] };
+  const result = await run("第二条的附件呢？", { index, model: async args => {
+    assert.match(JSON.stringify(args.messages), /第44次CSP认证/);
+    assert.doesNotMatch(JSON.stringify(args.messages), /历史标题|旧\.pdf|第43次/);
+    return stream("2.pdf[1]")(args);
+  } }, [{ question: "有哪些考试？", references: [reference] }]);
+  assert.deepEqual(result.done.sources[0].files, [{ name: "2.pdf", href: "/api/notices/campus/402?file=abc" }]);
+});
+
+test("长文保留尾部命中段，限制正文总量并只引用本次实际组装的候选", async t => {
+  const index = await fixture(t);
+  const entries = Array.from({ length: 12 }, (_, i) => ({
+    title: "项目选课通知", source: "courses" as const, date: "2026-12-08",
+    url: noticeRef("courses", String(501 + i))!.url,
+  }));
+  index.merge([{ source: "courses", status: "ok", notices: entries }], true);
+  for (let i = 0; i < entries.length; i++) index.save("courses/" + (501 + i), "甲".repeat(4000) + "特殊安排", []);
+  const result = await run("选课管理栏目里有哪些最新通知？", { index, model: async args => {
+    const block = args.messages[0].content[0];
+    assert.equal(block.type, "text");
+    const docs = JSON.parse(block.text).sources as { text: string; truncated: boolean; source: string }[];
+    assert.equal(docs.length, 10);
+    assert.ok(docs.every(d => d.truncated && d.source === "courses"));
+    assert.ok(docs.reduce((n, d) => n + d.text.length, 0) <= 10000);
+    return stream("有选课通知[10]")(args);
+  } });
+  assert.equal(result.done.sources.length, 1);
+  assert.equal(result.done.sources[0].number, 10);
+  await run("特殊安排", { index, model: async args => {
+    const block = args.messages[0].content[0];
+    assert.equal(block.type, "text");
+    assert.match(JSON.parse(block.text).sources[0].text, /特殊安排/);
+    return stream("见安排[1]")(args);
+  } });
+});
+
+test("考试周概览按发布时间选取最近三份本科周考，并单列研究生集中考试依据", async t => {
+  const index = await fixture(t);
+  const rows = [12, 15, 16, 14, 13].map(week => ({
+    title: `第${week}周校内本科考试安排`, source: "campus" as const,
+    url: noticeRef("campus", String(week))!.url, date: `2026-11-${week}`,
+  }));
+  index.merge([{ source: "campus", status: "ok", notices: rows }], true);
+  for (const n of [12, 13, 14, 15, 16]) index.save("campus/" + n, "考试见附件", [{ id: "a", name: n + "周.xlsx" }]);
+  index.merge([{ source: "courses", status: "ok", notices: [{
+    title: "研究生课程排课工作", source: "courses", url: noticeRef("courses", "501")!.url, date: "2026-07-01",
+  }] }], true);
+  index.save("courses/501", "第19周为考试周", []);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-13T03:00:00Z") });
+  const result = await run("最近一次考试周的安排", { index, model: async args => {
+    const block = args.messages[0].content[0];
+    assert.equal(block.type, "text");
+    const docs = JSON.parse(block.text).sources as { category: string; title: string; attachments: string[] }[];
+    assert.equal(docs[0].category, "集中考试周");
+    assert.match(docs[0].title, /研究生/);
+    assert.deepEqual(docs.filter(d => d.category === "分周本科考试").map(d => d.attachments[0]),
+      ["16周.xlsx", "15周.xlsx", "14周.xlsx"]);
+    return stream("研究生第19周[1]，本科周考[2][3][4]")(args);
+  } });
+  assert.equal(result.done.sources.length, 4);
+});

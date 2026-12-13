@@ -10,16 +10,16 @@ test("跳过启动钩子时，直接提问也会补启动一次同步，等正�
     ...process.env, LOCALAPPDATA: directory, LLM_API_KEY: "fixture", LLM_BASE_URL: "https://model.invalid",
   });
   let pages = 0, articles = 0, requests = 0;
-  t.mock.method(globalThis, "fetch", async (url: string) => {
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
     if (url === "http://127.0.0.1:11434/api/tags") throw new TypeError("本机未启动 Ollama");
     if (url.startsWith("https://model.invalid/")) {
       requests++;
-      const blocks = [
-        { type: "tool_use", id: "search", name: "search_notices", input: { terms: ["释放容量"] } },
-        { type: "tool_use", id: "read", name: "read_notice", input: { keys: ["courses/8943"] } },
-        { type: "text", text: "次日释放。[1]" },
-      ];
-      return Response.json({ content: [blocks[requests - 1]], stop_reason: requests === 3 ? "end_turn" : "tool_use" });
+      const body = JSON.parse(String(init?.body));
+      assert.equal(body.tools, undefined);
+      const { sources } = JSON.parse(body.messages[0].content[0].text);
+      const article = sources.find((s: { source: string }) => s.source === "courses");
+      assert.match(article.text, /次日释放容量/);
+      return Response.json({ content: [{ type: "text", text: `次日释放。[${article.number}]` }], stop_reason: "end_turn" });
     }
     if (url.includes("/info/")) {
       articles++;
@@ -55,7 +55,7 @@ test("跳过启动钩子时，直接提问也会补启动一次同步，等正�
   const body = await res.text();
   assert.match(body, /次日释放/);
   assert.match(body, /\/notices\/courses\/8943/);
-  assert.equal(requests, 3);
+  assert.equal(requests, 1);
   startNoticeSync();
   assert.equal(pages, 2);
   assert.equal(articles, 2);

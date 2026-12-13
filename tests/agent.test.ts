@@ -62,7 +62,7 @@ function script(...steps: (Block | string)[]): Model {
 
 async function run(index: NoticeIndex, model: Model, chat: ChatInput = input) {
   const events: AnswerEvent[] = [];
-  await answerNotices(chat, { model, index }, new AbortController().signal, event => events.push(event));
+  await answerNotices(chat, { model, index }, new AbortController().signal, event => events.push(event), "agentic");
   return events.filter(event => event.type !== "status");
 }
 
@@ -303,7 +303,7 @@ test("五次考试周回放都核对校历、研究生集中考试与最近三�
       return plan(args);
     };
     await answerNotices({ question, history: [] }, { model, index, trace: e => trace.push(e) },
-      new AbortController().signal, e => events.push(e));
+      new AbortController().signal, e => events.push(e), "agentic");
     const done = events.at(-1)!;
     assert.equal(done.type, "done");
     assert.deepEqual(done.sources.map(s => s.href), [
@@ -396,7 +396,7 @@ test("发现较新的更正时先读更正，复查后仍可主动换词，过�
     assert.ok(events.some(e => e.type === "delta" && e.text.includes("[2]")));
     args.onText("请核对更正通知。");
     return [{ type: "text", text: "个人缴费时间有调整。[2]请核对更正通知。" }];
-  } }, new AbortController().signal, event => events.push(event));
+  } }, new AbortController().signal, event => events.push(event), "agentic");
   assert.equal(calls, 5);
   assert.doesNotMatch(JSON.stringify(events), /继续查找相关通知/);
   const done = events.at(-1)!;
@@ -466,8 +466,7 @@ test("登录后恢复已提交问答，追问使用服务端引用，旧页面�
     () => model ? { index, model } : null, conversations);
   const read = async () => (await execute(request(token, undefined, undefined, "GET"))).json();
   assert.deepEqual(await read(), { revision: 0, turns: [] });
-  const reply = () => script(call("search_notices", { terms: ["补退选"] }),
-    call("read_notice", { keys: ["courses/8943"] }), "9月14日17:00。[1]");
+  const reply = () => script("9月14日17:00。[1]");
   const first = await execute(request(token), reply());
   assert.match(await first.text(), /"revision":1/);
   store.logout(token);
@@ -501,9 +500,10 @@ test("接口只接受已登录的同源请求，拒绝客户端历史，未配�
   }
   assert.equal((await check(request(token, { ...prompt, history: [{ question: "a", answer: "b" }] }))).status, 400);
   assert.equal((await check(request(token))).status, 503);
-  const res = await handleChat(request(token), store, () => ({ index, model: async () => {
+  const res = await handleChat(request(token), store, () => ({ index, model: async ({ onText }) => {
     store.logout(token);
-    return [call("search_notices", { terms: ["补退选"] })];
+    onText("此回答不能展示。[1]");
+    return [];
   } }), conversations);
   assert.equal(res.headers.get("Cache-Control"), "private, no-store");
   const data = await res.text();
@@ -515,8 +515,7 @@ test("生成过程中另一个页面新建对话，旧请求只返回冲突，�
   const { store, index, conversations } = await fixture(t);
   const token = await store.register("student", "mock-password", store.issue(null));
   const userId = store.user(token)!.id;
-  const reply = script(call("search_notices", { terms: ["补退选"] }),
-    call("read_notice", { keys: ["courses/8943"] }), "9月14日17:00。[1]");
+  const reply = script("9月14日17:00。[1]");
   const response = await handleChat(request(token), store, () => ({ index, model: async args => {
     const content = await reply(args);
     if (content[0].type === "text") conversations.reset(userId, 0);
@@ -538,6 +537,7 @@ test("取消读取时中止模型请求，模型故障不暴露第三方响应",
   } }), conversations);
   const reader = res.body!.getReader();
   assert.match(new TextDecoder().decode((await reader.read()).value), /检索/);
+  assert.match(new TextDecoder().decode((await reader.read()).value), /整理回答/);
   await reader.cancel();
   assert.equal(active?.aborted, true);
   const failure = await handleChat(request(token), store, () => ({ index, model: async () => {
