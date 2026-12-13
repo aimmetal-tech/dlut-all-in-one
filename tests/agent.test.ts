@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { answerNotices } from "../src/lib/agent/assistant.ts";
-import { academicCalendar, matchesTerm } from "../src/lib/agent/calendar.ts";
+import { academicCalendar, matchesTerm, noticeScope } from "../src/lib/agent/calendar.ts";
 import type { AnswerEvent, ChatInput } from "../src/lib/agent/chat.ts";
 import { ConversationStore } from "../src/lib/agent/conversation.ts";
 import { handleChat } from "../src/lib/agent/http.ts";
@@ -84,6 +84,11 @@ test("空库同步失败不向模型发送问题，部分同步与完整检索�
 
 test("大工三学期按北京时间切换，跨年不换学期，寒暑假不延长教学周", () => {
   const at = (iso: string) => academicCalendar(new Date(iso));
+  const autumn = at("2026-12-12T14:00:00Z");
+  assert.deepEqual(autumn.current?.examWeek, { start: "2027-01-04", end: "2027-01-10", week: 19 });
+  assert.deepEqual(autumn.next?.examWeek, { start: "2027-06-14", end: "2027-06-20", week: 17 });
+  assert.match(autumn.prompt, /第19周（2027-01-04至2027-01-10）/);
+  assert.equal(at("2027-06-21T00:00:00Z").current?.examWeek, undefined);
   assert.match(at("2026-08-30T16:00:00Z").prompt, /2026年秋季）.*第1周/);
   assert.match(at("2026-12-31T16:00:00Z").prompt, /2026年秋季）.*第18周/);
   assert.match(at("2027-01-10T15:59:59Z").prompt, /第19周（考试周）/);
@@ -95,6 +100,20 @@ test("大工三学期按北京时间切换，跨年不换学期，寒暑假不�
   assert.match(at("2027-07-18T15:59:59Z").prompt, /第三学期.*第4周/);
   assert.match(at("2027-07-18T16:00:00Z").prompt, /当前为暑假/);
   assert.match(at("2027-08-29T16:00:00Z").prompt, /未覆盖/);
+});
+
+test("截断前按标题筛选本学期，未指定时优先适用学期，比较和往年查询保留旧通知", async t => {
+  const { index } = await fixture(t);
+  const calendar = academicCalendar(new Date("2026-12-12T14:00:00Z"));
+  const title = "2025-2026学年第一学期本科生秋季选课安排";
+  index.merge([{ source: "courses", status: "ok", notices: Array.from({ length: 12 }, (_, i) =>
+    ({ source: "courses" as const, title, date: "2026-10-01", url: noticeRef("courses", String(200 + i))!.url })) }], false);
+  const search = (question: string) => index.search({ terms: ["选课"], scope: noticeScope(question, calendar) });
+  assert.deepEqual(search("本学期选课").map(h => h.key), ["courses/8943"]);
+  assert.equal(search("选课")[0].key, "courses/8943");
+  for (const question of ["往年选课", "本学期与上学期选课对比", "2025-2026学年第一学期选课"]) {
+    assert.equal(search(question)[0].title, title);
+  }
 });
 
 test("标题核对同时识别学年与自然年，保留未注明学期和仅含年级的通知", () => {

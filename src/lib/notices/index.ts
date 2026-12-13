@@ -4,18 +4,41 @@ import { DatabaseSync } from "node:sqlite";
 import { dataDir } from "../site/paths.ts";
 import { noticePath, sources, type Feed, type Notice, type Source } from "./feed.ts";
 
-export type NoticeHit = Notice & { key: string; snippet: string };
+type Ranks = { relevance?: number; latest?: number; expansion?: number };
+export type NoticeHit = Notice & { key: string; snippet: string; matchedTerms: string[]; ranks: Ranks };
 export type IndexedNotice = Notice & {
   key: string;
   text: string;
   attachments: { id: string; name: string }[];
 };
-type Search = { terms: string[]; source?: Source; from?: string; to?: string };
+type Search = {
+  terms: string[]; source?: Source; from?: string; to?: string;
+  scope?: { strict: boolean; matches: (title: string) => boolean };
+};
 type Row = Omit<IndexedNotice, "attachments"> & { attachments: string };
 
 const day = 86_400_000;
 export const pollInterval = 600_000;
 const normalize = (s: string) => s.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
+const aliases = {
+  考试周: ["期末考试", "考试安排", "校内本科考试"],
+  本科生考试: ["本科考试"],
+  本科考试: ["本科生考试"],
+  形策: ["形势与政策"],
+  补退选: ["补选", "退选"],
+};
+
+function expand(words: Set<string>) {
+  const extra = new Set<string>();
+  for (const word of words) {
+    for (const [term, variants] of Object.entries(aliases)) {
+      if (word.includes(term)) {
+        for (const variant of variants) extra.add(word.replace(term, variant));
+      }
+    }
+  }
+  return extra;
+}
 
 function snippet(text: string, terms: string[]) {
   const content = text.normalize("NFKC").replace(/\s+/g, " ").trim();
@@ -34,9 +57,10 @@ function snippet(text: string, terms: string[]) {
 export class NoticeIndex {
   private db: DatabaseSync;
 
-  constructor(directory: string) {
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    this.db = new DatabaseSync(join(directory, "notices.sqlite"));
+  constructor(directory: string, { readOnly = false } = {}) {
+    if (!readOnly) mkdirSync(directory, { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(join(directory, "notices.sqlite"), { readOnly });
+    if (readOnly) return;
     this.db.exec(`
       PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
@@ -54,21 +78,49 @@ export class NoticeIndex {
 
   close() { this.db.close(); }
 
-  search({ terms, source, from, to }: Search): NoticeHit[] {
-    const words = [...new Set(terms.map(normalize).filter(Boolean))];
-    // 中文单字和两字词也要精确命中。空关键词按发布时间列出。
+  search({ terms, source, from, to, scope }: Search): NoticeHit[] {
+    const words = new Set(terms.map(normalize).filter(Boolean));
+    const extra = expand(words);
+    // 三路共用一次匹配，先按发布日期排序。学期过滤和每路截断都在合并之前完成。
     const rows = this.db.prepare(`
-      SELECT n.key, source, title, date, url, text, attachments
+      SELECT n.key, source, title, date, url, heading, json_group_array(term.value) matched
       FROM notices n, json_each(?) term
       WHERE (? IS NULL OR source = ?) AND date BETWEEN ? AND ?
         AND (instr(heading, term.value) > 0 OR instr(content, term.value) > 0)
-      GROUP BY n.key
-      ORDER BY count(*) DESC, sum(instr(heading, term.value) > 0) DESC, date DESC, n.key DESC
-      LIMIT 10`).all(JSON.stringify(words.length ? words : [""]), source ?? null, source ?? null,
-        from ?? "", to ?? "9999-12-31") as Row[];
-    return rows.map(({ text, attachments, ...notice }) => {
+      GROUP BY n.key ORDER BY date DESC, n.key DESC
+    `).all(JSON.stringify(words.size ? [...new Set([...words, ...extra])] : [""]),
+      source ?? null, source ?? null, from ?? "", to ?? "9999-12-31") as
+      (Notice & { key: string; heading: string; matched: string })[];
+    const candidates = rows.flatMap(({ heading, matched, ...notice }) => {
+      const other = scope && !scope.matches(notice.title) ? 1 : 0;
+      if (other && scope?.strict) return [];
+      const matchedTerms: string[] = words.size ? JSON.parse(matched) : [];
+      const ranks: Ranks = {};
+      return [{ notice, matchedTerms, ranks, heading, other }];
+    });
+    const merged = new Set<typeof candidates[number]>();
+    function rank(lane: keyof Ranks, vocabulary: Set<string>, limit: number) {
+      const ranked = candidates.flatMap(item => {
+        const hits = item.matchedTerms.filter(word => vocabulary.has(word));
+        if (!hits.length && words.size) return [];
+        return [{ item, count: hits.length, titles: hits.filter(word => item.heading.includes(word)).length }];
+      });
+      if (lane !== "latest") ranked.sort((a, b) =>
+        a.item.other - b.item.other || b.count - a.count || b.titles - a.titles);
+      ranked.slice(0, limit).forEach(({ item }, i) => {
+        item.ranks[lane] = i + 1;
+        merged.add(item);
+      });
+    }
+    rank("relevance", words, 10);
+    rank("latest", words, 5);
+    if (extra.size) rank("expansion", extra, 5);
+    const body = this.db.prepare("SELECT text, attachments FROM notices WHERE key=?");
+    return [...merged].sort((a, b) => a.other - b.other).map(({ notice, matchedTerms, ranks }) => {
+      const { text, attachments } = body.get(notice.key) as Pick<Row, "text" | "attachments">;
       const files: IndexedNotice["attachments"] = JSON.parse(attachments);
-      return { ...notice, snippet: snippet([text, ...files.map(file => file.name)].join("\n"), words) };
+      return { ...notice, matchedTerms, ranks,
+        snippet: snippet([text, ...files.map(file => file.name)].join("\n"), matchedTerms) };
     });
   }
 
@@ -151,7 +203,8 @@ export class NoticeIndex {
   }
 }
 
-const local = globalThis as typeof globalThis & { dlutNoticeIndex?: NoticeIndex };
+// 热更新时重新加载检索逻辑。后台同步和请求通过同一份 WAL 数据库共享数据。
+let currentIndex: NoticeIndex | undefined;
 export function noticeIndex() {
-  return local.dlutNoticeIndex ??= new NoticeIndex(dataDir);
+  return currentIndex ??= new NoticeIndex(dataDir);
 }
