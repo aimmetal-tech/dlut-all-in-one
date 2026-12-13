@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { literal, normalize, type NoticeHit, type Search } from "../notices/bm25.ts";
-import { dimensions, EmbeddingError, ollama } from "../notices/embedding.ts";
+import { dimensions, EmbeddingError, type Embedder } from "../notices/embedding.ts";
 import type { IndexedNotice, NoticeIndex } from "../notices/index.ts";
-import { VectorStore } from "../notices/vectors.ts";
+import { vectorFile, VectorStore } from "../notices/vectors.ts";
 import { dataDir } from "../site/paths.ts";
 import type { buildHarness } from "./harness.ts";
 
@@ -15,16 +15,12 @@ export type SemanticBackend = {
 };
 export type SemanticStatus = { status: string; reused: boolean; ms: number };
 
-export function localVectors(index: Pick<NoticeIndex, "vectorDocuments">, directory = dataDir, client = ollama()): SemanticBackend {
+export function noticeVectors(index: Pick<NoticeIndex, "vectorDocuments">, client: Embedder, directory = dataDir): SemanticBackend {
   return {
     async encode(query, signal) {
-      if (!existsSync(join(directory, "notice-vectors.sqlite"))) throw new EmbeddingError("not-ready");
-      const digest = await client.digest(signal);
-      const [vector] = await client.embed([
-        "Instruct: Given a student question, retrieve university notices that answer it.\nQuery:" + query,
-      ], signal);
-      if (await client.digest(signal) !== digest) throw new EmbeddingError("model-changed");
-      return { digest, vector };
+      if (!existsSync(join(directory, vectorFile))) throw new EmbeddingError("not-ready");
+      const [vector] = await client.embed([query], signal);
+      return { digest: client.version, vector };
     },
     snapshot(digest) {
       const store = new VectorStore(directory, true);
@@ -37,8 +33,8 @@ export function localVectors(index: Pick<NoticeIndex, "vectorDocuments">, direct
   };
 }
 
-// 由独立校准集的无关问题最高分和相关目标最低分确定，适用于当前 Qwen3 及分段规格。
-export const similarityThreshold = 0.51;
+// BGE-M3 在独立校准集上按 0.01 步长选择正负样本平衡准确率最高的阈值。
+export const similarityThreshold = 0.61;
 
 export function nearest(passages: Passage[], vector: Float32Array, search: Search, minScore = similarityThreshold) {
   const best = new Map<string, NoticeHit>();
@@ -119,7 +115,7 @@ export function createHybridSearch(
       pending = backend.encode(query, AbortSignal.any([signal, AbortSignal.timeout(3000)]));
       cache.set(query, pending);
     }
-    // 查询向量只在本轮复用。等待 Ollama 时先完成本地关键词检索。
+    // 查询向量只在本轮复用。等待云端编码时先完成本地关键词检索。
     const lexical = index.search(filtered);
     const elapsed = () => Math.round((performance.now() - start) * 100) / 100;
     try {

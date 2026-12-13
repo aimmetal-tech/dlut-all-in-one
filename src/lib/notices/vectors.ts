@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { dataDir } from "../site/paths.ts";
-import { dimensions, embeddingModel, EmbeddingError, ollama, type Embedder } from "./embedding.ts";
+import { bgeM3, dimensions, embeddingModel, EmbeddingError, type Embedder } from "./embedding.ts";
 import { sources } from "./feed.ts";
 import type { IndexedNotice, NoticeIndex } from "./index.ts";
 
+export const vectorFile = "notice-vectors-bge-m3.sqlite";
 const chunkSize = 500, overlap = 60, batchSize = 8;
 const format = [embeddingModel, dimensions, chunkSize, overlap, "notice-v1"].join(":");
 type Catalog = Pick<NoticeIndex, "vectorDocuments">;
@@ -40,7 +41,7 @@ export class VectorStore {
   private db: DatabaseSync;
 
   constructor(directory: string, readOnly = false) {
-    this.db = new DatabaseSync(join(directory, "notice-vectors.sqlite"), { readOnly });
+    this.db = new DatabaseSync(join(directory, vectorFile), { readOnly });
     if (!readOnly) this.db.exec(`
       PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
@@ -59,7 +60,7 @@ export class VectorStore {
     const all = index.vectorDocuments().flatMap(chunks);
     this.db.prepare(`DELETE FROM chunks WHERE content_hash NOT IN (SELECT value FROM json_each(?))`)
       .run(JSON.stringify(all.map(c => c.hash)));
-    const digest = await client.digest(AbortSignal.any([signal, AbortSignal.timeout(3000)]));
+    const digest = client.version;
     const old = this.db.prepare(`SELECT notice_key, chunk_index, content_hash FROM chunks
       WHERE model_digest=? AND length(vector)=?`).all(digest, dimensions * 4);
     const hashes = new Map(old.map(r => [`${r.notice_key}:${r.chunk_index}`, r.content_hash]));
@@ -69,9 +70,7 @@ export class VectorStore {
     for (let offset = 0; offset < pending.length; offset += batchSize) {
       const batch = pending.slice(offset, offset + batchSize);
       const vectors = await client.embed(batch.map(c => c.input), AbortSignal.any([signal, AbortSignal.timeout(120_000)]));
-      if (await client.digest(AbortSignal.any([signal, AbortSignal.timeout(3000)])) !== digest) {
-        throw new EmbeddingError("model-changed");
-      }
+      signal.throwIfAborted();
       // 每批单独提交，重启后按内容哈希从未完成的片段继续。
       this.db.exec("BEGIN IMMEDIATE");
       try {
@@ -85,7 +84,7 @@ export class VectorStore {
     return { chunks: all.length, embedded: pending.length };
   }
 
-  // 只在通知、切分规则和模型摘要均一致时使用整份向量索引。
+  // 只在通知、切分规则和模型版本均一致时使用整份向量索引。
   snapshot(index: Catalog, digest: string) {
     const rows = this.db.prepare("SELECT * FROM chunks WHERE model_digest=?").all(digest) as Stored[];
     const stored = new Map(rows.map(r => [`${r.notice_key}:${r.chunk_index}`, r]));
@@ -103,9 +102,11 @@ export class VectorStore {
 
 let building: Promise<void> | undefined;
 async function refresh(index: Catalog) {
+  const client = bgeM3();
+  if (!client) return;
   const store = new VectorStore(dataDir);
   try {
-    await store.sync(index, ollama());
+    await store.sync(index, client);
   } finally {
     store.close();
   }
@@ -114,9 +115,7 @@ async function refresh(index: Catalog) {
 export function updateVectors(index: Catalog) {
   if (building) return building;
   building = refresh(index).catch(error => {
-    if (!(error instanceof EmbeddingError) || error.message !== "offline") {
-      console.warn("本地通知向量同步未完成", error instanceof EmbeddingError ? error.message : error.name);
-    }
+    console.warn("BGE-M3 通知向量同步未完成", error instanceof EmbeddingError ? error.message : error.name);
   }).finally(() => {
     building = undefined;
   });

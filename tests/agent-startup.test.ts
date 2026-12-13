@@ -8,10 +8,11 @@ test("跳过启动钩子时，直接提问也会补启动一次同步，等正�
   const directory = await mkdtemp(join(tmpdir(), "agent-cold-"));
   t.mock.property(process, "env", {
     ...process.env, LOCALAPPDATA: directory, LLM_API_KEY: "fixture", LLM_BASE_URL: "https://model.invalid",
+    EMBEDDING_API_KEY: "",
   });
   let pages = 0, articles = 0, requests = 0;
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
-    if (url === "http://127.0.0.1:11434/api/tags") throw new TypeError("本机未启动 Ollama");
+    assert.ok(!url.startsWith("https://api.siliconflow.cn/"));
     if (url.startsWith("https://model.invalid/")) {
       requests++;
       const body = JSON.parse(String(init?.body));

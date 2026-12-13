@@ -27,7 +27,7 @@ function keyword(n: number): NoticeHit {
 const rows = [{ article: article(1), text: "次要段落", vector: unit(0.7) },
   { article: article(1), text: "最符合的原文段落", vector: unit(0.9) },
   { article: article(2), text: "第二篇", vector: unit(0.8) },
-  { article: article(3), text: "无关", vector: unit(0.3) }];
+  { article: article(3), text: "低于 BGE-M3 阈值", vector: unit(0.60) }];
 const online: SemanticBackend = { encode: async () => ({ vector: unit(1), digest: "model" }), snapshot: () => rows };
 
 test("语义路按每篇最高相似度保留原段，先过滤再截断，RRF 按名次合并", () => {
@@ -78,7 +78,7 @@ test("向量请求与关键词检索重叠；单轮查询复用并最多生成�
 test("模型不在线、超时或版本不一致时保留原排序，用户取消必须继续传播", async () => {
   const lexical = [keyword(1), keyword(2)];
   const index = { search: (input: { accepts?: unknown }) => input.accepts ? [] : lexical };
-  for (const reason of ["offline", "model-missing", "model-changed", "not-ready", "timeout"]) {
+  for (const reason of ["offline", "model-mismatch", "auth", "rate-limit", "service-error", "not-ready", "timeout"]) {
     const backend = { ...online, snapshot: () => undefined, encode: async () => {
       if (reason === "timeout") throw new DOMException("expired", "TimeoutError");
       if (reason !== "not-ready") throw new EmbeddingError(reason);

@@ -4,17 +4,20 @@ import { join } from "node:path";
 import { academicCalendar, noticeScope } from "../src/lib/agent/calendar.ts";
 import { buildHarness } from "../src/lib/agent/harness.ts";
 import { createRetrieval } from "../src/lib/agent/retrieval.ts";
-import { localVectors, nearest, similarityThreshold } from "../src/lib/agent/semantic.ts";
+import { noticeVectors, nearest, similarityThreshold } from "../src/lib/agent/semantic.ts";
+import { bgeM3 } from "../src/lib/notices/embedding.ts";
 import { NoticeIndex } from "../src/lib/notices/index.ts";
 import { dataDir } from "../src/lib/site/paths.ts";
 import { exact, paraphrase, multi, metrics, weekly } from "./notice-samples.mjs";
 
 const now = new Date("2026-12-13T12:00:00+08:00");
 const calendar = academicCalendar(now);
+const client = bgeM3();
+if (!client) throw new Error("请配置独立的 EMBEDDING_API_KEY。");
 const index = new NoticeIndex(dataDir, { readOnly: true });
 const db = new DatabaseSync(join(dataDir, "notices.sqlite"), { readOnly: true });
 const version = () => db.prepare("PRAGMA data_version").get().data_version;
-const vectors = localVectors(index);
+const vectors = noticeVectors(index, client);
 const graduate = "courses/8913", csp = "campus/9773", cet = "campus/9893", hall = "campus/9913";
 const course = "campus/8953";
 

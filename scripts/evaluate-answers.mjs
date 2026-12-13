@@ -2,8 +2,8 @@
 import { createHash } from "node:crypto";
 import { answerNotices } from "../src/lib/agent/assistant.ts";
 import { createModel, modelConfig } from "../src/lib/agent/model.ts";
-import { localVectors } from "../src/lib/agent/semantic.ts";
-import { ollama } from "../src/lib/notices/embedding.ts";
+import { noticeVectors } from "../src/lib/agent/semantic.ts";
+import { bgeM3 } from "../src/lib/notices/embedding.ts";
 import { NoticeIndex } from "../src/lib/notices/index.ts";
 import { dataDir } from "../src/lib/site/paths.ts";
 import { cases, covers, grade, groups } from "./answer-cases.mjs";
@@ -14,9 +14,9 @@ const modes = option === "--compare" ? ["rag", "agentic"] : [option === "--agent
 const config = modelConfig();
 if (!config) throw new Error("真实回放需要配置对话模型。");
 const model = createModel(config);
+const client = bgeM3();
+if (!client) throw new Error("请配置独立的 EMBEDDING_API_KEY。");
 const index = new NoticeIndex(dataDir, { readOnly: true });
-const client = ollama();
-const digest = () => client.digest(AbortSignal.timeout(3000));
 const fingerprint = docs => createHash("sha256").update(JSON.stringify(docs)).digest("hex");
 const histories = new Map(modes.map(mode => [mode, new Map()]));
 
@@ -26,8 +26,8 @@ async function run(sample, mode) {
   const events = [];
   let answer = "", references = [], embeddings = 0, done = false, calls = 0;
   const signal = AbortSignal.timeout(90_000);
-  const vectors = localVectors(index, dataDir, {
-    digest: client.digest,
+  const vectors = noticeVectors(index, {
+    version: client.version,
     embed(input, abort) { embeddings++; return client.embed(input, abort); },
   });
   let firstMs;
@@ -110,8 +110,7 @@ function report(results) {
 try {
   const docs = index.vectorDocuments();
   const hash = fingerprint(docs);
-  const version = await digest();
-  const passages = localVectors(index).snapshot(version);
+  const passages = noticeVectors(index, client).snapshot(client.version);
   if (index.status().partial || !passages?.length) throw new Error("请等待两个公开栏目和本机向量库同步完毕。");
   for (const sample of cases) {
     const targets = sample.sources.flat().map(k => index.read(k));
@@ -121,7 +120,7 @@ try {
     }
   }
   console.log(JSON.stringify({ model: config.model, documents: docs.length, chunks: passages.length,
-    hash, digest: version, status: index.status(), started: new Date().toISOString() }));
+    hash, embeddingVersion: client.version, status: index.status(), started: new Date().toISOString() }));
   // 对照时预热共享的检索服务。相邻两题在同一模式下并发运行，逐批轮换先后顺序。
   if (modes.length > 1) {
     index.search({ terms: ["教学通知"] });
@@ -139,8 +138,8 @@ try {
       }
     }
   }
-  if (fingerprint(index.vectorDocuments()) !== hash || await digest() !== version) {
-    throw new Error("测试期间通知或模型发生变化，请在同步结束后重新测试。");
+  if (fingerprint(index.vectorDocuments()) !== hash) {
+    throw new Error("测试期间通知发生变化，请在同步结束后重新测试。");
   }
   for (const [mode, rows] of results) {
     const summary = report(rows);

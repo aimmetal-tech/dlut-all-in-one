@@ -11,6 +11,7 @@
 !src/**/*.svg
 !tests/**/*.ts
 !scripts/invite.mjs
+!scripts/answer-cases.mjs
 !public/**/*.svg
 !public/**/*.png
 **/.env*

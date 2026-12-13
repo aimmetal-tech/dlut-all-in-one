@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { dimensions, embeddingModel, ollama, type Embedder } from "../src/lib/notices/embedding.ts";
+import { noticeVectors } from "../src/lib/agent/semantic.ts";
+import { bgeM3, dimensions, embeddingModel, embeddingVersion, type Embedder } from "../src/lib/notices/embedding.ts";
 import { NoticeIndex, type IndexedNotice } from "../src/lib/notices/index.ts";
 import { chunks, VectorStore } from "../src/lib/notices/vectors.ts";
 
@@ -30,7 +31,7 @@ async function fixture(t: TestContext) {
     index.close();
     await rm(dir, { recursive: true, force: true });
   });
-  return { index, write, store, reopen(readOnly = false) {
+  return { dir, index, write, store, reopen(readOnly = false) {
     store.close();
     return store = new VectorStore(dir, readOnly);
   } };
@@ -50,23 +51,70 @@ test("沿段落和表格行分段，长段重叠，保留附件名，微信只�
   assert.equal(chunks({ ...doc, key: "wechat/demo" })[0].input, doc.title);
 });
 
-test("本机 Ollama 只接收指定模型和文本，校验向量与摘要，不携带密钥", async () => {
-  const client = ollama(async (url, init) => {
+test("BGE-M3 使用独立密钥，按返回序号重排并归一化批量向量", async t => {
+  t.mock.property(process, "env", { NODE_ENV: "test", LLM_API_KEY: "chat-only", EMBEDDING_API_KEY: "" });
+  assert.equal(bgeM3(), undefined);
+  process.env.EMBEDDING_API_KEY = "chat-only";
+  assert.equal(bgeM3(), undefined);
+  process.env.EMBEDDING_API_KEY = "test-embedding";
+  const client = bgeM3(async (url, init) => {
+    assert.equal(url, "https://api.siliconflow.cn/v1/embeddings");
+    assert.equal(init?.method, "POST");
     assert.equal(init?.redirect, "error");
-    assert.equal(new Headers(init?.headers).has("authorization"), false);
-    if (url === "http://127.0.0.1:11434/api/tags") return Response.json({ models: [{ name: embeddingModel, digest: "v1" }] });
-    assert.equal(url, "http://127.0.0.1:11434/api/embed");
-    assert.deepEqual(JSON.parse(String(init?.body)), { model: embeddingModel, input: ["测试"], truncate: false });
-    return Response.json({ embeddings: [Array.from(unit(), v => v * 2)] });
-  });
+    assert.equal(init?.cache, "no-store");
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer test-embedding");
+    assert.deepEqual(JSON.parse(String(init?.body)), {
+      model: "BAAI/bge-m3", input: ["甲", "乙"], encoding_format: "float",
+    });
+    return Response.json({ model: embeddingModel, data: [
+      { index: 1, embedding: Array.from(unit(2), v => v * 4) },
+      { index: 0, embedding: Array.from(unit(1), v => v * 3) },
+    ] });
+  })!;
+  assert.deepEqual(await client.embed(["甲", "乙"], new AbortController().signal), [unit(1), unit(2)]);
+});
+
+test("拒绝错误模型、缺项、重复编号和无效向量，限流和鉴权错误不暴露响应", async t => {
+  t.mock.property(process, "env", { NODE_ENV: "test", EMBEDDING_API_KEY: "test-embedding" });
   const signal = new AbortController().signal;
-  assert.equal(await client.digest(signal), "v1");
-  assert.deepEqual((await client.embed(["测试"], signal))[0], unit());
-  for (const embeddings of [[], [[1]], [Array(dimensions).fill(0)], [Array(dimensions).fill(null)]]) {
-    await assert.rejects(ollama(async () => Response.json({ embeddings })).embed(["测试"], signal), /invalid/);
+  const valid = { index: 0, embedding: [...unit()] };
+  for (const embedding of [[], [1], Array(dimensions).fill(0), Array(dimensions).fill(null)]) {
+    const client = bgeM3(async () => Response.json({ model: embeddingModel, data: [{ index: 0, embedding }] }))!;
+    await assert.rejects(client.embed(["测试"], signal), /invalid-vector/);
   }
-  await assert.rejects(ollama(async () => Response.json({ models: [] })).digest(signal), /model-missing/);
-  await assert.rejects(ollama(async () => { throw new TypeError(); }).digest(signal), /offline/);
+  for (const data of [[], [valid, valid], [valid, { ...valid, index: 2 }], [valid, null]]) {
+    const client = bgeM3(async () => Response.json({ model: embeddingModel, data }))!;
+    await assert.rejects(client.embed(["甲", "乙"], signal), /invalid/);
+  }
+  const wrong = bgeM3(async () => Response.json({ model: "other", data: [valid] }))!;
+  await assert.rejects(wrong.embed(["测试"], signal), /model-mismatch/);
+  for (const [status, message] of [[401, "auth"], [403, "auth"], [429, "rate-limit"], [503, "service-error"]] as const) {
+    const client = bgeM3(async () => new Response("private upstream error", { status }))!;
+    await assert.rejects(client.embed(["测试"], signal), { message });
+  }
+  await assert.rejects(bgeM3(async () => { throw new TypeError("private"); })!.embed(["测试"], signal), { message: "offline" });
+  const controller = new AbortController();
+  const abort = bgeM3(async () => { controller.abort(); throw controller.signal.reason; })!;
+  await assert.rejects(abort.embed(["测试"], controller.signal), { name: "AbortError" });
+});
+
+test("BGE-M3 索引与旧库隔离，查询使用原始语义文本，不添加 Qwen 指令", async t => {
+  const { dir, index, store, write } = await fixture(t);
+  const legacy = join(dir, "notice-vectors.sqlite");
+  await writeFile(legacy, "old vectors");
+  write([notice(1)]);
+  const inputs: string[][] = [];
+  const client = { version: embeddingVersion, async embed(batch: string[]) {
+    inputs.push(batch);
+    return batch.map(() => unit());
+  } };
+  await store.sync(index, client);
+  const backend = noticeVectors(index, client, dir);
+  const { digest } = await backend.encode("查询截止时间", new AbortController().signal);
+  assert.deepEqual(inputs, [["校区通知 · 课程1\n选课时间"], ["查询截止时间"]]);
+  assert.equal(backend.snapshot(digest)?.length, 1);
+  assert.equal(backend.snapshot("qwen"), undefined);
+  assert.equal(await readFile(legacy, "utf8"), "old vectors");
 });
 
 test("按 8 段提交，失败后重开续建，更新和撤稿不留旧结果，只读重放不重新建库", async t => {
@@ -74,7 +122,7 @@ test("按 8 段提交，失败后重开续建，更新和撤稿不留旧结果�
   const docs = Array.from({ length: 10 }, (_, i) => notice(i + 1));
   write(docs);
   const batches: number[] = [];
-  const client: Embedder = { digest: async () => "v1", embed: async inputs => {
+  const client: Embedder = { version: "v1", embed: async inputs => {
     batches.push(inputs.length);
     if (batches.length === 2) throw new Error("模拟中断");
     return inputs.map(() => unit(3));
@@ -94,15 +142,13 @@ test("按 8 段提交，失败后重开续建，更新和撤稿不留旧结果�
   assert.equal(reopen(true).snapshot(index, "v1")!.length, 8);
 });
 
-test("模型切换时拒用混合版本，变更后重新生成", async t => {
+test("编码版本变化时拒用旧向量，重建后才可读取", async t => {
   const { index, store, write } = await fixture(t);
   write([notice(1)]);
-  const client: Embedder = { digest: async () => "old", embed: async () => [unit()] };
+  const client: Embedder = { version: "old", embed: async () => [unit()] };
   await store.sync(index, client);
   assert.equal(store.snapshot(index, "new"), undefined);
-  let calls = 0;
-  await assert.rejects(store.sync(index, { ...client, digest: async () => ++calls === 1 ? "new" : "newer" }), /model-changed/);
-  assert.equal(store.snapshot(index, "new"), undefined);
-  assert.equal((await store.sync(index, { ...client, digest: async () => "newer" })).embedded, 1);
+  assert.equal((await store.sync(index, { ...client, version: "new" })).embedded, 1);
   assert.equal(store.snapshot(index, "old"), undefined);
+  assert.equal(store.snapshot(index, "new")!.length, 1);
 });

@@ -189,10 +189,17 @@ invoke ok check
 printf 'NODE_OPTIONS=unexpected\n' >> "$fixture/agent.env"
 invoke reject "release $second"
 [[ ! -s $fixture/log && $(<"$fixture/running") == "$first" ]] || fail "无效模型配置仍进入发布"
-printf 'LLM_API_KEY=mock-secret\nLLM_BASE_URL=https://example.invalid\nLLM_MODEL=deepseek-flash\n' > "$fixture/agent.env"
+printf 'LLM_API_KEY=mock-secret\nLLM_BASE_URL=https://example.invalid\nLLM_MODEL=deepseek-flash\nEMBEDDING_API_KEY=mock-secret\n' > "$fixture/agent.env"
+invoke reject check
+printf 'LLM_API_KEY=mock-secret\nLLM_BASE_URL=https://example.invalid\nEMBEDDING_API_KEY=\n' > "$fixture/agent.env"
+invoke reject check
+printf 'LLM_API_KEY=mock-secret\nLLM_BASE_URL=https://example.invalid\nLLM_MODEL=deepseek-flash\nEMBEDDING_API_KEY=mock-vector-key\n' > "$fixture/agent.env"
+printf 'EMBEDDING_API_KEY=another-key\n' >> "$fixture/agent.env"
+invoke reject check
+printf 'LLM_API_KEY=mock-secret\nLLM_BASE_URL=https://example.invalid\nLLM_MODEL=deepseek-flash\nEMBEDDING_API_KEY=mock-vector-key\n' > "$fixture/agent.env"
 invoke ok "release $second"
 grep -Fq -- " --env-file $fixture/agent.env " "$fixture/log" || fail "未传入管理员的模型配置"
-if grep -Fq 'mock-secret' "$fixture/log" "$fixture/out"; then fail "模型密钥出现在参数或日志中"; fi
+if grep -Eq 'mock-secret|mock-vector-key' "$fixture/log" "$fixture/out"; then fail "模型密钥出现在参数或日志中"; fi
 [[ $(<"$fixture/running") == "$second" && $(<"$fixture/names/$expected_app-previous") == "$first" ]] ||
   fail "正常发布没有保留上一版"
 

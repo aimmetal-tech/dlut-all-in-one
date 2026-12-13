@@ -68,21 +68,28 @@ ssh -T -o StrictHostKeyChecking=yes -i <部署私钥路径> -p <SSH端口> deplo
 
 管理员在服务器上单独配置模型。已部署旧版受限入口的服务器，先按上节更新 `scripts/deploy.sh` 的已安装副本。模型密钥只保存在服务器，不写入仓库、Actions Secrets、镜像或发布包。
 
-在 root 的私有目录中准备 `/root/agent.env`，使用 LF 换行，直接填写值，不加引号或 `export`。将第一行的占位符替换为实际密钥。
+在 root 的私有目录中准备 `/root/agent.env`，使用 LF 换行，直接填写值，不加引号或 `export`。用对应平台的密钥替换占位符。仅使用关键词检索时删除最后一行。
 
 ```dotenv
 LLM_API_KEY=<模型密钥>
 LLM_BASE_URL=https://api.deepseek.com/anthropic
 LLM_MODEL=deepseek-flash
+EMBEDDING_API_KEY=<硅基流动国内站独立密钥>
 ```
 
-前两项必填。服务使用 Anthropic Messages 协议，基础地址可以带或不带末尾的 `/v1`。`LLM_MODEL` 省略时使用 `deepseek-flash`。以 root 执行以下命令，`deploy` 组应仅包含部署账号。
+前两项必填。服务使用 Anthropic Messages 协议，基础地址可以带或不带末尾的 `/v1`。`LLM_MODEL` 省略时使用 `deepseek-flash`。
+
+向量检索使用[硅基流动国内站](https://cloud.siliconflow.cn/account/ak)独立的 `EMBEDDING_API_KEY`，不能复用对话密钥。容器需能通过 HTTPS 访问 `api.siliconflow.cn`。应用固定调用 [BAAI/bge-m3](https://docs.siliconflow.cn/docs/api/embeddings-post)，无需部署 Ollama 或开放向量服务端口。不要添加额外的模型地址变量。**更新前先确认服务器上的受限入口已支持该变量**，旧版入口会在预检时拒绝它。按上文使用经审核的新版脚本安装，普通工作流不会替换服务器上的入口。
+
+以 root 执行以下命令，`deploy` 组应仅包含部署账号。
 
 ```bash
 install -o root -g deploy -m 0640 /root/agent.env /etc/dlut-deploy/agent.env
 ```
 
 预检拒绝符号链接、非 root 所有、权限不符或包含额外变量的配置。服务器上的部署脚本在创建容器时通过 `--env-file` 传入配置，更新后重新发布才会生效。回滚会恢复旧容器创建时的配置。未安装此文件时仍可发布并使用普通通知检索，登录后访问 `POST /api/agent/chat` 返回 503。健康检查不调用模型。
+
+首次启用时，后台将公开通知的栏目、标题、网页正文片段和附件名称发给向量服务，生成本地数据卷中的 `notice-vectors-bge-m3.sqlite`。旧版 Qwen 向量库独立保留。提问时发送检索文本及相关追问上下文，不上传附件文件、学校会话或历史回答全文。未配置向量密钥、索引未就绪、服务故障或查询超过 3 秒时，助手仍使用关键词检索。健康接口不验证向量服务，验收时还应检查新库和实际通知问答。不要将容器环境或密钥原文写入日志。
 
 ## 手动发布
 

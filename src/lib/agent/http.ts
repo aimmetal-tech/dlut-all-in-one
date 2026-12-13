@@ -1,4 +1,5 @@
 import { noticeIndex } from "../notices/index.ts";
+import { bgeM3 } from "../notices/embedding.ts";
 import { startNoticeSync } from "../notices/sync.ts";
 import { siteAccess, siteUnauthorized } from "../site/http.ts";
 import type { SiteStore } from "../site/store.ts";
@@ -6,7 +7,7 @@ import { answerNotices, type Assistant } from "./assistant.ts";
 import { questionLimit, type ChatEvent } from "./chat.ts";
 import { conversationStore, type ConversationStore } from "./conversation.ts";
 import { createModel, modelConfig } from "./model.ts";
-import { localVectors } from "./semantic.ts";
+import { noticeVectors } from "./semantic.ts";
 
 const headers = { "Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin" };
 
@@ -16,7 +17,9 @@ function service() {
   const config = modelConfig();
   if (!config) return null;
   const index = noticeIndex();
-  return { model: createModel(config), index, sync: startNoticeSync(), vectors: localVectors(index) };
+  const embedding = bgeM3();
+  return { model: createModel(config), index, sync: startNoticeSync(),
+    vectors: embedding && noticeVectors(index, embedding) };
 }
 
 export async function handleChat(req: Request, store?: SiteStore, connect: () => Assistant | null = service,

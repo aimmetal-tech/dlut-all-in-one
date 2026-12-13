@@ -10,6 +10,7 @@ COPY next.config.ts tsconfig.json postcss.config.mjs eslint.config.mjs ./
 COPY public ./public
 COPY src ./src
 COPY tests ./tests
+COPY scripts/answer-cases.mjs ./scripts/
 RUN pnpm test && pnpm lint && DLUT_STANDALONE=1 pnpm build
 
 FROM node:24-bookworm-slim AS runtime

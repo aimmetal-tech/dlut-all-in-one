@@ -1,8 +1,8 @@
 // 仅使用固定公开问题和现有的只读通知库，不经过站点会话或对话持久化接口。
 import { answerNotices } from "../src/lib/agent/assistant.ts";
 import { createModel, modelConfig } from "../src/lib/agent/model.ts";
-import { localVectors } from "../src/lib/agent/semantic.ts";
-import { ollama } from "../src/lib/notices/embedding.ts";
+import { noticeVectors } from "../src/lib/agent/semantic.ts";
+import { bgeM3 } from "../src/lib/notices/embedding.ts";
 import { NoticeIndex } from "../src/lib/notices/index.ts";
 import { dataDir } from "../src/lib/site/paths.ts";
 import { weekly } from "./notice-samples.mjs";
@@ -10,14 +10,15 @@ import { weekly } from "./notice-samples.mjs";
 const config = modelConfig();
 if (!config) throw new Error("请配置 LLM_API_KEY 和 LLM_BASE_URL。");
 const model = createModel(config);
+const client = bgeM3();
+if (!client) throw new Error("请配置独立的 EMBEDDING_API_KEY。");
 const index = new NoticeIndex(dataDir, { readOnly: true });
-const client = ollama();
 
 async function replay(question, scenario) {
   let answer = "";
   let sources = [];
   let embeddingCalls = 0;
-  const vectors = localVectors(index, dataDir, { digest: client.digest, embed(input, signal) {
+  const vectors = noticeVectors(index, { version: client.version, embed(input, signal) {
     embeddingCalls++;
     return client.embed(input, signal);
   } });
