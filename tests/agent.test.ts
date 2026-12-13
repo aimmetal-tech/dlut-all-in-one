@@ -9,7 +9,7 @@ import type { AnswerEvent, ChatInput } from "../src/lib/agent/chat.ts";
 import { ConversationStore } from "../src/lib/agent/conversation.ts";
 import { handleChat } from "../src/lib/agent/http.ts";
 import type { Block, Model } from "../src/lib/agent/model.ts";
-import type { RetrievalTrace } from "../src/lib/agent/retrieval.ts";
+import { createRetrieval, type RetrievalTrace } from "../src/lib/agent/retrieval.ts";
 import { noticeRef } from "../src/lib/notices/feed.ts";
 import { NoticeIndex } from "../src/lib/notices/index.ts";
 import { siteCookie } from "../src/lib/site/http.ts";
@@ -324,6 +324,37 @@ test("本学期本科考试周不引用研究生排课和往年通知", async t 
   }, { question: "本学期本科考试周的安排", history: [] });
   assert.match(JSON.stringify(events), /暂未找到/);
   assert.doesNotMatch(JSON.stringify(events), /研究生|2025年/);
+});
+
+test("工具只返回实际命中的短语，调试信息保留分数、匹配类型和排名，不输出检索词或正文", async t => {
+  const { index } = await fixture(t);
+  const trace: RetrievalTrace[] = [];
+  const tools = createRetrieval(index, "补退选截止时间", undefined, event => trace.push(event));
+  const result = tools.run({ type: "tool_use", id: "test", name: "search_notices",
+    input: { terms: ["补退选截止时间"] } }, 1);
+  assert.equal(result.type, "tool_result");
+  const [hit] = JSON.parse(result.content);
+  assert.equal(hit.key, "courses/8943");
+  assert.equal(hit.matchType, "partial");
+  assert.deepEqual(hit.matchedTerms, ["补退", "退选"]);
+  assert.match(hit.snippet, /9月14日/);
+  const [event] = trace;
+  assert.ok("hits" in event);
+  assert.ok(event.ms >= 0 && event.hits[0].bm25! < 0);
+  assert.equal(event.hits[0].matchType, "partial");
+  assert.equal(event.hits[0].ranks.relevance, 1);
+  assert.doesNotMatch(JSON.stringify(trace), /补退|截止|9月|选课|test/);
+});
+
+test("考试人群筛选先于排名截断，研究生通知不会挤掉本科周考", async t => {
+  const { index } = await fixture(t);
+  const notices = Array.from({ length: 12 }, (_, i) => ({
+    source: "campus" as const, title: "研究生考试安排", date: "2026-12-12", url: noticeRef("campus", String(600 + i))!.url,
+  }));
+  index.merge([{ source: "campus", status: "ok", notices }], false);
+  const tools = createRetrieval(index, "本科考试周", undefined);
+  tools.run({ type: "tool_use", name: "search_notices", id: "one", input: { terms: ["考试安排"] } }, 1);
+  assert.deepEqual([...tools.hits.keys()], ["campus/9923"]);
 });
 
 test("发现较新的更正时先读更正，复查后仍可主动换词，过渡文字不进入流式回答", async t => {

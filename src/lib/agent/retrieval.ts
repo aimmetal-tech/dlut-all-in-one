@@ -4,7 +4,7 @@ import type { Block, Tool } from "./model.ts";
 
 export const search: Tool = {
   name: "search_notices",
-  description: "检索校区通知和选课管理的标题、正文及附件名称。返回相关性、最新、校园别名三路去重后的最多20篇。用短词，空数组查最新，日期只限制发布日期。",
+  description: "检索校区通知和选课管理的标题、正文及附件名。返回 BM25 相关性、最新、校园别名三路去重后的最多20篇。保留课程代码和缩写，空数组查最新，日期只限制发布日期。",
   input_schema: {
     type: "object", required: ["terms"], additionalProperties: false,
     properties: {
@@ -31,7 +31,7 @@ function validDate(value: unknown): value is string | undefined {
 
 type Invocation = Extract<Block, { type: "tool_use" }>;
 export type RetrievalTrace = { round: number; ms: number } & (
-  | { tool: "search_notices"; hits: { key: string; ranks: NoticeHit["ranks"] }[] }
+  | { tool: "search_notices"; hits: Pick<NoticeHit, "key" | "ranks" | "bm25" | "matchType">[] }
   | { tool: "read_notice"; documents: { key: string; number: number; reused: boolean }[] }
   | { tool: "search_notices" | "read_notice" | "unknown"; invalid: true }
   | { model: "tools" | "answer" | "forced" }
@@ -51,13 +51,23 @@ export function createRetrieval(
   const graduate = question.includes("研究生");
   const needUndergrad = undergraduate || !graduate;
   const needGraduate = graduate || !undergraduate;
+  // 对考试周既要按学期排除旧安排，也要在截断候选前排除不适用的学生类别。
+  const searchScope = exam ? {
+    strict: true,
+    matches(title: string) {
+      if (scope && !scope.matches(title)) return false;
+      if (!needUndergrad && title.includes("本科") && !title.includes("研究生")) return false;
+      if (!needGraduate && title.includes("研究生") && !title.includes("本科")) return false;
+      return true;
+    },
+  } : scope;
   let searched = false;
   let stopped = false;
   let checkedExamWeek = false;
 
   function run({ name, input, id }: Invocation, round: number): Block {
     const start = performance.now();
-    const ms = () => Math.round(performance.now() - start);
+    const ms = () => Math.round((performance.now() - start) * 100) / 100;
     const result = (data: unknown): Block => ({ type: "tool_result", tool_use_id: id, content: JSON.stringify(data) });
     function invalid(message: string): Block {
       const tool = name === "search_notices" || name === "read_notice" ? name : "unknown";
@@ -72,20 +82,14 @@ export function createRetrieval(
           !terms.every(t => typeof t === "string" && t.trim() && t.length <= 64) ||
           (source !== undefined && source !== "campus" && source !== "courses") ||
           !validDate(from) || !validDate(to)) return invalid("请检查关键词、栏目和发布日期。");
-      const results = index.search({ terms, source, from, to, scope }).filter(hit => {
-        if (!exam) return true;
-        // 集中考试周和逐周考试同时核对，只向指定人群提供适用的考务资料。
-        if (scope && !scope.matches(hit.title)) return false;
-        if (!needUndergrad && hit.title.includes("本科") && !hit.title.includes("研究生")) return false;
-        if (!needGraduate && hit.title.includes("研究生") && !hit.title.includes("本科")) return false;
-        return true;
-      });
+      const results = index.search({ terms, source, from, to, scope: searchScope });
       searched = true;
       if (terms.length === 1 && terms[0] === "考试周" && !source && !from && !to) checkedExamWeek = true;
       for (const hit of results) hits.set(hit.key, hit);
-      trace?.({ round, ms: ms(), tool: "search_notices", hits: results.map(({ key, ranks }) => ({ key, ranks })) });
-      return result(results.map(({ key, source, title, date, snippet, matchedTerms, ranks }) =>
-        ({ key, source, title, date, snippet, matchedTerms, ranks })));
+      trace?.({ round, ms: ms(), tool: "search_notices",
+        hits: results.map(({ key, ranks, bm25, matchType }) => ({ key, ranks, bm25, matchType })) });
+      return result(results.map(({ key, source, title, date, snippet, matchedTerms, ranks, matchType }) =>
+        ({ key, source, title, date, snippet, matchedTerms, ranks, matchType })));
     }
 
     if (name !== read.name || !("keys" in input) || !Array.isArray(input.keys)
@@ -102,7 +106,7 @@ export function createRetrieval(
       }
       if (selected.size >= 5) break;
       const article = index.read(key);
-      if (!article || (scope?.strict && !scope.matches(article.title))) continue;
+      if (!article || (searchScope?.strict && !searchScope.matches(article.title))) continue;
       const number = selected.size + 1;
       const { snippet } = hits.get(key)!;
       selected.set(key, { article, number, snippet });

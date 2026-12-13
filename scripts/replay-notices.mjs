@@ -24,7 +24,8 @@ async function replay(question, scenario) {
     throw error;
   }
   const citations = sources.map(s => s.href.startsWith("/notices/") ? s.href.slice(9) : "wechat");
-  const summary = { scenario, ...trace.at(-1), citations };
+  const searchMs = trace.filter(e => e.tool === "search_notices").reduce((sum, e) => sum + e.ms, 0);
+  const summary = { scenario, ...trace.at(-1), searchMs: +searchMs.toFixed(2), citations };
   if (scenario.startsWith("exam")) {
     summary.weeks = [...new Set([...answer.matchAll(/第\s*(\d+)\s*周/g)].map(m => Number(m[1])))];
     summary.audiences = ["本科", "研究生"].filter(word => answer.includes(word));
