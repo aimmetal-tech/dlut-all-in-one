@@ -1,0 +1,151 @@
+import type { IndexedNotice, NoticeHit, NoticeIndex } from "../notices/index.ts";
+import type { noticeScope } from "./calendar.ts";
+import type { Block, Tool } from "./model.ts";
+
+export const search: Tool = {
+  name: "search_notices",
+  description: "检索校区通知和选课管理的标题、正文及附件名称。返回相关性、最新、校园别名三路去重后的最多20篇。用短词，空数组查最新，日期只限制发布日期。",
+  input_schema: {
+    type: "object", required: ["terms"], additionalProperties: false,
+    properties: {
+      terms: { type: "array", items: { type: "string" }, maxItems: 8 },
+      source: { type: "string", enum: ["campus", "courses"] },
+      from: { type: "string", description: "最早发布日期 YYYY-MM-DD" },
+      to: { type: "string", description: "最晚发布日期 YYYY-MM-DD" },
+    },
+  },
+};
+export const read: Tool = {
+  name: "read_notice",
+  description: "每次用本轮搜索得到的 key 读取最多3篇，累计5篇。按 number 引用。证据有缺口时可继续搜索或阅读；确认没有可用证据时传空数组。",
+  input_schema: {
+    type: "object", required: ["keys"], additionalProperties: false,
+    properties: { keys: { type: "array", items: { type: "string" }, maxItems: 3 } },
+  },
+};
+
+function validDate(value: unknown): value is string | undefined {
+  return value === undefined || (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value);
+}
+
+type Invocation = Extract<Block, { type: "tool_use" }>;
+export type RetrievalTrace = { round: number; ms: number } & (
+  | { tool: "search_notices"; hits: { key: string; ranks: NoticeHit["ranks"] }[] }
+  | { tool: "read_notice"; documents: { key: string; number: number; reused: boolean }[] }
+  | { tool: "search_notices" | "read_notice" | "unknown"; invalid: true }
+  | { model: "tools" | "answer" | "forced" }
+  | { end: "answered" | "budget" | "no-evidence" | "unavailable" | "cancelled" | "invalid-citation" | "error" }
+);
+
+type Scope = ReturnType<typeof noticeScope>;
+type Evidence = { article: IndexedNotice; number: number; snippet: string };
+
+export function createRetrieval(
+  index: Pick<NoticeIndex, "search" | "read">, question: string, scope: Scope, trace?: (entry: RetrievalTrace) => void,
+) {
+  const hits = new Map<string, NoticeHit>();
+  const selected = new Map<string, Evidence>();
+  const exam = question.includes("考试周");
+  const undergraduate = question.includes("本科");
+  const graduate = question.includes("研究生");
+  const needUndergrad = undergraduate || !graduate;
+  const needGraduate = graduate || !undergraduate;
+  let searched = false;
+  let stopped = false;
+  let checkedExamWeek = false;
+
+  function run({ name, input, id }: Invocation, round: number): Block {
+    const start = performance.now();
+    const ms = () => Math.round(performance.now() - start);
+    const result = (data: unknown): Block => ({ type: "tool_result", tool_use_id: id, content: JSON.stringify(data) });
+    function invalid(message: string): Block {
+      const tool = name === "search_notices" || name === "read_notice" ? name : "unknown";
+      trace?.({ round, ms: ms(), tool, invalid: true });
+      return { type: "tool_result", tool_use_id: id, content: message, is_error: true };
+    }
+
+    if (!input || typeof input !== "object") return invalid("请提供工具参数。");
+    if (name === search.name) {
+      const { terms, source, from, to } = input as Record<string, unknown>;
+      if (!Array.isArray(terms) || terms.length > 8 ||
+          !terms.every(t => typeof t === "string" && t.trim() && t.length <= 64) ||
+          (source !== undefined && source !== "campus" && source !== "courses") ||
+          !validDate(from) || !validDate(to)) return invalid("请检查关键词、栏目和发布日期。");
+      const results = index.search({ terms, source, from, to, scope }).filter(hit => {
+        if (!exam) return true;
+        // 集中考试周和逐周考试同时核对，只向指定人群提供适用的考务资料。
+        if (scope && !scope.matches(hit.title)) return false;
+        if (!needUndergrad && hit.title.includes("本科") && !hit.title.includes("研究生")) return false;
+        if (!needGraduate && hit.title.includes("研究生") && !hit.title.includes("本科")) return false;
+        return true;
+      });
+      searched = true;
+      if (terms.length === 1 && terms[0] === "考试周" && !source && !from && !to) checkedExamWeek = true;
+      for (const hit of results) hits.set(hit.key, hit);
+      trace?.({ round, ms: ms(), tool: "search_notices", hits: results.map(({ key, ranks }) => ({ key, ranks })) });
+      return result(results.map(({ key, source, title, date, snippet, matchedTerms, ranks }) =>
+        ({ key, source, title, date, snippet, matchedTerms, ranks })));
+    }
+
+    if (name !== read.name || !("keys" in input) || !Array.isArray(input.keys)
+        || !hits.size || input.keys.length > 3 || !input.keys.every(key => hits.has(key))) {
+      return invalid("每次只能选择本轮搜索返回的最多3个 key。");
+    }
+    if (!input.keys.length) stopped = true;
+    const documents = [];
+    for (const key of new Set<string>(input.keys)) {
+      const cached = selected.get(key);
+      if (cached) {
+        documents.push({ key, number: cached.number, reused: true });
+        continue;
+      }
+      if (selected.size >= 5) break;
+      const article = index.read(key);
+      if (!article || (scope?.strict && !scope.matches(article.title))) continue;
+      const number = selected.size + 1;
+      const { snippet } = hits.get(key)!;
+      selected.set(key, { article, number, snippet });
+      const { source, title, date, text, attachments } = article;
+      documents.push({ key, number, source, title, date, snippet, text: text.slice(0, 12000),
+        truncated: text.length > 12000, attachments: attachments.map(file => file.name), reused: false });
+    }
+    trace?.({ round, ms: ms(), tool: "read_notice",
+      documents: documents.map(({ key, number, reused }) => ({ key, number, reused })) });
+    return result({ documents, remaining: 5 - selected.size });
+  }
+
+  function gaps() {
+    if (!selected.size) return [];
+    const missing: string[] = [];
+    const articles = [...selected.values()].map(entry => entry.article);
+    if (scope && articles.every(a => !scope.matches(a.title))) {
+      missing.push("已读的都是其他学期，请换词查目标学期。");
+    }
+    const candidates = [...hits.values()].filter(hit => !scope || scope.matches(hit.title))
+      .sort((a, b) => b.date.localeCompare(a.date));
+    const update = candidates.find(hit => !selected.has(hit.key) && /更正|补充通知|延期|修订/.test(hit.title)
+      && articles.some(a => a.date <= hit.date && hit.matchedTerms.some(term =>
+        term.length >= 2 && hit.title.toLowerCase().includes(term) && a.title.toLowerCase().includes(term))));
+    if (update) missing.push(`可能有更新，先核对 ${update.key}。`);
+    if (exam) {
+      const weekly = candidates.filter(hit => /第\s*\d+\s*周.*本科生?考试/.test(hit.title));
+      const central = candidates.filter(hit => hit.title.includes("考试周") || hit.snippet.includes("考试周"));
+      const relevant = [];
+      if (needUndergrad) {
+        relevant.push(central.find(hit => hit.title.includes("本科")), ...weekly.slice(0, 3));
+      }
+      if (needGraduate) {
+        relevant.push(central.find(hit => hit.title.includes("研究生")));
+      }
+      if (!checkedExamWeek && ((needUndergrad && !weekly.length) || !central.length)) {
+        missing.push("集中或分周证据缺失，请单独查“考试周”，不限制栏目和发布日期。");
+      }
+      const unread = relevant.flatMap(hit => hit && !selected.has(hit.key) ? [hit.key] : []);
+      if (unread.length) missing.push(`待核对的考试通知：${unread.join("、")}，每次最多读3篇。`);
+    }
+    return missing;
+  }
+
+  return { hits, selected, run, gaps, get searched() { return searched; }, get stopped() { return stopped; } };
+}

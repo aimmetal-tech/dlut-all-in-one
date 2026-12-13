@@ -9,6 +9,7 @@ import type { AnswerEvent, ChatInput } from "../src/lib/agent/chat.ts";
 import { ConversationStore } from "../src/lib/agent/conversation.ts";
 import { handleChat } from "../src/lib/agent/http.ts";
 import type { Block, Model } from "../src/lib/agent/model.ts";
+import type { RetrievalTrace } from "../src/lib/agent/retrieval.ts";
 import { noticeRef } from "../src/lib/notices/feed.ts";
 import { NoticeIndex } from "../src/lib/notices/index.ts";
 import { siteCookie } from "../src/lib/site/http.ts";
@@ -174,9 +175,10 @@ test("检索仅在正文出现的词，换词、读文后只显示最终回答�
     call("search_notices", { terms: ["补退选"] }),
     call("read_notice", { keys: ["courses/8943"] }), "补退选截止到9月14日17:00。[1]");
   const events = await run(index, async args => {
-    if (args.tools.length) args.onText("中间检索过程不能作为回答");
+    const blocks = await model(args);
+    if (blocks[0].type === "tool_use") args.onText("中间检索过程不能作为回答");
     else assert.match(JSON.stringify(args.messages.at(-1)), /9月14日17:00/);
-    return model(args);
+    return blocks;
   });
   assert.deepEqual(events, [
     { type: "delta", text: "补退选截止到9月14日17:00。[1]" },
@@ -207,13 +209,181 @@ test("追问携带历史，按本轮结果生成微信原文与已核实的附�
   const events = await run(index, args => {
     if (args.messages.length === 3) assert.deepEqual(args.choice, { type: "tool", name: "search_notices" });
     assert.equal(args.messages[1].role, "assistant");
-    assert.deepEqual(args.messages[1].content, [{ type: "text", text: "有考试安排和研考提醒" }]);
+    assert.deepEqual(args.messages[1].content, [{ type: "text", text: "有考试安排（历史引用3）和研考提醒（历史引用4）" }]);
     return model(args);
-  }, { question: "这两条通知有附件吗", history: [{ question: "考试通知", answer: "有考试安排和研考提醒" }] });
+  }, { question: "这两条通知有附件吗", history: [{ question: "考试通知", answer: "有考试安排[3]和研考提醒[4]" }] });
   const done = events.at(-1)!;
   assert.equal(done.type, "done");
   assert.deepEqual(done.sources[0].files, [{ name: "16周.xlsx", href: "/api/notices/campus/9923?file=abc-16" }]);
   assert.equal(done.sources[1].href, "https://mp.weixin.qq.com/s/demo");
+});
+
+test("阅读往学期通知后可换词再搜，引用稳定且重复阅读不再次传入正文", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-12T11:00:00Z") });
+  const { index } = await fixture(t);
+  index.merge([{ source: "courses", status: "ok", notices: [{
+    source: "courses", title: "2025年秋季预选", date: "2025-07-16", url: noticeRef("courses", "100")!.url,
+  }] }], false);
+  index.save("courses/100", "旧版独有段落，需要找本期安排。", []);
+  const plan = script(call("search_notices", { terms: ["预选"] }), call("read_notice", { keys: ["courses/100"] }),
+    call("search_notices", { terms: ["补退选"] }), call("read_notice", { keys: ["courses/100", "courses/8943"] }),
+    "秋季补退选截止到9月14日。[2]");
+  let calls = 0;
+  const events = await run(index, async args => {
+    calls++;
+    if (calls === 3) {
+      assert.deepEqual(args.tools.map(t => t.name), ["search_notices", "read_notice"]);
+      args.onText("准备补查本学期安排");
+    }
+    if (calls === 5) {
+      const last = JSON.stringify(args.messages.at(-1));
+      assert.doesNotMatch(last, /旧版独有段落/);
+      assert.match(last, /9月14日/);
+      assert.match(last, /courses\/100/);
+    }
+    return plan(args);
+  }, { question: "最近本科生选课的时间？", history: [] });
+  assert.equal(calls, 5);
+  assert.doesNotMatch(JSON.stringify(events), /准备补查/);
+  const done = events.at(-1)!;
+  assert.equal(done.type, "done");
+  assert.deepEqual(done.sources.map(item => [item.number, item.href]), [[2, "/notices/courses/8943"]]);
+});
+
+test("五次考试周回放都核对校历、研究生集中考试与最近三份本科分周安排", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-13T04:00:00Z") });
+  const { index } = await fixture(t);
+  const weeks = [15, 14].map(week => ({
+    source: "campus" as const, title: `第${week}周校内本科考试安排-2026年秋季`,
+    date: `2026-11-${week + 10}`, url: noticeRef("campus", String(week))!.url,
+  }));
+  index.merge([
+    { source: "campus", status: "ok", notices: weeks },
+    { source: "courses", status: "ok", notices: [{ source: "courses", date: "2026-07-10",
+      title: "2026-2027学年第一学期研究生排课通知", url: noticeRef("courses", "8913")!.url }] },
+  ], false);
+  for (const n of [14, 15]) index.save("campus/" + n, "详情在附件", [{ id: String(n), name: n + "周.xlsx" }]);
+  index.save("courses/8913", "研究生第19周为考试周。", []);
+  const question = "看一下最近一次考试周的安排。";
+  for (let i = 0; i < 5; i++) {
+    const trace: RetrievalTrace[] = [];
+    const events: AnswerEvent[] = [];
+    const plan = script(call("search_notices", { terms: ["考试周"] }),
+      call("read_notice", { keys: ["courses/8913"] }),
+      call("read_notice", { keys: ["campus/9923", "campus/15", "campus/14"] }),
+      "研究生考试周为第19周。[1]\n本科分周考试安排见16周.xlsx [2]、15周.xlsx [3]、14周.xlsx [4]。");
+    let calls = 0;
+    const model: Model = async args => {
+      calls++;
+      assert.match(args.system, /2027-01-04至2027-01-10/);
+      if (calls === 2) {
+        const candidates = JSON.stringify(args.messages.at(-1));
+        assert.match(candidates, /matchedTerms/);
+        assert.match(candidates, /expansion/);
+        assert.match(candidates, /courses\/8913/);
+      }
+      if (calls === 3) {
+        assert.equal(args.choice?.type, "any");
+        assert.match(JSON.stringify(args.messages.at(-1)), /campus\/9923/);
+      }
+      if (calls === 4) {
+        assert.equal(args.choice, undefined);
+        assert.match(JSON.stringify(args.messages.at(-1)), /16周.xlsx/);
+      }
+      return plan(args);
+    };
+    await answerNotices({ question, history: [] }, { model, index, trace: e => trace.push(e) },
+      new AbortController().signal, e => events.push(e));
+    const done = events.at(-1)!;
+    assert.equal(done.type, "done");
+    assert.deepEqual(done.sources.map(s => s.href), [
+      "/notices/courses/8913", "/notices/campus/9923", "/notices/campus/15", "/notices/campus/14",
+    ]);
+    assert.equal(calls, 4);
+    assert.equal(trace.filter(e => "tool" in e && e.tool === "read_notice").length, 2);
+    assert.equal(trace.filter(e => "model" in e).length, 4);
+    assert.ok(trace.every(e => e.ms >= 0));
+    assert.match(JSON.stringify(trace), /"end":"answered"/);
+    assert.doesNotMatch(JSON.stringify(trace), /考试|校历|学生|\.xlsx|"(question|answer|snippet|title|terms|text|content|userId)":/);
+  }
+});
+
+test("本学期本科考试周不引用研究生排课和往年通知", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-13T04:00:00Z") });
+  const { index } = await fixture(t);
+  index.merge([{ source: "courses", status: "ok", notices: [
+    { source: "courses", title: "研究生考试周安排", date: "2026-10-01", url: noticeRef("courses", "22")!.url },
+    { source: "courses", title: "2025年秋季本科生考试周通知", date: "2025-12-01", url: noticeRef("courses", "23")!.url },
+  ] }], false);
+  index.save("courses/22", "研究生考试周", []);
+  index.save("courses/23", "往年考试周", []);
+  const plan = script(call("search_notices", { terms: ["考试周"] }), call("read_notice", { keys: [] }));
+  const events = await run(index, async args => {
+    assert.doesNotMatch(JSON.stringify(args.messages), /courses\/(22|23)/);
+    return plan(args);
+  }, { question: "本学期本科考试周的安排", history: [] });
+  assert.match(JSON.stringify(events), /暂未找到/);
+  assert.doesNotMatch(JSON.stringify(events), /研究生|2025年/);
+});
+
+test("发现较新的更正时先读更正，复查后仍可主动换词，过渡文字不进入流式回答", async t => {
+  const { index } = await fixture(t);
+  index.merge([{ source: "campus", status: "ok", notices: [{
+    source: "campus", title: "第44次CSP报名更正通知", date: "2026-11-18", url: noticeRef("campus", "9780")!.url,
+  }] }], false);
+  index.save("campus/9780", "个人缴费时间有调整。", []);
+  const plan = script(call("search_notices", { terms: ["CSP"] }), call("read_notice", { keys: ["campus/9773"] }),
+    call("read_notice", { keys: ["campus/9780"] }), call("search_notices", { terms: ["CSP", "更正"] }));
+  const events: AnswerEvent[] = [];
+  let calls = 0;
+  await answerNotices({ question: "CSP报名有变动吗？", history: [] }, { index, model: async args => {
+    if (++calls === 3) {
+      assert.equal(args.choice?.type, "any");
+      assert.match(JSON.stringify(args.messages.at(-1)), /campus\/9780/);
+    }
+    if (calls === 4) {
+      assert.equal(args.choice, undefined);
+      args.onText("继续查找相关通知");
+    }
+    if (calls < 5) return plan(args);
+    args.onText("个人缴费时间有调整。[");
+    args.onText("2]");
+    assert.ok(events.some(e => e.type === "delta" && e.text.includes("[2]")));
+    args.onText("请核对更正通知。");
+    return [{ type: "text", text: "个人缴费时间有调整。[2]请核对更正通知。" }];
+  } }, new AbortController().signal, event => events.push(event));
+  assert.equal(calls, 5);
+  assert.doesNotMatch(JSON.stringify(events), /继续查找相关通知/);
+  const done = events.at(-1)!;
+  assert.equal(done.type, "done");
+  assert.deepEqual(done.sources.map(s => s.href), ["/notices/campus/9780"]);
+});
+
+test("每次阅读至多三篇、累计至多五篇，第六次只能基于已有证据回答", async t => {
+  const { index } = await fixture(t);
+  const notices = Array.from({ length: 6 }, (_, i) => ({
+    source: "campus" as const, title: "测试安排", date: "2026-12-12", url: noticeRef("campus", String(i))!.url,
+  }));
+  index.merge([{ source: "campus", status: "ok", notices }], false);
+  notices.forEach((_, i) => index.save("campus/" + i, "样例正文" + i, []));
+  const read = (...ids: number[]) => call("read_notice", { keys: ids.map(n => "campus/" + n) });
+  const plan = script(call("search_notices", { terms: ["测试安排"] }), read(0, 1, 2, 3), read(0, 1, 2),
+    read(1), read(3, 4, 5), "找到以下通知。[1][5]");
+  let calls = 0;
+  const events = await run(index, args => {
+    calls++;
+    if (calls === 3) assert.match(JSON.stringify(args.messages.at(-1)), /is_error/);
+    if (calls === 6) {
+      assert.deepEqual(args.tools, []);
+      const context = JSON.stringify(args.messages);
+      assert.doesNotMatch(context.split("tool_result").slice(2).join(""), /样例正文5/);
+    }
+    return plan(args);
+  });
+  assert.equal(calls, 6);
+  const done = events.at(-1)!;
+  assert.equal(done.type, "done");
+  assert.deepEqual(done.sources.map(s => s.href), ["/notices/campus/0", "/notices/campus/4"]);
 });
 
 test("模型不能读取本轮未命中的编号或伪造引用，最多调用五轮检索工具", async t => {
@@ -304,7 +474,7 @@ test("生成过程中另一个页面新建对话，旧请求只返回冲突，�
     call("read_notice", { keys: ["courses/8943"] }), "9月14日17:00。[1]");
   const response = await handleChat(request(token), store, () => ({ index, model: async args => {
     const content = await reply(args);
-    if (!args.tools.length) conversations.reset(userId, 0);
+    if (content[0].type === "text") conversations.reset(userId, 0);
     return content;
   } }), conversations);
   const events = await response.text();
