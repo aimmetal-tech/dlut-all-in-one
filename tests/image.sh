@@ -12,7 +12,7 @@ trap cleanup EXIT
 
 start() {
   container=$(docker run -d --publish 127.0.0.1::3000 --cap-drop=ALL --security-opt=no-new-privileges \
-    --mount "type=volume,src=$volume,dst=/home/node/.local/share/DLUT-DevZone-AIO" "$@" "$image")
+    --mount "type=volume,src=$volume,dst=/home/node/.local/share/DLUT-DevZone-AIO" "$image")
   local address
   address=$(docker port "$container" 3000/tcp)
   [[ $address =~ ^127\.0\.0\.1:[0-9]+$ ]]
@@ -61,7 +61,7 @@ assert.deepEqual(await history.json(), { revision: 0, turns: [] });
 const school = await fetch(origin + "/api/auth", { headers: { origin, cookie } });
 assert.equal(school.status, 200);
 assert.deepEqual(await school.json(), { stage: "idle" });
-// 仅把临时站点令牌留在测试卷内，验证下一只容器的会话和运行时配置。
+// 临时测试卷模拟升级，验证保留工具箱会话并清理旧版大工凭据。
 const { writeFileSync } = await import("node:fs");
 writeFileSync(process.env.HOME + "/.local/share/DLUT-DevZone-AIO/.test-cookie", cookie, { mode: 0o600 });
 JS
@@ -72,13 +72,14 @@ docker exec "$container" sh -ec '
   test ! -S /var/run/docker.sock
   cd "$HOME/.local/share/DLUT-DevZone-AIO"
   test ! -f session.json
+  mkdir -p users/00000000-0000-4000-8000-000000000001
+  echo fixture > users/00000000-0000-4000-8000-000000000001/credentials.enc
   echo ok > .probe
 '
 docker rm -f "$container" >/dev/null
 container=
-export CAMPUS_CREDENTIAL_KEY
-CAMPUS_CREDENTIAL_KEY=$(head -c 32 /dev/urandom | base64)
-start --env CAMPUS_CREDENTIAL_KEY
+start
+docker exec "$container" sh -ec 'test ! -e "$HOME/.local/share/DLUT-DevZone-AIO/users/00000000-0000-4000-8000-000000000001/credentials.enc"'
 docker exec -i "$container" node --input-type=module <<'JS'
 import assert from "node:assert/strict";
 import { readFileSync, unlinkSync } from "node:fs";
@@ -88,7 +89,7 @@ unlinkSync(file);
 const origin = "http://127.0.0.1:3000";
 const result = await fetch(origin + "/api/auth", { headers: { origin, cookie } });
 assert.equal(result.status, 200);
-assert.deepEqual(await result.json(), { stage: "idle", autoLogin: "off" });
+assert.deepEqual(await result.json(), { stage: "idle" });
 JS
 docker exec "$container" sh -ec 'cd "$HOME/.local/share/DLUT-DevZone-AIO" && test -s accounts.sqlite && test -s conversations.sqlite && test "$(cat .probe)" = ok'
 echo '健康检查、静态资源、非特权运行和重建后数据卷复用均通过'

@@ -9,9 +9,14 @@ export const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 
 export class AuthError extends Error {}
 
+function isCasTicket(cookie: Cookie) {
+  return cookie.key === "CASTGC" || cookie.key === "TGC";
+}
+
 type Form = { action: string; fields: Record<string, string> };
 export type LoginFlow =
-  | { stage: "idle" | "saved" | "expired" }
+  | { stage: "idle" | "expired" }
+  | { stage: "saved"; refreshAt?: number }
   | (Form & { stage: "credentials" })
   | (Form & { stage: "sms"; captcha: string; resendAt: number })
   | (Form & { stage: "device" });
@@ -64,7 +69,9 @@ export class CasClient {
       "Accept": options.image ? "image/jpeg,image/*" : "text/html,application/xhtml+xml,*/*;q=0.8",
       "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
     });
-    const cookies = this.jar.getCookieStringSync(url);
+    const cookies = this.jar.getCookiesSync(url)
+      .filter(cookie => url.startsWith(casOrigin + "/") || !isCasTicket(cookie))
+      .map(cookie => cookie.cookieString()).join("; ");
     if (cookies) headers.set("Cookie", cookies);
     if (options.referer) headers.set("Referer", options.referer);
     if (options.body) headers.set("Origin", casOrigin);
@@ -108,13 +115,26 @@ export class CasClient {
       if (!portal) return parseForm(await response.text(), url, resendAt);
       await response.arrayBuffer();
       if (!this.hasCookies()) throw new AuthError("认证完成，但未收到可保存的学校会话。");
-      return { stage: "saved" };
+      return { stage: "saved", refreshAt: this.nextRefresh() };
     }
     throw new AuthError("学校登录跳转次数过多，请重新登录。");
   }
 
   hasCookies() {
     return [login, service].some(url => this.jar.getCookiesSync(url).length > 0);
+  }
+
+  hasCasTicket() {
+    return this.jar.getCookiesSync(login).some(isCasTicket);
+  }
+
+  private nextRefresh() {
+    const tickets = this.jar.getCookiesSync(login).filter(isCasTicket);
+    if (!tickets.length) return;
+    // send 已将 Max-Age 固定为绝对日期。只在取得新票据时计算，重启不推迟续期。
+    const now = Date.now();
+    const expiry = Math.min(...tickets.map(({ expires }) => expires instanceof Date ? expires.getTime() : Infinity));
+    return now + (expiry === Infinity ? 2 * 60 * 60_000 : Math.max(0, expiry - now) / 2);
   }
 
   async captcha(flow: Extract<LoginFlow, { stage: "sms" }>) {

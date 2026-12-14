@@ -47,27 +47,25 @@ test("提交前后版本冲突均返回冲突事件，异常断流和停止不�
 
 test("大工登录只在需要时启动或恢复，不覆盖已有验证步骤和错误", () => {
   assert.deepEqual(initialAction({ stage: "idle" }), { action: "start" });
-  assert.deepEqual(initialAction({ stage: "expired", autoLogin: "on" }), { action: "restore" });
-  assert.deepEqual(initialAction({ stage: "credentials", autoLogin: "paused" }), { action: "start" });
+  assert.deepEqual(initialAction({ stage: "expired" }), { action: "start" });
+  assert.deepEqual(initialAction({ stage: "credentials" }), { action: "start" });
   assert.equal(initialAction({ stage: "idle", error: "断网" }), undefined);
   for (const stage of ["sms", "device", "saved"] as const) {
-    assert.equal(initialAction({ stage, autoLogin: "on" }), undefined);
+    assert.equal(initialAction({ stage }), undefined);
   }
 });
 
-test("托管授权只随密码提交，短信与设备确认仅提交对应字段", () => {
+test("登录不发送保存密码选项，短信与设备确认仅提交对应字段", () => {
   const data = new FormData();
   data.set("username", "student");
   data.set("password", "fixture");
   data.set("remember", "on");
   data.set("sms", "012345");
   data.set("trust", "on");
-  for (const remember of [false, true]) {
-    assert.deepEqual(loginAction("credentials", data, remember),
-      { action: "credentials", username: "student", password: "fixture", remember });
-  }
-  assert.deepEqual(loginAction("sms", data, true), { action: "sms", code: "012345" });
-  assert.deepEqual(loginAction("device", data, true), { action: "device", trust: true });
+  assert.deepEqual(loginAction("credentials", data),
+    { action: "credentials", username: "student", password: "fixture" });
+  assert.deepEqual(loginAction("sms", data), { action: "sms", code: "012345" });
+  assert.deepEqual(loginAction("device", data), { action: "device", trust: true });
 });
 
 test("门禁使用置顶回读的新引用，开门结果未知时标记该行且不重试", async () => {

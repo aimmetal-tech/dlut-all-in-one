@@ -83,19 +83,16 @@ test("中止的档案请求迟到时不能覆盖新账号", async () => {
 
 const denied = () => new Response(null, { status: 401, headers: { "X-School-Recover": "a" } });
 
-test("前台恢复过期记录和失效档案后采用新版本，二次验证停止读取", async () => {
-  const expired = Response.json({ stage: "expired", autoLogin: "on" });
-  assert.deepEqual((await refresh(saved, expired, auth("b"), reply(second, "b"))).at(-1)?.profile, second);
+test("前台按失效档案版本续期，过期或二次验证停止读取", async () => {
   const restored = (await refresh(saved, auth(), denied(), auth("b"), reply(second, "b"))).at(-1);
   assert.equal(restored?.version, "b");
   assert.deepEqual(restored?.profile, second);
-  const sms = (await refresh(saved, auth(), denied(), Response.json({ stage: "sms", autoLogin: "on" }))).at(-1);
+  const sms = (await refresh(saved, auth(), denied(), Response.json({ stage: "sms" }))).at(-1);
   assert.equal(sms?.status?.stage, "sms");
   assert.equal(sms?.profile, null);
-  const offline = (await refresh(saved, Response.json({ stage: "expired", autoLogin: "on" }), new Response(null, { status: 502 }))).at(-1);
-  assert.equal(offline?.status?.autoLogin, "on");
-  assert.equal(offline?.profile, null);
-  assert.equal(offline?.loading, false);
+  const expired = (await refresh(saved, Response.json({ stage: "expired" }))).at(-1);
+  assert.equal(expired?.profile, null);
+  assert.equal(expired?.loading, false);
 });
 
 test("校园查询仅对可恢复的拒绝重读一次，工具箱过期和网络错误不提交密码", async () => {

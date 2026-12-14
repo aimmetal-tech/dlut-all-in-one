@@ -23,15 +23,13 @@ function validAction(data: unknown): data is AuthAction {
   if (!data || typeof data !== "object" || !("action" in data)) return false;
   switch (data.action) {
     case "start":
-    case "forget":
     case "cancel":
       return true;
     case "restore":
-      return !("version" in data) || typeof data.version === "string";
+      return "version" in data && typeof data.version === "string" && !!data.version;
     case "credentials":
       return "username" in data && typeof data.username === "string" && !!data.username.trim()
-        && "password" in data && typeof data.password === "string" && data.password.length > 0
-        && (!("remember" in data) || typeof data.remember === "boolean");
+        && "password" in data && typeof data.password === "string" && data.password.length > 0;
     case "sendSMS":
     case "sms":
       return "code" in data && typeof data.code === "string" && !!data.code.trim();
@@ -45,9 +43,8 @@ function validAction(data: unknown): data is AuthAction {
 type AccessCheck = () => Response | undefined;
 
 export function createAuthHandler(session: LocalSession) {
-  let queue = Promise.resolve();
   let sequence = 0;
-  let recovery: { through: number; version?: string; response: Response } | undefined;
+  let recovery: { through: number; version: string; response: Response } | undefined;
 
   async function run(req: Request, image: boolean, order: number, check?: AccessCheck) {
     let restoring: Extract<AuthAction, { action: "restore" }> | undefined;
@@ -64,11 +61,11 @@ export function createAuthHandler(session: LocalSession) {
     try {
       if (req.method === "DELETE") {
         recovery = undefined;
-        await session.forget();
         await session.clear();
         return json(200);
       }
-      await session.restore();
+      const active = () => !check?.();
+      await session.restore(req.method === "GET" && !image ? active : undefined);
       if (image) {
         const data = await session.captcha();
         return new Response(data, { headers: { ...noStore, "Content-Type": "image/jpeg" } });
@@ -86,7 +83,7 @@ export function createAuthHandler(session: LocalSession) {
           restoring = input;
         }
         recovery = undefined;
-        await session.submit(input, () => !check?.());
+        await session.submit(input, active);
       }
       return json(200);
     } catch (error) {
@@ -103,9 +100,7 @@ export function createAuthHandler(session: LocalSession) {
     if (!permitted(req)) return new Response(null, { status: 403, headers: noStore });
     // 排队期间可能已退出工具箱，取出请求时复核，避免旧请求修改学校会话。
     const order = ++sequence;
-    const operation = queue.then(() => check?.() ?? run(req, image, order, check))
+    return session.runExclusive(async () => check?.() ?? run(req, image, order, check))
       .then(response => check?.() ?? response);
-    queue = operation.then(() => undefined, () => undefined);
-    return operation;
   };
 }

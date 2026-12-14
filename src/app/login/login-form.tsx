@@ -2,17 +2,10 @@
 
 import Image from "next/image";
 import { useEffect, useState } from "react";
-import { Button, Checkbox, Dialog, Input, Tooltip, type InputRef } from "tdesign-react/lib";
-import { BrowseIcon, BrowseOffIcon, InfoCircleIcon, LockOnIcon, UserIcon } from "tdesign-icons-react";
+import { Button, Checkbox, Input, type InputRef } from "tdesign-react/lib";
+import { BrowseIcon, BrowseOffIcon, LockOnIcon, UserIcon } from "tdesign-icons-react";
 import { useAuthFlow } from "./use-auth-flow";
 import { StudentIdentity } from "@/components/account";
-
-const rememberDialog = {
-  role: "alertdialog",
-  "aria-modal": true,
-  "aria-labelledby": "remember-title",
-  "aria-describedby": "remember-detail",
-};
 
 // TDesign 将额外属性传给外层容器，标签关联和原生校验需要设置在输入框上。
 function nativeField(id: "username" | "password" | "captcha" | "sms") {
@@ -87,14 +80,12 @@ export default function LoginForm({ home }: { home: string }) {
 function LoginFields({ status, busy, signIn, sendSms, cancelOrLogout }: ReturnType<typeof useAuthFlow>) {
   const [visible, setVisible] = useState(false);
   const [password, setPassword] = useState("");
-  const [remember, setRemember] = useState<"off" | "confirming" | "confirmed">("off");
   const [sms, setSms] = useState("");
 
   function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || remember === "confirming") return;
-    void signIn(new FormData(event.currentTarget), remember === "confirmed");
-    setRemember("off");
+    if (busy) return;
+    void signIn(new FormData(event.currentTarget));
     setPassword("");
     setVisible(false);
     setSms("");
@@ -114,7 +105,7 @@ function LoginFields({ status, busy, signIn, sendSms, cancelOrLogout }: ReturnTy
         </svg>
         <h1 className="text-[22px] leading-8 font-semibold text-ink">{title}</h1>
         {stage === "credentials" && <p className="mt-2 text-sm text-muted">使用大连理工大学统一身份认证账号</p>}
-        {stage === "saved" && <p className="mt-2 text-sm text-muted">退出后将清除学校会话和已保存的大工账号密码。</p>}
+        {stage === "saved" && <p className="mt-2 text-sm text-muted">退出后将清除学校会话。</p>}
       </div>
       <form method="post" onSubmit={onSubmit} className="flex flex-col gap-5" aria-busy={busy}>
         {stage === "credentials" && (
@@ -137,22 +128,6 @@ function LoginFields({ status, busy, signIn, sendSms, cancelOrLogout }: ReturnTy
             </div>
           </>
         )}
-        {stage === "credentials" && status.autoLogin && status.autoLogin !== "unavailable" && (
-          <div className="flex items-center gap-1">
-            <Checkbox name="remember" disabled={busy} checked={remember === "confirmed"}
-              onChange={checked => setRemember(checked ? "confirming" : "off")}>
-              保存账号密码并自动登录
-            </Checkbox>
-            <Tooltip trigger="click" content="登录成功后，工具箱服务器会加密保存大工账号和密码，需要重新登录时可解密使用。">
-              <button type="button" className="p-1 text-muted" aria-label="了解服务器如何保存和使用密码">
-                <InfoCircleIcon size={16} aria-hidden />
-              </button>
-            </Tooltip>
-          </div>
-        )}
-        {status.autoLogin === "unavailable" && <p role="status" className="text-sm text-muted">已保存的凭据无法解密，可手动登录。</p>}
-        {status.autoLogin === "paused" && !error && stage === "credentials" &&
-          <p role="status" className="text-sm text-muted">自动登录已暂停，请重新登录并选择是否保存密码。</p>}
         {stage === "sms" && (
           <SmsFields resendAt={status.resendAt ?? 0} busy={busy} sms={sms} setSms={setSms}
             send={sendSms} />
@@ -166,23 +141,11 @@ function LoginFields({ status, busy, signIn, sendSms, cancelOrLogout }: ReturnTy
           {(stage === "saved" || stage === "sms" || stage === "device" || (stage === "idle" && error)) && (
             <Button tag="button" block type="button" variant="text" theme={stage === "saved" ? "danger" : "default"}
               disabled={busy} onClick={cancelOrLogout}>
-              {stage === "saved" ? "退出大工账号" : stage === "idle" ? "清除学校会话和已存凭据" : "取消本次验证"}
+              {stage === "saved" ? "退出大工账号" : stage === "idle" ? "清除学校会话" : "取消本次验证"}
             </Button>
           )}
         </div>
       </form>
-      <Dialog {...rememberDialog} visible={remember === "confirming"} theme="warning" placement="center"
-        width="min(460px, calc(100vw - 32px))" header={<span id="remember-title">开启大工自动登录？</span>}
-        focusable={{ defaultFocus: "cancel-button", focusTrap: true, focusTriggerAfterClose: true }}
-        confirmOnEnter={false} cancelBtn={{ content: "取消", tag: "button" }}
-        confirmBtn={{ content: "保存并开启", theme: "primary", tag: "button" }}
-        onClose={() => setRemember("off")} onConfirm={() => setRemember("confirmed")}>
-        <div id="remember-detail" className="space-y-3 text-sm leading-6">
-          <p>本次登录成功后，工具箱服务器会加密保存你的大工账号和密码。学校登录失效时，服务器可解密密码并代你登录。</p>
-          <p className="text-ink">他人若能登录你的工具箱账号，就可能以你的身份使用校内服务。若加密数据和密钥同时泄露，他人可还原你的大工密码。</p>
-          <p><strong className="font-semibold text-ink">退出工具箱不会删除密码。</strong>可在「工具箱账号」中选择「删除已存凭据」，或退出大工账号。</p>
-        </div>
-      </Dialog>
     </div>
   );
 }

@@ -53,10 +53,6 @@ export function useWebVpn() {
   return useContext(AccountContext).webvpn;
 }
 
-export function useSchoolStatus() {
-  return useContext(AccountContext).status;
-}
-
 export function StudentIdentity() {
   const { profile, loading } = useContext(AccountContext);
   if (loading) return (
@@ -84,7 +80,7 @@ export default function Account({ compact = false, onSelect }: { compact?: boole
   const saved = stage === "saved";
   const pending = stage === "sms" || stage === "device";
   const label = !status || saved ? "大工账号管理" : pending ? "继续验证" :
-    status.autoLogin === "paused" || stage === "expired" ? "重新登录大工" : "大工统一登录";
+    stage === "expired" ? "重新登录大工" : "大工统一登录";
   const query = params.size ? `?${params}` : "";
   const href = path === "/" || path === "/login" ? "/login" + query : `/login?back=${encodeURIComponent(path + query)}`;
   return (

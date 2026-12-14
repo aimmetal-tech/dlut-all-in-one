@@ -23,8 +23,8 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
   let version: string | undefined;
   const error = (message: string, status: number) => {
     const response = Response.json({ error: message }, { status, headers });
-    if (req.method === "GET" && status === 401 && session.version === version && session.status().autoLogin === "on") {
-      response.headers.set("X-School-Recover", version ?? "missing");
+    if (req.method === "GET" && status === 401 && version && session.version === version) {
+      response.headers.set("X-School-Recover", version);
     }
     return response;
   };
@@ -36,13 +36,13 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
   if (write && !req.headers.get("content-type")?.startsWith("application/json")) return error("请求格式错误。", 415);
   const origin = studentAffairs ? affairs : teaching;
   try {
-    const jar = await session.schoolSession();
-    version = session.version;
+    const jar = await session.schoolSession(write ? undefined : access.active);
     if (!access.active()) return siteUnauthorized();
     if (!jar) return error("请先使用大工统一身份认证登录。", 401);
+    version = accountVersion(jar);
     const connections = sessions.get(jar) ?? new Map<string, SchoolConnection>();
     sessions.set(jar, connections);
-    const responseHeaders = view === "profile" ? { ...headers, "X-Account-Version": accountVersion(jar) } : headers;
+    const responseHeaders = view === "profile" ? { ...headers, "X-Account-Version": version } : headers;
     const refresh = req.headers.get("x-campus-refresh") === "1";
     if (view === "profile" && !refresh) {
       const existing = connections.get(teaching);

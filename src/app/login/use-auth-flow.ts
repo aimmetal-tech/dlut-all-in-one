@@ -74,7 +74,7 @@ export function useAuthFlow(home: string) {
 
   return {
     status, busy, formKey,
-    signIn: (data: FormData, remember: boolean) => submit(loginAction(stage, data, remember)),
+    signIn: (data: FormData) => submit(loginAction(stage, data)),
     sendSms: (code: string) => submit({ action: "sendSMS", code }),
     cancelOrLogout: () => submit(stage === "sms" || stage === "device" ? { action: "cancel" } : "logout"),
   };

@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { randomBytes } from "node:crypto";
 import { strEnc } from "../src/lib/auth/credentials.ts";
 import { createAuthHandler } from "../src/lib/auth/http.ts";
 import { LocalSession } from "../src/lib/auth/session.ts";
@@ -33,8 +32,9 @@ async function sessionPath(t: TestContext) {
   return join(directory, "session.json");
 }
 
-function api(file: string, fetcher: typeof fetch, secret?: string) {
-  const handle = createAuthHandler(new LocalSession(file, fetcher, secret));
+function api(file: string, fetcher: typeof fetch) {
+  const session = new LocalSession(file, fetcher);
+  const handle = createAuthHandler(session);
   const call = (payload?: object | "logout" | "captcha", headers?: Record<string, string>) => {
     const image = payload === "captcha";
     const post = payload && typeof payload === "object";
@@ -50,10 +50,10 @@ function api(file: string, fetcher: typeof fetch, secret?: string) {
     assert.equal(response.status, expected, JSON.stringify(json));
     assert.equal(response.headers.get("cache-control"), "no-store");
     assert.equal(response.headers.get("set-cookie"), null);
-    assert.ok(Object.keys(json).every(key => ["stage", "resendAt", "error", "autoLogin"].includes(key)));
+    assert.ok(Object.keys(json).every(key => ["stage", "resendAt", "error"].includes(key)));
     return json;
   };
-  return { call, status };
+  return { call, status, session };
 }
 
 test("与 Go 参考实现的四个 strEnc 向量一致", () => {
@@ -258,149 +258,176 @@ test("文件写入失败或缓存损坏不显示成功，仍可清除", async t 
   assert.notEqual((await inaccessible.status(start, 500)).stage, "saved");
 });
 
-const remember = { ...credentials, remember: true };
-const resume = { action: "restore" };
-const key = randomBytes(32).toString("base64");
-const vault = (file: string) => join(dirname(file), "credentials.enc");
-const school: typeof fetch = async (url, init) => String(url).startsWith(service) ? portal() : init?.body ? ticket() : first();
+const school: typeof fetch = async url => String(url).startsWith(service) ? portal() : ticket();
 
-test("仅明确同意并完成验证后加密保存，密文绑定用户，关闭不影响现有会话", async t => {
+test("旧表单的保存选项无效，只保留学校会话，不再提供密码托管操作", async t => {
   const file = await sessionPath(t);
-  const a = api(file, school, key);
-  assert.equal((await a.status(start)).autoLogin, "off");
-  await a.status({ ...credentials, remember: "true" }, 400);
-  assert.equal((await a.status(credentials)).autoLogin, "off");
-  await assert.rejects(readFile(vault(file)), { code: "ENOENT" });
+  const a = api(file, async (url, init) => String(url).startsWith(service) ? portal() : init?.body ? ticket() : first());
+  await a.status(start);
+  assert.deepEqual(await a.status({ ...credentials, remember: true }), { stage: "saved" });
+  assert.deepEqual(await readdir(dirname(file)), ["session.json"]);
+  assert.doesNotMatch(await readFile(file, "utf8"), /用户|😀|password|remember|rsa/);
+  await a.status({ action: "forget" }, 400);
+  await a.status({ action: "restore" }, 400);
   await a.status("logout");
-  await a.status(start);
-  assert.equal((await a.status(remember)).autoLogin, "on");
-  const data = await readFile(vault(file));
-  assert.doesNotMatch(data.toString(), /用户|😀|username|password/);
-  const other = await sessionPath(t);
-  await writeFile(vault(other), data);
-  assert.equal((await api(other, school, key).status(resume)).autoLogin, "unavailable");
-  for (const secret of [undefined, "bad", randomBytes(32).toString("base64")]) {
-    const wrong = api(file, async () => assert.fail("密钥不可用不自动登录"), secret);
-    assert.equal((await wrong.status(resume)).autoLogin, "unavailable");
-    assert.deepEqual(await readFile(vault(file)), data);
-  }
-  assert.deepEqual(await a.status({ action: "forget" }), { stage: "saved", autoLogin: "off" });
-  await assert.rejects(readFile(vault(file)), { code: "ENOENT" });
+  assert.deepEqual(await readdir(dirname(file)), []);
 });
 
-test("重启后按需恢复，失败版本合并一次登录，断网保留凭据，密码被拒后重启仍暂停", async t => {
+test("只按 CAS 票据最早到期时间的一半续期，重启保留时间，状态和校园并发读取共用一次续期", async t => {
   const file = await sessionPath(t);
-  const a = api(file, school, key);
-  await a.status(start);
-  await a.status(remember);
-  await rm(file);
-  let attempts = 0;
-  let offline = true;
-  let failures = 0;
-  const b = api(file, async (url, init) => {
-    if (offline) {
-      failures++;
-      throw new TypeError("offline");
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  let calls = 0;
+  const fetcher: typeof fetch = async (url, init) => {
+    const cookie = new Headers(init?.headers).get("cookie") ?? "";
+    assert.equal(init?.method, "GET");
+    if (String(url).startsWith(service)) {
+      assert.doesNotMatch(cookie, /CASTGC|TGC=/);
+      return portal();
     }
-    if (init?.body) {
-      const fields = new URLSearchParams(String(init.body));
-      assert.equal(fields.get("rsa"), strEnc("用户😀login-token", "1", "2", "3"));
-      if (++attempts === 3) return first();
-    }
-    return school(url, init);
-  }, key);
-  const failed = await Promise.all([b.status(resume, 502), b.status(resume, 502)]);
-  assert.equal(failed[0].autoLogin, "on");
-  assert.equal(failures, 1);
-  offline = false;
-  const [one, two] = await Promise.all([b.call(resume), b.call(resume)]);
-  const version = one.headers.get("X-Account-Version");
-  assert.ok(version);
-  assert.equal(two.headers.get("X-Account-Version"), version);
-  assert.equal(attempts, 1);
-  const retry = { ...resume, version };
-  const [fresh, same] = await Promise.all([b.call(retry), b.call(retry)]);
-  const current = fresh.headers.get("X-Account-Version");
-  assert.ok(current && current !== version);
-  assert.equal(current, same.headers.get("X-Account-Version"));
-  assert.equal(attempts, 2);
-  assert.equal((await b.status({ ...resume, version: current }, 400)).autoLogin, "paused");
-  const c = api(file, async () => assert.fail("拒绝后不能再次提交密码"), key);
-  assert.equal((await c.status(resume)).autoLogin, "paused");
-  await c.status("logout");
-  await assert.rejects(readFile(vault(file)), { code: "ENOENT" });
-});
-
-test("短信和设备验证前不落盘，自动登录遇到挑战时停止，取消后暂停", async t => {
-  const file = await sessionPath(t);
-  let sent = 0;
-  const challengeLogin: typeof fetch = async (url, init) => {
-    if (String(url).startsWith(service)) return portal();
-    if (!init?.body) return first();
-    sent++;
-    const data = new URLSearchParams(String(init.body));
-    if (data.has("rsa")) return new Response(sms);
-    if (data.has("PM1")) return new Response(device);
-    return ticket();
+    if (++calls === 2) assert.match(cookie, /CASTGC=private-cas/);
+    const result = ticket();
+    result.headers.set("set-cookie", "CASTGC=private-cas; Path=/cas; Max-Age=7200");
+    result.headers.append("set-cookie", "TGC=short; Domain=dlut.edu.cn; Path=/; Max-Age=3600");
+    result.headers.append("set-cookie", "other=irrelevant; Path=/; Max-Age=60");
+    return result;
   };
-  const a = api(file, challengeLogin, key);
-  await a.status(start);
-  assert.equal((await a.status(remember)).stage, "sms");
-  assert.equal((await a.status({ action: "sms", code: "123456" })).stage, "device");
-  await assert.rejects(readFile(vault(file)), { code: "ENOENT" });
-  assert.equal((await a.status({ action: "device", trust: false })).autoLogin, "on");
-  await rm(file);
-  const b = api(file, challengeLogin, key);
-  assert.equal((await b.status(resume)).stage, "sms");
-  assert.equal((await b.status(resume)).stage, "sms");
-  assert.equal(sent, 4);
-  assert.equal((await b.status({ action: "cancel" })).autoLogin, "paused");
-  await b.status(resume);
-  assert.equal(sent, 4);
-  await b.status(start);
-  await b.status({ ...credentials, username: "other" });
-  await assert.rejects(readFile(vault(file)), { code: "ENOENT" });
+  await api(file, fetcher).status(start);
+  const refreshAt = async () => JSON.parse(await readFile(file, "utf8")).flow.refreshAt;
+  assert.equal(await refreshAt(), now + 1_800_000);
+  t.mock.timers.tick(1_799_999);
+  const b = api(file, fetcher);
+  const previous = (await b.call()).headers.get("X-Account-Version");
+  assert.equal(calls, 1);
+  t.mock.timers.tick(1);
+  const [jar, response] = await Promise.all([b.session.schoolSession(() => true), b.call()]);
+  assert.ok(jar && previous);
+  assert.notEqual(response.headers.get("X-Account-Version"), previous);
+  assert.equal(response.headers.get("X-Account-Version"), b.session.version);
+  assert.equal(calls, 2);
+  assert.equal(await refreshAt(), now + 3_600_000);
 });
 
-test("验证中重启、取消或超时不会保存待确认密码", async t => {
-  const fixture: typeof fetch = async (url, init) => String(init?.body).includes("rsa=") ? new Response(device) : school(url, init);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  for (const mode of ["cancel", "restart", "timeout"]) {
+test("会话票据未声明期限时两小时后续期，老记录缺少时间或有效票据时立即检查", async t => {
+  const file = await sessionPath(t);
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  let calls = 0;
+  const fetcher: typeof fetch = async (url, init) => {
+    if (String(url).startsWith(login)) calls++;
+    return school(url, init);
+  };
+  const a = api(file, fetcher);
+  await a.status(start);
+  assert.equal(JSON.parse(await readFile(file, "utf8")).flow.refreshAt, now + 7_200_000);
+  t.mock.timers.tick(7_199_999);
+  await a.status();
+  assert.equal(calls, 1);
+  t.mock.timers.tick(1);
+  await a.status();
+  assert.equal(calls, 2);
+  const legacy = JSON.parse(await readFile(file, "utf8"));
+  delete legacy.flow.refreshAt;
+  await writeFile(file, JSON.stringify(legacy));
+  await api(file, fetcher).status();
+  assert.equal(calls, 3);
+  legacy.flow.refreshAt = Date.now() + 3_600_000;
+  legacy.cookies.cookies.find((c: { key: string }) => c.key === "CASTGC").expires = new Date(now).toISOString();
+  await writeFile(file, JSON.stringify(legacy));
+  const b = api(file, async (_, init) => {
+    assert.equal(new Headers(init?.headers).get("cookie"), null);
+    assert.equal(init?.body, undefined);
+    calls++;
+    return first();
+  });
+  assert.deepEqual(await b.status(), { stage: "credentials" });
+  assert.equal(calls, 4);
+  await assert.rejects(readFile(file), { code: "ENOENT" });
+});
+
+test("自动续期断网不覆盖会话，十分钟内不重复尝试，业务拒绝可按版本强制续期", async t => {
+  const file = await sessionPath(t);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => elapsed);
+  let requests = 0;
+  let offline = false;
+  const a = api(file, async (url, init) => {
+    assert.equal(init?.body, undefined);
+    if (String(url).startsWith(service)) return portal();
+    requests++;
+    if (offline) throw new TypeError("offline");
+    return ticket();
+  });
+  const version = (await a.call(start)).headers.get("X-Account-Version");
+  const saved = await readFile(file, "utf8");
+  offline = true;
+  t.mock.timers.tick(7_200_000);
+  assert.equal((await a.status(undefined, 502)).stage, "saved");
+  elapsed = 599_999;
+  assert.deepEqual(await a.status(), { stage: "saved" });
+  assert.equal(requests, 2);
+  elapsed++;
+  await a.status(undefined, 502);
+  assert.equal(requests, 3);
+  assert.equal(await readFile(file, "utf8"), saved);
+  assert.equal(a.session.version, version);
+  const force = { action: "restore", version };
+  await Promise.all([a.status(force, 502), a.status(force, 502)]);
+  assert.equal(requests, 4);
+  offline = false;
+  const [one, two] = await Promise.all([a.call(force), a.call(force)]);
+  const fresh = one.headers.get("X-Account-Version");
+  assert.ok(fresh && fresh !== version);
+  assert.equal(two.headers.get("X-Account-Version"), fresh);
+  await a.status(force);
+  assert.equal(requests, 5);
+  await a.status({ action: "restore", version: fresh });
+  assert.equal(requests, 6);
+});
+
+test("续期遇到密码表单、短信或设备验证时停在对应步骤，不重放密码或覆盖验证", async t => {
+  for (const [stage, page] of [["credentials", password], ["sms", sms], ["device", device]] as const) {
     const file = await sessionPath(t);
-    const a = api(file, fixture, key);
-    await a.status(start);
-    await a.status(remember);
-    if (mode === "cancel") await a.status({ action: "cancel" });
-    else {
-      if (mode === "timeout") t.mock.timers.tick(601000);
-      const b = mode === "restart" ? api(file, fixture, key) : a;
-      assert.equal((await b.status({ action: "device", trust: false })).autoLogin, "off");
+    await api(file, school).status(start);
+    let calls = 0;
+    const b = api(file, async (_, init) => {
+      calls++;
+      assert.equal(init?.body, undefined);
+      return new Response(page);
+    });
+    const version = (await b.call()).headers.get("X-Account-Version");
+    const action = { action: "restore", version };
+    const response = await b.status(action, stage === "credentials" ? 400 : 200);
+    assert.equal(response.stage, stage);
+    assert.equal((await b.status(action)).stage, stage);
+    assert.equal(await b.session.schoolSession(() => true), null);
+    if (stage !== "credentials") {
+      assert.equal((await b.status(start)).stage, stage);
+      const resumed = api(file, async () => assert.fail("不可跳过待验证步骤"));
+      assert.equal((await resumed.status()).stage, stage);
+      assert.deepEqual(await resumed.status({ action: "cancel" }), { stage: "idle" });
     }
-    await assert.rejects(readFile(vault(file)), { code: "ENOENT" });
+    assert.equal(calls, 1);
+    await assert.rejects(readFile(file), { code: "ENOENT" });
   }
 });
 
-test("统一认证仍可取票时不提交密码，工具箱中途退出时丢弃迟到的恢复结果", async t => {
+test("工具箱中途退出时丢弃迟到的续期结果，不变更原学校会话", async t => {
   const file = await sessionPath(t);
-  const a = api(file, school, key);
-  await a.status(start);
-  await a.status(remember);
-  const saved = await readFile(vault(file));
-  await rm(file);
+  await api(file, school).status(start);
+  const saved = await readFile(file, "utf8");
   let active = true;
-  const b = new LocalSession(file, async (url, init) => {
-    assert.equal(init?.body, undefined);
+  const b = new LocalSession(file, async url => {
     if (String(url).startsWith(service)) {
       active = false;
       return portal();
     }
     return ticket();
-  }, key);
-  await b.restore();
-  await b.submit({ action: "restore" }, () => active);
-  assert.equal(await b.schoolSession(), null);
-  await assert.rejects(readFile(file), { code: "ENOENT" });
-  assert.deepEqual(await readFile(vault(file)), saved);
-  await b.submit({ action: "restore" });
-  assert.ok(await b.schoolSession());
+  });
+  const original = await b.schoolSession();
+  await b.submit({ action: "restore", version: b.version! }, () => active);
+  assert.equal(active, false);
+  assert.equal(await b.schoolSession(), original);
+  assert.equal(await readFile(file, "utf8"), saved);
 });

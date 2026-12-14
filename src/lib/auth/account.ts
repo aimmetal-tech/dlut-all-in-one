@@ -12,13 +12,13 @@ export type AccountState = {
 
 export const initialAccount: AccountState = { status: null, version: null, profile: null, loading: true };
 
-export function notifyAccountChange() {
+function notifyAccountChange() {
   const channel = new BroadcastChannel(accountChannel);
   channel.postMessage("sync");
   channel.close();
 }
 
-async function restoreLogin(request: typeof fetch, signal: AbortSignal, version?: string) {
+async function restoreLogin(request: typeof fetch, signal: AbortSignal, version: string) {
   const response = await request("/api/auth", {
     method: "POST", signal, cache: "no-store", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ action: "restore", version }),
@@ -37,7 +37,7 @@ export async function readSchool(request: typeof fetch, url: string, signal: Abo
   const response = await request(url, options);
   const failed = response.headers.get("X-School-Recover");
   if (signal.aborted || response.status !== 401 || !failed) return response;
-  const { status } = await restoreLogin(request, signal, failed === "missing" ? undefined : failed);
+  const { status } = await restoreLogin(request, signal, failed);
   if (status.stage !== "saved") {
     return Response.json({ error: status.error ?? "请继续完成大工登录验证。" }, { status: 401 });
   }
@@ -62,14 +62,6 @@ export async function refreshAccount(
     let status: AuthStatus = await auth.json();
     let version = auth.headers.get("X-Account-Version");
     if (signal.aborted) return;
-    if (canRestore && status.autoLogin === "on" && ["idle", "expired", "credentials"].includes(status.stage)) {
-      // 学校断网时也能在账号页撤销已保存的凭据，不能继续显示已过期账号的档案。
-      const localStatus = status;
-      update(() => ({ ...initialAccount, status: localStatus }));
-      ({ status, version } = await restoreLogin(request, signal));
-      canRestore = false;
-    }
-    if (signal.aborted) return;
     if (status.stage !== "saved") {
       update(() => ({ ...initialAccount, status, loading: false }));
       return;
@@ -81,7 +73,7 @@ export async function refreshAccount(
     let response = await request("/api/campus/profile", options);
     const failed = response.headers.get("X-School-Recover");
     if (canRestore && !signal.aborted && response.status === 401 && failed) {
-      ({ status, version } = await restoreLogin(request, signal, failed === "missing" ? undefined : failed));
+      ({ status, version } = await restoreLogin(request, signal, failed));
       if (signal.aborted) return;
       update(() => ({ ...initialAccount, status, version, loading: status.stage === "saved" }));
       if (status.stage !== "saved") return;

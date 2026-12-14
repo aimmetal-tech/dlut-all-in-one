@@ -4,7 +4,6 @@ import { CookieJar } from "tough-cookie";
 import { AuthError, CasClient, login, service, type LoginFlow } from "./cas.ts";
 import { strEnc } from "./credentials.ts";
 import type { AuthAction, AuthStatus } from "./types.ts";
-import { CredentialVault } from "./vault.ts";
 
 function passwordFields(flow: Extract<LoginFlow, { stage: "credentials" }>, user: string, password: string) {
   const fields = new URLSearchParams(flow.fields);
@@ -32,29 +31,31 @@ export class LocalSession {
   private cas: CasClient;
   private flow: LoginFlow = { stage: "idle" };
   private loaded = false;
-  private loading?: Promise<void>;
-
-  private vault: CredentialVault;
-  private pending?: Buffer;
-  private expiry?: NodeJS.Timeout;
+  private queue = Promise.resolve();
+  private attemptedAt = -Infinity;
   private request: typeof fetch;
 
-  constructor(file: string, request: typeof fetch, secret?: string) {
+  constructor(file: string, request: typeof fetch) {
     this.file = file;
     this.request = request;
-    this.vault = new CredentialVault(dirname(file), secret);
     this.cas = new CasClient(request);
   }
 
+  // 校园读取也可能触发续期，与登录、验证和退出共用当前用户的认证队列。
+  runExclusive<T>(operation: () => Promise<T>) {
+    const result = this.queue.then(operation);
+    this.queue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
   private async load() {
-    await this.vault.load();
     const content = await readFile(this.file, "utf8").catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
     });
-    if (this.loaded) return;
     if (content !== undefined) {
       const { flow, cookies } = JSON.parse(content);
-      if (!["sms", "device", "saved"].includes(flow.stage) || !Array.isArray(cookies.cookies)) {
+      if (!["sms", "device", "saved"].includes(flow.stage) || !Array.isArray(cookies.cookies) ||
+          (flow.refreshAt !== undefined && !Number.isFinite(flow.refreshAt))) {
         throw new AuthError("本机会话记录损坏，请清除后重新登录。");
       }
       this.cas.jar = CookieJar.deserializeSync(cookies);
@@ -63,27 +64,21 @@ export class LocalSession {
     this.loaded = true;
   }
 
-  private async loadAndExpire() {
-    if (!this.loaded) {
-      await this.load();
-    }
+  async restore(active?: () => boolean) {
+    if (!this.loaded) await this.load();
     if (["saved", "sms", "device"].includes(this.flow.stage) && !this.cas.hasCookies()) {
-      if (this.flow.stage !== "saved") await this.vault.pause();
       await this.clear();
       this.flow = { stage: "expired" };
     }
-  }
-
-  async restore() {
-    this.loading ??= this.loadAndExpire().finally(() => { this.loading = undefined; });
-    await this.loading;
+    if (!active || this.flow.stage !== "saved" || performance.now() - this.attemptedAt < 10 * 60_000) return;
+    if (this.flow.refreshAt !== undefined && Date.now() < this.flow.refreshAt && this.cas.hasCasTicket()) return;
+    if (active()) await this.refresh(active);
   }
 
   status(): AuthStatus {
     const { stage } = this.flow;
     const result: AuthStatus = { stage };
     if (this.flow.stage === "sms") result.resendAt = this.flow.resendAt;
-    if (this.vault.state) result.autoLogin = this.vault.state;
     return result;
   }
 
@@ -91,24 +86,17 @@ export class LocalSession {
     return this.flow.stage === "saved" ? accountVersion(this.cas.jar) : undefined;
   }
 
-  async schoolSession() {
-    await this.restore();
-    return this.flow.stage === "saved" ? this.cas.jar : null;
-  }
-
-  private discardPending() {
-    clearTimeout(this.expiry);
-    this.pending = undefined;
-  }
-
-  async forget() {
-    this.discardPending();
-    await this.vault.forget();
+  // 仅在读取入口传入站点有效性检查。写入及在途请求的身份复核只读取本地状态。
+  schoolSession(active?: () => boolean) {
+    return this.runExclusive(async () => {
+      await this.restore(active);
+      return this.flow.stage === "saved" ? this.cas.jar : null;
+    });
   }
 
   async clear() {
-    this.discardPending();
     await rm(this.file, { force: true });
+    this.attemptedAt = -Infinity;
     this.flow = { stage: "idle" };
     this.cas.jar = new CookieJar();
     this.loaded = true;
@@ -143,46 +131,29 @@ export class LocalSession {
     return image;
   }
 
-  // 同一认证队列中只处理仍对应失败请求的版本。使用独立 Cookie 副本，网络失败不污染原会话。
-  private async recover(version: string | undefined, active: () => boolean) {
-    if (this.version !== version || this.flow.stage === "sms" || this.flow.stage === "device") return;
-    if (this.vault.state !== "on") return;
+  // 使用独立 Cookie 副本，网络失败或工具箱中途退出时不覆盖原会话。
+  private async refresh(active: () => boolean, automatic = true) {
+    this.attemptedAt = automatic ? performance.now() : -Infinity;
     const client = new CasClient(this.request);
     client.jar = this.cas.jar.cloneSync()!;
     const url = new URL(login);
     url.searchParams.set("service", service);
-    let next = await client.authenticate(url.href);
-    if (!active()) return;
-    if (next.stage === "credentials") {
-      const { username, password } = this.vault.read()!;
-      next = await client.authenticate(next.action, passwordFields(next, username, password));
-      if (!active()) return;
-      if (next.stage === "credentials") await this.vault.pause();
-    }
-    await this.save(next, client);
-    if (next.stage === "credentials") throw new AuthError("自动登录已暂停，请重新输入大工账号和密码。");
+    const next = await client.authenticate(url.href);
+    if (active()) await this.save(next, client);
   }
 
   async submit(input: AuthAction, active = () => true) {
     const flow = this.flow;
-    if (input.action === "restore") return this.recover(input.version, active);
-    if (input.action === "forget") return this.forget();
     if (input.action === "cancel") {
       if (flow.stage !== "sms" && flow.stage !== "device") throw new AuthError("登录步骤已变化，请刷新。");
-      await this.vault.pause();
       await this.clear();
       return;
     }
-    if (input.action === "start") {
+    if (input.action === "start" || input.action === "restore") {
       if (flow.stage === "sms" || flow.stage === "device") return;
-      const url = new URL(login);
-      url.searchParams.set("service", service);
-      const client = new CasClient(this.request);
-      client.jar = this.cas.jar.cloneSync()!;
-      const next = await client.authenticate(url.href);
-      if (!active()) return;
-      await this.save(next, client);
-      if (flow.stage === "saved" && next.stage === "credentials") {
+      if (input.action === "restore" && this.version !== input.version) return;
+      await this.refresh(active, input.action === "restore");
+      if (flow.stage === "saved" && this.flow.stage === "credentials") {
         throw new AuthError("学校会话已失效，请重新登录。");
       }
       return;
@@ -199,11 +170,8 @@ export class LocalSession {
       throw new AuthError("登录步骤已变化，请按当前页面继续。");
     }
     let fields = new URLSearchParams(flow.fields);
-    let candidate: Buffer | undefined;
     if (input.action === "credentials" && flow.stage === "credentials") {
-      const username = input.username.trim();
-      if (input.remember) candidate = this.vault.seal({ username, password: input.password, paused: false });
-      fields = passwordFields(flow, username, input.password);
+      fields = passwordFields(flow, input.username.trim(), input.password);
     } else if (input.action === "sms") {
       fields.set("PM1", input.code.trim());
     } else if (input.action === "device") {
@@ -214,24 +182,7 @@ export class LocalSession {
       await this.clear();
       return;
     }
-    if (input.action === "credentials" && next.stage !== "credentials") {
-      // 手动换号必须先撤销旧授权。新凭据通过全部验证后才落盘。
-      await this.forget();
-      if (candidate) {
-        this.pending = candidate;
-        this.expiry = setTimeout(() => this.discardPending(), 10 * 60_000).unref();
-      }
-    }
-    if (next.stage === "credentials") {
-      this.discardPending();
-      await this.vault.pause();
-    }
     await this.save(next);
-    if (next.stage === "saved" && this.pending) {
-      const data = this.pending;
-      this.discardPending();
-      if (active()) await this.vault.save(data);
-    }
     if (next.stage === "credentials") {
       throw new AuthError(flow.stage === "credentials" ? "账号或密码有误，请重新输入。" : "验证已过期，请重新登录。");
     }

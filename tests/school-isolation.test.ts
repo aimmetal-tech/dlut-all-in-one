@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { CookieJar } from "tough-cookie";
 import { login, service } from "../src/lib/auth/cas.ts";
-import { createSchoolAccounts } from "../src/lib/auth/school.ts";
+import { createSchoolAccounts, removeLegacyCredentials } from "../src/lib/auth/school.ts";
+import { CampusError } from "../src/lib/campus/connection.ts";
 import { createDoorHandler } from "../src/lib/doors/handler.ts";
 
 async function temporaryStore(t: TestContext) {
@@ -24,9 +25,28 @@ function request(method: string, path = "auth", body?: object) {
 
 function ticket(value: string) {
   return new Response(null, { status: 302, headers: {
-    location: service + "?ticket=ST-example", "set-cookie": `TEST=${value}; Secure; Path=/cas`,
+    location: service + "?ticket=ST-example", "set-cookie": `CASTGC=${value}; Secure; Path=/cas`,
   } });
 }
+
+test("升级只删除各用户目录中的旧凭据和临时文件，保留会话及其他文件", async t => {
+  const dir = await temporaryStore(t);
+  await removeLegacyCredentials(dir);
+  const users = [crypto.randomUUID(), crypto.randomUUID(), "other"];
+  for (const user of users) {
+    const folder = join(dir, "users", user);
+    await mkdir(folder, { recursive: true });
+    for (const name of ["credentials.enc", "credentials.enc.12.tmp", "session.json", "other.tmp"]) {
+      await writeFile(join(folder, name), "fixture");
+    }
+  }
+  await removeLegacyCredentials(dir);
+  await removeLegacyCredentials(dir);
+  for (const user of users.slice(0, 2)) {
+    assert.deepEqual((await readdir(join(dir, "users", user))).sort(), ["other.tmp", "session.json"]);
+  }
+  assert.equal((await readdir(join(dir, "users", "other"))).length, 4);
+});
 
 test("各工具箱账号独立保存、恢复和清除学校会话，不导入旧版单人档案", async t => {
   const dir = await temporaryStore(t);
@@ -44,14 +64,14 @@ test("各工具箱账号独立保存、恢复和清除学校会话，不导入�
   await b.auth(request("POST", "auth", { action: "start" }));
   const first = await a.session.schoolSession();
   const second = await b.session.schoolSession();
-  assert.equal(first?.getCookieStringSync(login), "TEST=user1");
-  assert.equal(second?.getCookieStringSync(login), "TEST=user2");
+  assert.equal(first?.getCookieStringSync(login), "CASTGC=user1");
+  assert.equal(second?.getCookieStringSync(login), "CASTGC=user2");
   assert.notEqual(a.session.version, b.session.version);
   await a.auth(request("DELETE"));
   assert.equal(await a.session.schoolSession(), null);
   assert.equal(await b.session.schoolSession(), second);
   const resumed = createSchoolAccounts(dir, async () => assert.fail("恢复会话不需要访问学校"));
-  assert.equal((await resumed(id).session.schoolSession())?.getCookieStringSync(login), "TEST=user2");
+  assert.equal((await resumed(id).session.schoolSession())?.getCookieStringSync(login), "CASTGC=user2");
   assert.equal(await readFile(join(dir, "session.json"), "utf8"), "legacy");
 });
 
@@ -79,6 +99,32 @@ test("认证队列按用户隔离，站点已退出时拒绝本次响应及排�
   assert.equal(get(id).session.status().stage, "idle");
 });
 
+test("门禁读取拒绝后只允许按续期后的会话版本恢复，退出和在途换号不触发恢复", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const get = createSchoolAccounts(await temporaryStore(t), async url =>
+    String(url).startsWith(login) ? ticket("test") : new Response("ok"));
+  const { session, auth } = get(crypto.randomUUID());
+  const loginRequest = () => auth(request("POST", "auth", { action: "start" }));
+  await loginRequest();
+  const before = session.version;
+  t.mock.timers.tick(7_200_000);
+  let change = false;
+  const handle = createDoorHandler(active => session.schoolSession(active), async () => {
+    if (change) await loginRequest();
+    throw new CampusError("学校要求重新登录", 401);
+  });
+  const rejected = await handle(request("GET", "doors"));
+  assert.equal(rejected.status, 401);
+  assert.notEqual(session.version, before);
+  assert.equal(rejected.headers.get("X-School-Recover"), session.version);
+  change = true;
+  const stale = await handle(request("GET", "doors"));
+  assert.equal(stale.status, 401);
+  assert.equal(stale.headers.has("X-School-Recover"), false);
+  await auth(request("DELETE"));
+  assert.equal((await handle(request("GET", "doors"))).headers.has("X-School-Recover"), false);
+});
+
 test("同一用户的门禁写入复核发起请求的站点登录，仅读取有效浏览器的状态", async () => {
   let active = true;
   let writes = 0;
@@ -96,6 +142,7 @@ test("同一用户的门禁写入复核发起请求的站点登录，仅读取�
   const [{ id }] = (await response.json()).devices;
   const result = await handle(request("PATCH", "doors", { id, pinned: true }), () => active);
   assert.equal(result.status, 401);
+  assert.equal(result.headers.has("X-School-Recover"), false);
   assert.equal(writes, 0);
   assert.equal((await handle(request("GET", "doors"), () => true)).status, 200);
 });

@@ -15,7 +15,7 @@
 |   |   |-- layout.tsx                 # 服务端读取站点用户和主题
 |   |   |-- page.tsx                   # 首页首批通知
 |   |   |-- sign-in/sign-in-form.tsx   # 工具箱登录与邀请注册
-|   |   |-- account/account-panel.tsx  # 管理邀请码和撤销自动登录
+|   |   |-- account/account-panel.tsx  # 管理邀请码、退出工具箱和进入大工登录页
 |   |   |-- agent/
 |   |   |   |-- chat.tsx               # 输入、滚动、确认框与引用交互
 |   |   |   |-- citation-preview.tsx   # 正文与附件预览
@@ -55,7 +55,7 @@
 | 需求或故障 | 首先查看 | 分工 |
 | --- | --- | --- |
 | 聊天重答、停止和冲突 | [useChat](../src/app/agent/use-chat.ts) · [对话请求](../src/lib/agent/client.ts) | 客户端把分片还原为事件。Hook 收到 `done` 后才替换已保存记录，冲突时重新加载。 |
-| 大工登录阶段与换号 | [useAuthFlow](../src/app/login/use-auth-flow.ts) · [认证参数](../src/lib/auth/client.ts) | Hook 选择初始化或恢复，换号时重建表单。输入值、密码可见性和托管确认框由表单维护。 |
+| 大工登录阶段与换号 | [useAuthFlow](../src/app/login/use-auth-flow.ts) · [认证参数](../src/lib/auth/client.ts) | Hook 选择初始化或恢复，换号时重建表单。输入值和密码可见性由表单维护。 |
 | 门禁列表和操作 | [useDoors](../src/app/%28campus%29/doors/use-doors.ts) · [门禁请求](../src/lib/doors/client.ts) | 切后台撤下列表和选择，迟到结果不能覆盖新列表。读请求可以恢复，写请求只发送一次。 |
 | 统一加载、刷新和错误显示 | [useCampusData](../src/app/%28campus%29/use-campus-data.ts) · [共享界面](../src/app/%28campus%29/shared.tsx) | Hook 只返回数据、参数、状态和操作。组件决定刷新按钮及登录、WebVPN、清空筛选等入口。 |
 | 培养方案筛选和学分 | [program-progress.ts](../src/lib/campus/program-progress.ts) · [教务数据解析](../src/lib/campus/program.ts) | 用稳定的筛选值选择课程。教务已完成学分和通过结论保留原值，工具箱进度计入已通过的归入学分。 |
@@ -80,7 +80,7 @@ course-search.tsx
   -> useCampusData 更新结果 -> CampusState / 课程列表
 ```
 
-- [站点请求](../src/lib/site/navigation.ts)处理工具箱会话过期和换号。大工登录恢复由 [auth/account.ts](../src/lib/auth/account.ts) 单独处理。仅可恢复的校园读取按失败版本重试一次，收藏、置顶和开门均不走这条重试路径。
+- [站点请求](../src/lib/site/navigation.ts)处理工具箱会话过期和换号。服务端 [auth/session.ts](../src/lib/auth/session.ts) 在状态查询和校园读取时按需续期。[auth/account.ts](../src/lib/auth/account.ts) 处理校内服务提示的登录失效。仅可恢复的校园读取按失败版本重试一次，收藏、置顶和开门均不走这条重试路径。
 - [通知客户端](../src/lib/notices/client.ts)负责历史列表、单篇正文和群码。首页和助手共用 [useNoticeArticle](../src/components/notice-content.tsx)。群码仍在引用接近可视区后加载。
 - [首码脚本](../scripts/invite.mjs)在运行镜像中直接加载 `site/store.ts`，还需 `site/paths.ts` 和 `site/credentials.ts`。修改其依赖时检查 [Dockerfile](../Dockerfile) 和 [容器验收](../tests/image.sh)。
 

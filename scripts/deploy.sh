@@ -13,7 +13,6 @@ previous=$app-previous
 repo=aimmetal-tech/dlut-all-in-one
 trusted_root=/etc/dlut-deploy/trusted-root.jsonl
 agent_env=/etc/dlut-deploy/agent.env
-campus_env=/etc/dlut-deploy/campus.env
 env_args=()
 work=
 candidate=
@@ -41,24 +40,12 @@ check_agent_env() {
   env_args+=(--env-file "$agent_env")
 }
 
-check_campus_env() {
-  [[ -e $campus_env || -L $campus_env ]] || return 0
-  [[ -f $campus_env && ! -L $campus_env && -r $campus_env && $(stat -c %u:%a "$campus_env") =~ ^0:[46]40$ ]] ||
-    fail "campus.env 必须由 root 管理，权限为 0640 或 0440，且 deploy 可读"
-  awk '
-    /^CAMPUS_CREDENTIAL_KEY=[A-Za-z0-9+/]+[AEIMQUYcgkosw048]=$/ && length($0) == 66 { valid++ }
-    END { exit (NR != 1 || valid != 1) }
-  ' "$campus_env" || fail "campus.env 仅允许一行 CAMPUS_CREDENTIAL_KEY，值为 32 字节的 Base64 编码"
-  env_args+=(--env-file "$campus_env")
-}
-
 preflight() {
   [[ $(id -un) == deploy && $EUID != 0 ]] || fail "必须以 deploy 身份运行"
   [[ ! -w /var/run/docker.sock ]] || fail "deploy 可以操作系统 Docker，拒绝继续"
   [[ -S $XDG_RUNTIME_DIR/docker.sock && -O $XDG_RUNTIME_DIR/docker.sock ]] || fail "未找到本人的 Rootless Docker 套接字"
   [[ -s $trusted_root && ! -w $trusted_root ]] || fail "缺少管理员维护的可信根"
   check_agent_env
-  check_campus_env
   local tool platform security
   for tool in docker gh systemctl loginctl flock ss curl timeout; do
     command -v "$tool" >/dev/null || fail "缺少依赖 $tool"

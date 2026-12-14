@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { CookieJar } from "tough-cookie";
 import { permitted } from "../auth/http.ts";
+import { accountVersion } from "../auth/session.ts";
 import { CampusError } from "../campus/connection.ts";
 import type { AccessRow, DoorAction, withDoorPanel } from "./platform.ts";
 import type { DoorDevice } from "./types.ts";
@@ -39,7 +40,7 @@ function parseAction(method: string, body: unknown): { id: string; action: DoorA
   throw new CampusError("请选择有效的门禁操作并确认。", 400);
 }
 
-export function createDoorHandler(getSession: () => Promise<CookieJar | null>, visit: typeof withDoorPanel) {
+export function createDoorHandler(getSession: (active?: () => boolean) => Promise<CookieJar | null>, visit: typeof withDoorPanel) {
   const states = new WeakMap<CookieJar, State>();
   return async function handle(req: Request, active = () => true) {
     if (!permitted(req)) return error("仅允许从本机工具箱访问。", 403);
@@ -47,7 +48,7 @@ export function createDoorHandler(getSession: () => Promise<CookieJar | null>, v
       return error("请求格式错误。", 415);
     }
     try {
-      const session = await getSession();
+      const session = await getSession(req.method === "GET" ? active : undefined);
       if (!session || !active()) return error("请先使用大工统一身份认证登录。", 401);
       const state: State = states.get(session) ?? { expires: 0, references: new Map(), busy: false };
       states.set(session, state);
@@ -60,8 +61,14 @@ export function createDoorHandler(getSession: () => Promise<CookieJar | null>, v
         if (state.busy) return error("正在处理门禁操作，请稍后刷新。", 409);
         state.reading ??= visit(session, async panel => publish(state, panel.devices))
           .finally(() => { state.reading = undefined; });
-        const devices = await state.reading;
+        const devices = await state.reading.catch(cause => {
+          if (!(cause instanceof CampusError) || cause.status !== 401) throw cause;
+          const response = error(cause.message, cause.status);
+          response.headers.set("X-School-Recover", accountVersion(session));
+          return response;
+        });
         await checkSession();
+        if (devices instanceof Response) return devices;
         return Response.json({ devices }, { headers });
       }
 
