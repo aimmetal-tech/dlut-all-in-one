@@ -1,19 +1,17 @@
-import type { CookieJar } from "tough-cookie";
 import { schoolAccount } from "@/lib/auth/school";
 import { siteAccess, siteUnauthorized } from "@/lib/site/http";
 import { accountVersion } from "@/lib/auth/session";
-import { affairs, affairsLogin, CampusError, SchoolConnection, teaching, teachingLogin } from "@/lib/campus/connection";
+import { campusAccess } from "@/lib/campus/access";
+import { affairs, CampusError, teaching } from "@/lib/campus/connection";
 import { searchCourses } from "@/lib/campus/courses";
 import { getProgram } from "@/lib/campus/program";
 import { getAffairs } from "@/lib/campus/affairs";
 import { getAffairsApps, getAffairsIcon, setAffairsFavorite } from "@/lib/campus/affairs-apps";
 import { getStudentProfile, peekStudentProfile } from "@/lib/campus/profile";
 import { getTimetable } from "@/lib/campus/timetable";
-import { isOffCampus } from "@/lib/campus/network";
 
 export const runtime = "nodejs";
 
-const sessions = new WeakMap<CookieJar, Map<string, SchoolConnection>>();
 const headers = { "Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin" };
 
 async function handle(req: Request, { params }: { params: Promise<{ view: string }> }) {
@@ -40,23 +38,17 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
     if (!access.active()) return siteUnauthorized();
     if (!jar) return error("请先使用大工统一身份认证登录。", 401);
     version = accountVersion(jar);
-    const connections = sessions.get(jar) ?? new Map<string, SchoolConnection>();
-    sessions.set(jar, connections);
+    const campus = campusAccess(jar, origin);
     const responseHeaders = view === "profile" ? { ...headers, "X-Account-Version": version } : headers;
     const refresh = req.headers.get("x-campus-refresh") === "1";
     if (view === "profile" && !refresh) {
-      const existing = connections.get(teaching);
+      const existing = campus.current();
       const profile = existing && peekStudentProfile(existing);
       if (profile) return Response.json(profile, { headers: responseHeaders });
     }
-    const webvpn = await isOffCampus();
-    const active = connections.get(origin);
-    const school = active?.webvpn === webvpn ? active : new SchoolConnection(
-      jar, origin, origin === affairs ? affairsLogin : teachingLogin, fetch, webvpn,
-    );
-    connections.set(origin, school);
+    const school = await campus.connect();
     const checkSession = async () => {
-      if (await session.schoolSession() !== jar || connections.get(origin) !== school ||
+      if (await session.schoolSession() !== jar || campus.current() !== school ||
           !access.active() || req.signal.aborted) {
         throw new CampusError("本次登录已结束。", 401);
       }
@@ -71,8 +63,8 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
       : view === "program" ? getProgram(school, refresh) : getAffairs(school, query, refresh);
     const data = await request.catch(cause => {
       if (cause instanceof CampusError && (cause.status === 401 || cause.status === 403) &&
-          connections.get(origin) === school && access.active()) {
-        connections.delete(origin);
+          campus.current() === school && access.active()) {
+        campus.invalidate(school);
         if (view === "profile") session.setProfile(jar, undefined);
       }
       throw cause;

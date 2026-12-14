@@ -1,3 +1,11 @@
+import { AuthError } from "../auth/cas.ts";
+import { schoolAccount } from "../auth/school.ts";
+import { accountVersion } from "../auth/session.ts";
+import { campusAccess } from "../campus/access.ts";
+import { CampusError } from "../campus/connection.ts";
+import { getStudentProfile, peekStudentProfile } from "../campus/profile.ts";
+import { getTimetable } from "../campus/timetable.ts";
+import type { StudentData, StudentRequest } from "./student.ts";
 import { noticeIndex } from "../notices/index.ts";
 import { bgeM3 } from "../notices/embedding.ts";
 import { startNoticeSync } from "../notices/sync.ts";
@@ -10,6 +18,47 @@ import { createModel, modelConfig } from "./model.ts";
 import { workerRetrieval } from "./worker-client.ts";
 
 const headers = { "Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin" };
+
+async function readStudent(userId: string, request: StudentRequest, active: () => boolean): Promise<StudentData> {
+  const { session } = schoolAccount(userId);
+  const login = { unavailable: "请先在「账号管理」登录大工或重新验证。" };
+  try {
+    const jar = await session.schoolSession(active);
+    if (!jar || !active()) return login;
+    const version = accountVersion(jar);
+    const campus = campusAccess(jar);
+    const existing = campus.current();
+    const cached = existing && peekStudentProfile(existing);
+    const school = existing && cached && !request.timetable ? existing : await campus.connect();
+    const current = () => session.version === version && campus.current() === school;
+    if (!current() || !active()) return login;
+    try {
+      const [profile, timetable] = await Promise.all([
+        request.profile ? getStudentProfile(school) : undefined,
+        request.timetable ? getTimetable(school, new URLSearchParams()) : undefined,
+      ]);
+      if (await session.schoolSession() !== jar || !current() || !active()) return login;
+      if (profile) session.setProfile(jar, profile);
+      return { profile, timetable, active: current };
+    } catch (cause) {
+      if (cause instanceof CampusError && [401, 403].includes(cause.status)) {
+        if (current()) {
+          campus.invalidate(school);
+          session.setProfile(jar, undefined);
+        }
+        return login;
+      }
+      throw cause;
+    }
+  } catch (cause) {
+    if (cause instanceof AuthError) return login;
+    if (cause instanceof CampusError || cause instanceof SyntaxError || cause instanceof TypeError ||
+        (cause instanceof Error && cause.name === "TimeoutError")) {
+      return { unavailable: "暂时无法读取教务信息，请稍后重试。" };
+    }
+    throw cause;
+  }
+}
 
 function service() {
   const config = modelConfig();
@@ -53,9 +102,15 @@ export async function handleChat(req: Request, store?: SiteStore, connect: () =>
       const send = (event: ChatEvent) => controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
       try {
         let answer = "";
-        await answerNotices({ question, history }, assistant, signal, event => {
+        let current: StudentData["active"];
+        const student = async (request: StudentRequest) => {
+          const data = await readStudent(userId, request, () => !signal.aborted && access.active());
+          current = data.active;
+          return data;
+        };
+        await answerNotices({ question, history }, { ...assistant, student }, signal, event => {
           signal.throwIfAborted();
-          if (!access.active()) throw new Error("会话已失效");
+          if (!access.active() || (current && !current())) throw new Error("会话已失效");
           if (event.type === "delta") answer += event.text;
           if (event.type !== "done") return send(event);
           const next = db.save(userId, revision, { question, answer, sources: event.sources, warning: event.warning }, retry);

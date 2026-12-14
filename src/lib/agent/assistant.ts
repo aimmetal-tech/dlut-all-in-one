@@ -8,12 +8,14 @@ import type { Block, Message, Model } from "./model.ts";
 import { generateRag, ragQuery } from "./rag.ts";
 import { attachmentRule, createRetrieval, noticeScopePrompt, read, search, type RetrievalTrace } from "./retrieval.ts";
 import type { SemanticBackend, SearchIndex } from "./semantic.ts";
+import { studentContext, type StudentData, type StudentRequest } from "./student.ts";
 
 type Index = Pick<NoticeIndex, "read" | "status" | "hasContent"> & SearchIndex;
 export type Assistant = {
   index: Index;
   model: Model;
   vectors?: SemanticBackend;
+  student?: (request: StudentRequest) => Promise<StudentData>;
   sync?: Promise<void>;
   trace?: (event: RetrievalTrace) => void;
 };
@@ -40,6 +42,45 @@ export async function answerNotices(
   let round = 0;
   let end: Extract<RetrievalTrace, { end: string }>["end"] = "error";
   try {
+    const now = new Date();
+    const calendar = academicCalendar(now);
+    const harness = buildHarness({ question, history }, calendar, now);
+    let personalPrompt = "";
+    if (harness.student && assistant.student) {
+      const request = harness.student;
+      emit({ type: "status", text: request.timetable ? "正在读取课表…" : "正在读取教务档案…" });
+      const data = await assistant.student(request);
+      signal.throwIfAborted();
+      const { summary, prompt } = studentContext(request, data, question, now);
+      if (request.personal) {
+        let text = summary;
+        if (data.unavailable) text = data.unavailable;
+        else if (data.timetable) {
+          emit({ type: "status", text: "正在核对排课…" });
+          const started = performance.now();
+          round = 1;
+          const blocks = await assistant.model({
+            system: `你是大工工具箱的智能助手。仅根据本人课表与校历回答课程、时间和空闲问题。缺少信息时明确说明。用简洁中文纯文本，不输出通知编号或链接。
+${calendar.prompt}${prompt}`,
+            messages: [{ role: "user", content: [{ type: "text", text: JSON.stringify({
+              question, previous: harness.data.previous,
+            }) }] }], tools: [], signal, onText() {},
+          });
+          signal.throwIfAborted();
+          trace?.({ round, ms: Math.round(performance.now() - started), model: "answer" });
+          const result = blocks.flatMap(b => b.type === "text" ? [b.text] : []).join("").trim();
+          if (!result || /\[\d+\]/.test(result) || blocks.some(b => b.type === "tool_use")) {
+            throw new Error("课表回答格式无效");
+          }
+          text = [summary, result].filter(Boolean).join("\n");
+        }
+        emit({ type: "delta", text });
+        emit({ type: "done", sources: [] });
+        end = data.unavailable ? "unavailable" : "answered";
+        return;
+      }
+      personalPrompt = prompt;
+    }
     let preparing = false;
     if (sync && index.status().partial) {
       emit({ type: "status", text: "正在同步通知…" });
@@ -51,15 +92,14 @@ export async function answerNotices(
       end = "unavailable";
       return;
     }
-    const now = new Date();
-    const calendar = academicCalendar(now);
-    const harness = buildHarness({ question, history }, calendar, now);
     const { scope, weekTerm } = harness;
-    const time = calendar.prompt + (weekTerm
+    const time = calendar.prompt + personalPrompt + (weekTerm
       ? `\n本次查询的目标是${harness.data.period}，即${harness.data.semester?.name}的${weekTerm}。标题或正文中的该周次可确认时间，不要求列出日期。只回答目标周，不能混入其他周的安排。`
       : "");
     const query = mode === "rag" ? ragQuery(harness) : undefined;
-    const tools = createRetrieval(index, harness, signal, trace, assistant.vectors, query?.identifierGroups);
+    // Agentic 工具参数由模型生成，含教务上下文时只允许在本地检索。
+    const vectors = personalPrompt && !query ? undefined : assistant.vectors;
+    const tools = createRetrieval(index, harness, signal, trace, vectors, query?.identifierGroups);
     const { hits, selected } = tools;
     let answer = "";
     let forced = false;
@@ -84,8 +124,8 @@ matchType 为 partial 表示片段匹配，semantic 只表示语义接近，必�
 先按本轮校历把“本学期”“下个学期”换成具体学年、学期和自然年再检索。历史回答里的年份、学生年级和旧通知不能改变今天所属的学期。
 用户指定学期时只选符合目标学期和所问事项的证据，同时核对学年与季节。提前发布的通知也有效。除非要求比较，不要用同季往年或上一期安排替代。未指定时优先最近适用学期，在回答中注明学期。
 若换词后仍只有其他学期或无关事项，调用 read_notice 传空 keys。校历仅用于确定时间，不能证明选课等通知已经发布。
-检索候选和历史回答不能用作答复依据，只能引用本轮已读原文和校历。未检索到时说“在已收录通知中暂未查到”，不声称学校未发布、不预测发布时间、不列往期安排。用简洁中文纯文本，结论在前，只列与提问相关的日期和适用条件。截止时间已过时明确说明已截止。
-每项事实后紧跟本轮原文编号如 [1]，多篇引用用 [1][2]。即使原文没有所需细节，也要标明查阅过的编号。不要输出网址、附件链接、脚注列表或 Markdown 格式。未读到的内容不能推测。
+检索候选和历史回答不能用作答复依据，通知事实只能引用本轮已读原文，个人信息仅依据本轮教务资料。未检索到时说“在已收录通知中暂未查到”，不声称学校未发布、不预测发布时间、不列往期安排。用简洁中文纯文本，结论在前，只列与提问相关的日期和适用条件。截止时间已过时明确说明已截止。
+每项通知事实后紧跟本轮原文编号如 [1]，多篇引用用 [1][2]。即使原文没有所需细节，也要标明查阅过的编号。不要输出网址、附件链接、脚注列表或 Markdown 格式。未读到的内容不能推测。
 微信链接仅有标题。${attachmentRule}若证据不足，说明缺哪些信息或追问。不要声称能订阅、推送或操作学校系统。${harness.courseRule}`;
       const messages: Message[] = [{ role: "user", content: [{ type: "text", text: question }] }];
       let gaps: string[] = [];

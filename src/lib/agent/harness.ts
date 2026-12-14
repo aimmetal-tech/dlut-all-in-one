@@ -1,5 +1,6 @@
 import { noticeScope, relativeWeek, semesterLabel, type academicCalendar } from "./calendar.ts";
 import { historyLimit, type ChatInput, type Reference } from "./chat.ts";
+import { studentRequest } from "./student.ts";
 
 type Calendar = ReturnType<typeof academicCalendar>;
 const topics: [string, RegExp][] = [
@@ -50,7 +51,8 @@ export function buildHarness({ question, history }: ChatInput, calendar: Calenda
   let previous: string | undefined;
   let references: Reference[] = [];
   const paymentFollowUp = /学院帮忙|统一缴费|个人缴费|自己付/.test(question) && /CSP/i.test(history.at(-1)?.question ?? "");
-  if (!reset.test(question) && (follow.test(question.trim()) || file || paymentFollowUp)) {
+  const personalFollowUp = /^那?(?:[和跟与对]我|适合我|适用于我|我能参加|我可以参加|我符合|我呢|会撞课|有冲突|这[条场次])/.test(question);
+  if (!reset.test(question) && (follow.test(question.trim()) || file || paymentFollowUp || personalFollowUp)) {
     for (const prior of history.slice(-historyLimit).reverse()) {
       const known = fields(prior.question, calendar);
       const relevant = number ? prior.references.filter(r => r.number === number) : prior.references;
@@ -88,7 +90,9 @@ export function buildHarness({ question, history }: ChatInput, calendar: Calenda
   }
   if (week) origins.week = "calendar";
   const identifiers = question.normalize("NFKC").match(/[A-Za-z]{2,}[-_]?\d+[A-Za-z\d]*|第\d+次|第\d+周|\d{4}[-./年]\d{1,2}[-./月]\d{1,2}日?|\b(?:CSP|CET)\b/gi) ?? [];
-  const reference = (number || file) && references.length === 1 ? references[0] : undefined;
+  const student = studentRequest(question, previous, current.topic, !!references.length || !!context.topic);
+  const related = student && !student.personal && !current.topic && personalFollowUp;
+  const reference = (number || file || related) && references.length === 1 ? references[0] : undefined;
   if (period) origins.period = period.startsWith("第") ? "question" : "calendar";
   if (identifiers.length) origins.identifiers = "question";
   if (references.length) origins.references = "citation";
@@ -120,6 +124,6 @@ export function buildHarness({ question, history }: ChatInput, calendar: Calenda
 听课资格不代表已选课、考勤有效或获得学分，这些事项须另有通知依据。` : "";
   const weeklyExam = relative && weekTerm && context.topic?.endsWith("考试安排")
     ? { start: relative.start, end: relative.end, label: weekTerm } : undefined;
-  return { question, data, reference, query, attendance, courseRule, weekTerm, weeklyExam,
+  return { question, data, reference, query, attendance, courseRule, weekTerm, weeklyExam, student,
     scope: target && (relative || scope) ? { ...target, strict: !!relative } : scope };
 }

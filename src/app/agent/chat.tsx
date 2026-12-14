@@ -182,7 +182,7 @@ export default function Chat({ available }: { available: boolean }) {
       <div className={styles.chat} data-empty={empty}>
         <header className={styles.heading}>
           {empty && <Mark />}
-          <h1>{empty ? "想查什么通知？" : "智能助手"}</h1>
+          <h1>{empty ? "想查什么？" : "智能助手"}</h1>
           {!empty && (
             <button type="button" disabled={!!busy} onClick={() => setConfirming(true)}>
               <ChatAddIcon aria-hidden size={18} />新对话
@@ -213,7 +213,7 @@ export default function Chat({ available }: { available: boolean }) {
         {notice && <p className="text-center text-sm text-secondary" role="alert">{notice}</p>}
         <form className={styles.composer} onSubmit={e => { e.preventDefault(); ask(text.trim()); }}>
           <textarea aria-label="向智能助手提问" rows={empty ? 2 : 1} ref={input} value={text} maxLength={questionLimit}
-            disabled={!available || busy === "clearing"} placeholder={!available ? "智能助手尚未配置" : empty ? "例如，这学期本科生补退选什么时候结束？" : "继续提问…"}
+            disabled={!available || busy === "clearing"} placeholder={!available ? "智能助手尚未配置" : empty ? "例如，明天有什么课？这学期补退选什么时候结束？" : "继续提问…"}
             onChange={e => setText(e.target.value)}
             onKeyDown={e => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
