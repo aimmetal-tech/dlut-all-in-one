@@ -26,10 +26,10 @@
 |   |-- evaluate-notices.mjs     # 只读对照固定标注集的 V2、BM25 排名和检索耗时
 |   |-- evaluate-semantic.mjs    # BGE-M3 阈值检查、混合检索对照和追问
 |   |-- answer-cases.mjs         # 60 道合成问题、原文依据、事实与附件评分规则
-|   |-- evaluate-answers.mjs     # 单独或交替回放两种流程，统计判分、首段与完成耗时
+|   |-- evaluate-answers.mjs     # 固定题回放、模型输入摘要、编码耗时和答题质量
 |   |-- benchmark-samples.mjs    # 本机只读基线备份、双库摘要和学院补充题
 |   |-- benchmark-retrieval.mjs  # 隔离副本、扩容、配对运行及排名比对
-|   |-- benchmark-worker.mjs     # 按提交加载检索代码，统计资源、召回及回环 HTTP 延迟
+|   |-- benchmark-worker.mjs     # 按提交加载检索代码，统计资源、召回、回环 HTTP 及 Next 生产构建延迟
 |   |-- replay-notices.mjs       # 真实模型回放、混合检索跟踪、调用次数及引用覆盖
 |   |-- setup-server.sh          # 管理员安装受限 SSH 入口与可信根
 |   |-- dispatch-deploy.sh       # GitHub Runner 通过固定主机密钥传送发布包

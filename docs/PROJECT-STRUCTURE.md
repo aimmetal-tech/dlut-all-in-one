@@ -84,7 +84,7 @@ course-search.tsx
 - [通知客户端](../src/lib/notices/client.ts)负责历史列表、单篇正文和群码。首页和助手共用 [useNoticeArticle](../src/components/notice-content.tsx)。群码仍在引用接近可视区后加载。
 - [首码脚本](../scripts/invite.mjs)在运行镜像中直接加载 `site/store.ts`，还需 `site/paths.ts` 和 `site/credentials.ts`。修改其依赖时检查 [Dockerfile](../Dockerfile) 和 [容器验收](../tests/image.sh)。
 
-## 验证入口
+## 通知索引与缓存
 
 通知正文状态按独立版本缓存，时间判断仍逐次执行。向量快照逐行将 BLOB 写入连续内存，各分片使用对应区间的视图。语义过滤按篇准备文本，不跨请求缓存用户筛选条件。
 
@@ -92,8 +92,9 @@ course-search.tsx
 
 通知索引持有一个只读向量库连接和最近一次校验结果，按通知版本、向量库连接的数据版本和编码版本复用。首次查询同步校验，构建前后版本变化或快照不完整时继续走关键词检索。关闭索引同时释放 FTS5、向量快照和只读连接。查询文本、模型客户端及查询向量仅属于当前请求。
 
-- [检索性能评测](RETRIEVAL-PERFORMANCE.md) 固定公开 SQLite 双库，在本机隔离进程中对照指定提交与工作区代码。
+## 验证入口
 
+- [检索性能评测](RETRIEVAL-PERFORMANCE.md) 固定公开 SQLite 双库，在本机隔离进程中对照指定提交与工作区代码。
 - [client-flows.test.ts](../tests/client-flows.test.ts) 覆盖聊天分片、冲突、断流和取消，认证阶段选择及门禁写入失败。
 - [campus.test.ts](../tests/campus.test.ts)、[affairs-apps.test.ts](../tests/affairs-apps.test.ts)、[timetable.test.ts](../tests/timetable.test.ts) 覆盖查询参数、刷新、学分、目录时段、收藏和排课状态。
 - [site-store.test.ts](../tests/site-store.test.ts) 和 [site-http.test.ts](../tests/site-http.test.ts) 覆盖注册边界、站点访问权限及邀请码核销。

@@ -24,17 +24,31 @@ async function run(sample, mode) {
   const history = histories.get(mode);
   const { id, question, parent } = sample;
   const events = [];
+  const inputs = [];
+  let encoding = 0;
   let answer = "", references = [], embeddings = 0, done = false, calls = 0;
   const signal = AbortSignal.timeout(90_000);
   const vectors = noticeVectors(index, {
     version: client.version,
-    embed(input, abort) { embeddings++; return client.embed(input, abort); },
+    async embed(input, abort) {
+      embeddings++;
+      const started = performance.now();
+      try {
+        return await client.embed(input, abort);
+      } finally {
+        encoding += performance.now() - started;
+      }
+    },
   });
   let firstMs;
   const start = performance.now();
   try {
     await answerNotices({ question, history: parent && history.has(parent) ? [history.get(parent)] : [] }, {
-      index, vectors, model: args => { calls++; return model(args); }, trace: e => events.push(e),
+      index, vectors, model: args => {
+        calls++;
+        inputs.push(fingerprint([args.system, args.messages]));
+        return model(args);
+      }, trace: e => events.push(e),
     }, signal, event => {
       if (event.type === "delta") {
         firstMs ??= Math.round(performance.now() - start);
@@ -59,6 +73,7 @@ async function run(sample, mode) {
   const semantic = searches.map(e => e.semantic?.status ?? "reference");
   const sum = entries => Math.round(entries.reduce((n, e) => n + e.ms, 0));
   const result = { id, mode, end, ms, firstMs: done ? firstMs : undefined, calls, embeddings, semantic,
+    encodingMs: Math.round(encoding), inputDigest: fingerprint(inputs),
     searchMs: sum(searches), readMs: sum(events.filter(e => e.documents)), modelMs: sum(events.filter(e => e.model)),
     ids: references.map(r => r.key) };
   if (!sample.absent) {
@@ -103,7 +118,8 @@ function report(results) {
     maxCalls: Math.max(...results.map(r => r.calls)), maxEmbeddings: Math.max(...results.map(r => r.embeddings)),
     degraded: results.filter(r => r.semantic.some(s => !["ok", "below-threshold", "reference", "browse", "budget"].includes(s))).length,
     ...timing(results, "ms"), first: timing(results, "firstMs"), positive: timing(positive, "ms"),
-    search: timing(results, "searchMs"), read: timing(results, "readMs"), model: timing(results, "modelMs"),
+    search: timing(results, "searchMs"), encoding: timing(results.filter(r => r.embeddings), "encodingMs"),
+    read: timing(results, "readMs"), model: timing(results, "modelMs"),
   };
 }
 

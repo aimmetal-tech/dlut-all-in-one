@@ -42,19 +42,33 @@ export function verify(dir) {
     const docs = index.vectorDocuments();
     const hash = createHash("sha256").update(JSON.stringify(docs)).digest("hex");
     const expected = new Map(docs.flatMap(chunks).map(c => [c.hash, c]));
-    if (docs.length !== 1048 || expected.size !== 2424 || hash !== fingerprint || index.status().partial ||
-        embeddingVersion !== "siliconflow:BAAI/bge-m3:dense:1024:v1") throw Error("通知或编码版本与 V1 不一致");
+    if (
+      docs.length !== 1048 ||
+      expected.size !== 2424 ||
+      hash !== fingerprint ||
+      index.status().partial ||
+      embeddingVersion !== "siliconflow:BAAI/bge-m3:dense:1024:v1"
+    )
+      throw Error("通知或编码版本与 V1 不一致");
     const digest = createHash("sha256");
     for (const r of vectors.prepare("SELECT * FROM chunks ORDER BY notice_key,chunk_index").iterate()) {
       const c = expected.get(r.content_hash);
-      if (!c || c.key !== r.notice_key || c.position !== r.chunk_index || c.text !== r.chunk_text ||
-          r.vector.length !== 4096 || r.model_digest !== embeddingVersion) throw Error("分片校验失败");
+      if (
+        !c ||
+        c.key !== r.notice_key ||
+        c.position !== r.chunk_index ||
+        c.text !== r.chunk_text ||
+        r.vector.length !== 4096 ||
+        r.model_digest !== embeddingVersion
+      )
+        throw Error("分片校验失败");
       digest.update(c.hash).update(r.vector);
       expected.delete(c.hash);
     }
     if (expected.size) throw Error("向量不完整");
     const result = digest.digest("hex");
-    if (result !== "bffaa50a180dc0947b5e553acc51fa39f914ea233eb6175582263a406587c988") throw Error("向量指纹与 V1 不一致");
+    if (result !== "bffaa50a180dc0947b5e553acc51fa39f914ea233eb6175582263a406587c988")
+      throw Error("向量指纹与 V1 不一致");
     return result;
   } finally {
     vectors.close();
