@@ -28,6 +28,42 @@ start() {
 }
 
 start
+# 在最终镜像中用独立目录检验 Worker、FTS5、原生 HNSW 和离线精排。
+docker exec -i "$container" node --input-type=module <<'JS'
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { Worker } from "node:worker_threads";
+import { NoticeIndex } from "./src/lib/notices/index.ts";
+import { noticeRef } from "./src/lib/notices/feed.ts";
+const dir = await mkdtemp("/tmp/retrieval-");
+const index = new NoticeIndex(dir);
+const docs = Array.from({ length: 520 }, (_, i) => ({
+  source: "campus", title: "教学通知" + i, date: "2026-12-01", url: noticeRef("campus", String(i)).url,
+}));
+index.merge([{ source: "campus", notices: docs, status: "ok" }], true);
+for (const [i, doc] of docs.entries()) index.save("campus/" + i, doc.title, []);
+const vector = new Float32Array(1024);
+vector[0] = 1;
+await index.syncVectors({ version: "fixture", embed: async texts => texts.map(() => vector) });
+const worker = new Worker("/app/src/lib/agent/search-worker.ts", { workerData: { directory: dir }, execArgv: [] });
+try {
+  for (const id of [1, 2]) {
+    const response = once(worker, "message", { signal: AbortSignal.timeout(30000) });
+    worker.postMessage({ id, search: { terms: ["教学"] }, cancelled: new Int32Array(new SharedArrayBuffer(4)),
+      encoded: id === 2 ? { vector, digest: "fixture" } : undefined });
+    const [message] = await response;
+    if (message.error) throw message.error;
+    assert.ok(message.result.hits.length >= 10 && message.result.hits.length <= (id === 1 ? 15 : 10));
+    if (id === 2) assert.equal(message.result.path, "hnsw");
+  }
+} finally {
+  await worker.terminate();
+  index.close();
+  await rm(dir, { recursive: true });
+}
+console.log("镜像内 Worker、FTS5 和 HNSW 检索通过");
+JS
 docker exec -i "$container" node --input-type=module <<'JS'
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";

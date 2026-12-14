@@ -88,11 +88,16 @@ export function noticeScope(question: string, calendar: ReturnType<typeof academ
   const explicit = semesterLabel(question);
   const name = explicit?.name ?? (next ? calendar.nextName : calendar.current?.name);
   if (!name) return;
+  return termScope(name, current || next || !!explicit);
+}
+
+export function termScope(name: string, strict: boolean) {
+  const explicit = semesterLabel(name);
   if (explicit && !explicit.term) {
-    return { name, strict: true, matches(title: string) {
+    return { name, strict, matches(title: string) {
       const label = semesterLabel(title);
       return !label || label.academicYear === explicit.academicYear;
     } };
   }
-  return { name, strict: current || next || !!explicit, matches: (title: string) => matchesTerm(title, name) };
+  return { name, strict, matches: (title: string) => matchesTerm(title, name) };
 }

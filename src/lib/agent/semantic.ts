@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { literal, normalize, type NoticeHit, type Search } from "../notices/bm25.ts";
+import { literal, normalize, type ArticleRules, type NoticeHit, type Search } from "../notices/bm25.ts";
 import { dimensions, EmbeddingError, type Embedder } from "../notices/embedding.ts";
 import type { IndexedNotice, NoticeIndex } from "../notices/index.ts";
 import { candidates } from "../notices/hnsw.ts";
@@ -10,11 +10,14 @@ import { dataDir } from "../site/paths.ts";
 import type { buildHarness } from "./harness.ts";
 
 
+export type SearchIndex = {
+  search: (input: Search, signal: AbortSignal) => NoticeHit[] | Promise<NoticeHit[]>;
+};
 type Encoded = { digest: string; vector: Float32Array };
 export type SemanticBackend = {
   revision?: () => number;
   encode: (query: string, signal: AbortSignal) => Promise<Encoded>;
-  rank?: (digest: string, vector: Float32Array, search: Search) => NoticeHit[] | undefined;
+  rank?: (digest: string, vector: Float32Array, search: Search, signal: AbortSignal) => NoticeHit[] | undefined | Promise<NoticeHit[] | undefined>;
   snapshot: (digest: string) => Passage[] | undefined;
 };
 export type SemanticStatus = { status: string; reused: boolean; ms: number };
@@ -133,14 +136,7 @@ function examInWeek(text: string, published: string, start: string, end: string)
   });
 }
 
-export function createHybridSearch(
-  index: Pick<NoticeIndex, "search">, harness: ReturnType<typeof buildHarness>,
-  backend: SemanticBackend | undefined, signal: AbortSignal,
-  identifierGroups?: string[][],
-) {
-  const cache = new Map<string, Promise<Encoded>>();
-  const { data, weeklyExam } = harness;
-  const groups = identifierGroups ?? data.identifiers.map(id => [id]);
+export function articleFilter({ groups, audience, weeklyExam }: ArticleRules): NonNullable<Search["accepts"]> {
   const identifiers = groups.map(group => group.map(id => {
     const date = /^(\d{4})[-./年](\d{1,2})[-./月](\d{1,2})日?$/.exec(id);
     if (!date) return literal(normalize(id));
@@ -149,8 +145,7 @@ export function createHybridSearch(
     // 课表里班号和日期常用制表符分隔，去空白后两串数字会连在一起。
     return (text: string, spaced: string) => pattern.test(text) || pattern.test(spaced);
   }));
-  const audience = data.origins.audience === "question" && data.audience;
-  const accepts: Search["accepts"] = (notice, compact, spaced) => {
+  return (notice, compact, spaced) => {
     if (audience === "本科生" && /研究生/.test(notice.title) && !/本科/.test(notice.title)) return false;
     if (audience === "研究生" && /本科/.test(notice.title) && !/研究生/.test(notice.title)) return false;
     if (weeklyExam) {
@@ -161,16 +156,29 @@ export function createHybridSearch(
     }
     return identifiers.every(group => group.some(matches => matches(notice.date + "\n" + compact, spaced)));
   };
+}
+
+export function createHybridSearch(
+  index: SearchIndex, harness: ReturnType<typeof buildHarness>,
+  backend: SemanticBackend | undefined, signal: AbortSignal,
+  identifierGroups?: string[][],
+) {
+  const cache = new Map<string, Promise<Encoded>>();
+  const { data, weeklyExam } = harness;
+  const groups = identifierGroups ?? data.identifiers.map(id => [id]);
+  const audience = data.origins.audience === "question" ? data.audience : undefined;
+  const articleRules = audience || groups.length || weeklyExam ? { groups, audience, weeklyExam } : undefined;
+  const accepts = articleRules && articleFilter(articleRules);
   const latest = /最近|最新|近期|刚发布|考试周/.test(harness.question);
   const topic = data.topic && normalize(harness.question).includes(normalize(data.topic)) ? normalize(data.topic) : undefined;
   let unavailable: string | undefined;
   return async function search(input: Search, gaps: string[]) {
     signal.throwIfAborted();
-    const filtered = audience || identifiers.length || weeklyExam ? { ...input, accepts } : input;
+    const filtered = articleRules ? { ...input, accepts, articleRules } : input;
     const start = performance.now();
     // 单轮检索在纯关键词模式下也要遵守原问题的编号和对象约束。
     const fallback = identifierGroups || weeklyExam ? filtered : input;
-    const skip = (status: string) => ({ results: index.search(fallback), semantic: { status, reused: false, ms: 0 } });
+    const skip = async (status: string) => ({ results: await index.search(fallback, signal), semantic: { status, reused: false, ms: 0 } });
     if (!backend) return skip("disabled");
     if (unavailable) return skip(unavailable);
     if (!input.terms.length) return skip("browse");
@@ -184,20 +192,28 @@ export function createHybridSearch(
     }
     // 查询向量只在本轮复用。等待云端编码时先完成本地关键词检索。
     const revision = backend.revision?.();
-    let lexical = index.search(filtered);
+    // 先接住编码失败，避免 Worker 冷启动期间产生未处理的 rejection。
+    const encoding = pending.then(value => ({ value }), (error: unknown) => ({ error }));
+    let lexical = await index.search(filtered, signal);
     const elapsed = () => Math.round((performance.now() - start) * 100) / 100;
     try {
-      const { digest, vector } = await pending;
+      const encoded = await encoding;
+      if ("error" in encoded) throw encoded.error;
+      const { digest, vector } = encoded.value;
+      const beforeRank = backend.revision?.();
       signal.throwIfAborted();
       let semantic;
-      if (backend.rank) semantic = backend.rank(digest, vector, filtered);
+      if (backend.rank) semantic = await backend.rank(digest, vector, filtered, signal);
       else {
         const passages = backend.snapshot(digest);
         if (passages?.length) semantic = nearest(passages, vector, filtered);
       }
+      signal.throwIfAborted();
+      if (beforeRank !== backend.revision?.()) throw new EmbeddingError("catalog-changed");
       if (!semantic) throw new EmbeddingError("not-ready");
       // 云端编码期间可能发生改稿或撤稿，不把旧候选与新快照合并。
-      if (revision !== backend.revision?.()) lexical = index.search(filtered);
+      if (revision !== backend.revision?.()) lexical = await index.search(filtered, signal);
+      if (beforeRank !== backend.revision?.()) return skip("catalog-changed");
       return { results: fuse(lexical, semantic, latest, input.scope, input.terms.length > 1 ? topic : undefined),
         semantic: { status: semantic.length ? "ok" : "below-threshold", reused, ms: elapsed() } };
     } catch (error) {
@@ -206,7 +222,7 @@ export function createHybridSearch(
       else if (error instanceof Error && error.name === "TimeoutError") unavailable = "timeout";
       else if (error instanceof Error && "code" in error && error.code === "ERR_SQLITE_ERROR") unavailable = "index-error";
       else throw error;
-      return { results: filtered === fallback && revision === backend.revision?.() ? lexical : index.search(fallback),
+      return { results: filtered === fallback && revision === backend.revision?.() ? lexical : await index.search(fallback, signal),
         semantic: { status: unavailable, reused, ms: elapsed() } };
     }
   };

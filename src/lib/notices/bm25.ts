@@ -14,7 +14,15 @@ export type NoticeHit = Notice & {
   similarity?: number;
   rrf?: number;
 };
+export type TitleRules = {
+  term?: { name: string; strict: boolean };
+  exam: boolean; weekTerm?: string; needUndergrad: boolean; needGraduate: boolean;
+};
+export type ArticleRules = {
+  groups: string[][]; audience?: string; weeklyExam?: { label: string; start: string; end: string };
+};
 export type Search = {
+  titleRules?: TitleRules; articleRules?: ArticleRules;
   terms: string[]; key?: string; source?: Exclude<Filter, "all">; from?: string; to?: string;
   scope?: { strict: boolean; matches: (title: string) => boolean };
   accepts?: (notice: Notice & { key: string }, compact: string, spaced: string) => boolean;
@@ -164,68 +172,71 @@ export class NoticeSearch {
       word.includes(term) ? variants.map(variant => word.replace(term, variant)) : [])))];
     const phrases = new Set(queries.flatMap(({ word, pairs, ids }) => [word, ...pairs, ...ids]));
     const checks = new Map([...phrases, ...aliasesUsed].map(p => [p, literal(p)]));
-    const scores = new Map<number, number>();
-    if (phrases.size) {
-      const match = [...phrases].map(p => `"${tokens(p)}"`).join(" OR ");
-      const rows = this.db.prepare("SELECT rowid, bm25(corpus, 5.0, 2.0, 1.0) AS score FROM corpus WHERE corpus MATCH ?")
-        .all(match) as { rowid: number; score: number }[];
-      for (const row of rows) scores.set(row.rowid, row.score);
-    }
+    const match = [...phrases].map(p => `"${tokens(p)}"`).join(" OR ");
+    const rows = this.db.prepare("SELECT rowid, bm25(corpus, 5.0, 2.0, 1.0) AS score FROM corpus WHERE corpus MATCH ?")
+      .all(match) as { rowid: number; score: number | null }[];
 
     // 别名只扩大候选集，不能改变原始查询的 BM25 分数。
-    const ids = new Set(scores.keys());
     if (aliasesUsed.length) {
-      const match = aliasesUsed.map(p => `"${tokens(p)}"`).join(" OR ");
-      for (const row of this.db.prepare("SELECT rowid FROM corpus WHERE corpus MATCH ?").iterate(match)) {
-        ids.add(Number(row.rowid));
+      const ids = new Set(rows.map(r => r.rowid));
+      const aliases = aliasesUsed.map(p => `"${tokens(p)}"`).join(" OR ");
+      for (const row of this.db.prepare("SELECT rowid FROM corpus WHERE corpus MATCH ?").iterate(aliases)) {
+        const rowid = Number(row.rowid);
+        if (!ids.has(rowid)) rows.push({ rowid, score: null });
       }
     }
-    const candidates = [...ids].flatMap(id => {
-      const { notice, heading, compact, spaced, excerpt } = this.docs.get(id)!;
-      if ((source && !matchesSource(notice.source, source)) || (from && notice.date < from) || (to && notice.date > to)) return [];
-      if (accepts && !accepts(notice, compact, spaced)) return [];
+    type Candidate = Pick<NoticeHit, "matchType" | "matchedTerms" | "bm25" | "ranks"> & {
+      notice: Notice & { key: string }; excerpt: string; other: number; count: number; titles: number;
+    };
+    const candidates: Candidate[] = [];
+    for (const { rowid, score } of rows) {
+      const { notice, heading, compact, spaced, excerpt } = this.docs.get(rowid)!;
+      if ((source && !matchesSource(notice.source, source)) || (from && notice.date < from) || (to && notice.date > to)) continue;
+      if (accepts && !accepts(notice, compact, spaced)) continue;
+      const other = scope && !scope.matches(notice.title) ? 1 : 0;
+      if (other && scope?.strict) continue;
       const has = (term: string) => checks.get(term)!(compact, spaced);
       const aliases = aliasesUsed.filter(has);
-      const score = scores.get(id);
-      if (words.length && score === undefined && !aliases.length) return [];
-      const other = scope && !scope.matches(notice.title) ? 1 : 0;
-      if (other && scope?.strict) return [];
+      if (score === null && !aliases.length) continue;
       const exact = words.filter(has);
-      const partial = exact.length ? [] : queries.flatMap(({ pairs, ids }) => {
-        const matched = pairs.filter(has);
-        return matched.length >= 2 && ids.every(has) ? [...matched, ...ids] : [];
-      });
-      if (words.length && !exact.length && !partial.length && !aliases.length) return [];
-      const matchType: NoticeHit["matchType"] = !words.length ? "latest"
-        : exact.length ? "exact" : partial.length ? "partial" : "alias";
+      const partial: string[] = [];
+      if (!exact.length) {
+        for (const { pairs, ids } of queries) {
+          if (!pairs.length) continue;
+          const matched = pairs.filter(has);
+          if (matched.length >= 2 && ids.every(has)) partial.push(...matched, ...ids);
+        }
+      }
+      if (!exact.length && !partial.length && !aliases.length) continue;
+      const matchType: NoticeHit["matchType"] = exact.length ? "exact" : partial.length ? "partial" : "alias";
       const ranks: Ranks = {};
-      return [{ notice, excerpt, ranks, other, matchType, matchedTerms: [...new Set([...exact, ...partial, ...aliases])],
-        bm25: exact.length || partial.length ? score! : null,
-        count: aliases.length, titles: aliases.filter(a => heading.includes(a)).length }];
-    });
+      candidates.push({ notice, excerpt, ranks, other, matchType, matchedTerms: [...new Set([...exact, ...partial, ...aliases])],
+        bm25: matchType === "alias" ? null : score,
+        count: aliases.length, titles: aliases.filter(a => heading.includes(a)).length });
+    }
 
     // 增量更新后 rowid 与发布日期无关。先恢复 SQLite 的日期、编号倒序。
     candidates.sort(({ notice: a }, { notice: b }) => {
-      const [x, y] = a.date === b.date ? [a.key, b.key] : [a.date, b.date];
-      return x > y ? -1 : x < y ? 1 : 0;
+      if (a.date !== b.date) return a.date > b.date ? -1 : 1;
+      return a.key > b.key ? -1 : a.key < b.key ? 1 : 0;
     });
-    const merged = new Set<typeof candidates[number]>();
-    function take(lane: keyof Ranks, items: typeof candidates, limit: number) {
+    const merged = new Set<Candidate>();
+    function take(lane: keyof Ranks, items: Candidate[], limit: number) {
       items.slice(0, limit).forEach((item, i) => {
         item.ranks[lane] = i + 1;
         merged.add(item);
       });
     }
-    const full = candidates.filter(c => c.matchType === "exact" || c.matchType === "latest");
+    const full = candidates.filter(c => c.matchType === "exact");
     const relevant = candidates.filter(c => c.matchType !== "alias");
-    if (words.length) relevant.sort((a, b) => a.other - b.other ||
+    relevant.sort((a, b) => a.other - b.other ||
       Number(a.matchType === "partial") - Number(b.matchType === "partial") || a.bm25! - b.bm25!);
     take("relevance", relevant, 10);
     take("latest", full, 5);
     take("expansion", candidates.filter(c => c.count).sort((a, b) =>
       a.other - b.other || b.count - a.count || b.titles - a.titles), 5);
     // 保留原词和校园别名的完整命中，再补充只匹配了片段的通知。
-    const weak = (item: typeof candidates[number]) => item.matchType === "partial" && !item.ranks.expansion;
+    const weak = (item: Candidate) => item.matchType === "partial" && !item.ranks.expansion;
     return [...merged].sort((a, b) => a.other - b.other || Number(weak(a)) - Number(weak(b)))
       .map(({ notice, matchedTerms, ranks, matchType, bm25, excerpt }) =>
         ({ ...notice, matchedTerms, ranks, matchType, bm25, snippet: snippet(excerpt, matchedTerms) }));

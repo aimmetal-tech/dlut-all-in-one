@@ -7,7 +7,7 @@ import { answerNotices, type Assistant } from "./assistant.ts";
 import { conflictMessage, questionLimit, type ChatEvent } from "./chat.ts";
 import { conversationStore, type ConversationStore } from "./conversation.ts";
 import { createModel, modelConfig } from "./model.ts";
-import { noticeVectors } from "./semantic.ts";
+import { workerRetrieval } from "./worker-client.ts";
 
 const headers = { "Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin" };
 
@@ -15,9 +15,7 @@ function service() {
   const config = modelConfig();
   if (!config) return null;
   const index = noticeIndex();
-  const embedding = bgeM3();
-  return { model: createModel(config), index, sync: startNoticeSync(),
-    vectors: embedding && noticeVectors(index, embedding) };
+  return { model: createModel(config), sync: startNoticeSync(), ...workerRetrieval(index, bgeM3()) };
 }
 
 export async function handleChat(req: Request, store?: SiteStore, connect: () => Assistant | null = service,

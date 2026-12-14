@@ -1,4 +1,4 @@
-// 所有用例都在独立子进程和可丢弃的副本上执行。仅对 V1 从指定提交加载业务模块。
+// 所有用例都在独立子进程和可丢弃的副本上执行。仅对 V2 从指定提交加载业务模块。
 import { execFileSync } from "node:child_process";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 
 const [version, mode, scale] = process.argv.slice(2);
 if (!process.send) throw Error("请通过 benchmark-retrieval.mjs 启动隔离进程");
-if (version === "v1") {
+if (version === "v2") {
   registerHooks({
     load(url, context, next) {
       if (url.startsWith("file:")) {
@@ -26,6 +26,7 @@ if (version === "v1") {
     },
   });
 }
+const runtime = version === "v3" ? await import("../src/lib/agent/worker-client.ts") : undefined;
 const { dataDir } = await import("../src/lib/site/paths.ts");
 const { NoticeIndex } = await import("../src/lib/notices/index.ts");
 const { VectorStore } = await import("../src/lib/notices/vectors.ts");
@@ -158,6 +159,87 @@ async function benchmark(index) {
   return { coldSnapshot, fts: index.searchStats, hot, concurrency, peakMiB: process.resourceUsage().maxRSS / 1024 };
 }
 
+async function workerBenchmark(index) {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { join } = await import("node:path");
+  const { vectorFile } = await import("../src/lib/notices/vectors.ts");
+  const worker = runtime.searchWorker();
+  const db = new DatabaseSync(join(dataDir, vectorFile));
+  new VectorStore(dataDir).close();
+  const first = index.search({ terms: [] })[0].key.split("~")[0];
+  const row = db.prepare("SELECT notice_key,vector FROM chunks WHERE notice_key=? AND chunk_index=0").get(first);
+  const encoded = { digest: embeddingVersion, vector: new Float32Array(Uint8Array.from(row.vector).buffer) };
+  const terms = [...exact, ...paraphrase].slice(0, 21).map(([term]) => [term].flat());
+  const query = i => ({ terms: terms[i % terms.length] });
+  const cold = await worker.run(query(0));
+  const graph = await worker.run(query(0), encoded);
+  assert.equal(graph.path, "hnsw");
+  index.status();
+  const stages = {};
+  const measure = (name, value) => (stages[name] ??= []).push(value);
+  const n = scale === "1" ? 100 : 21;
+  let fallback = 0, hnsw = 0, maxScanned = 0;
+  const memory = [], cpu = process.cpuUsage();
+  for (let i = 0; i < n; i++) {
+    const start = performance.now();
+    const tick = setImmediate().then(() => measure("loopDelay", performance.now() - start));
+    const vector = await worker.run(query(i), encoded);
+    const mid = performance.now();
+    const words = await worker.run(query(i));
+    const end = performance.now();
+    index.status();
+    measure("status", performance.now() - end);
+    measure("vector", mid - start);
+    measure("bm25", end - mid);
+    measure("snapshot", vector.snapshotMs);
+    for (const r of [vector, words]) {
+      measure("queue", r.queueMs);
+      measure("dispatch", r.waitMs - r.queueMs);
+      measure("reply", r.receiveMs);
+    }
+    measure("annWork", vector.workMs);
+    measure("lexicalWork", words.workMs);
+    if (vector.path === "fallback") fallback++;
+    if (vector.path === "hnsw") hnsw++;
+    maxScanned = Math.max(maxScanned, vector.scanned);
+    await tick;
+    memory.push(process.memoryUsage.rss() / 1048576);
+  }
+  const used = process.cpuUsage(cpu);
+  const hot = { n, hnsw, fallback, maxScanned, cpuMs: +((used.user + used.system) / n / 1000).toFixed(3),
+    rssMiB: timing(memory), ...Object.fromEntries(Object.entries(stages).map(([k, v]) => [k, timing(v)])) };
+  const concurrency = {};
+  for (const count of [1, 2, 4]) {
+    const latency = [], queue = [];
+    for (let batch = 0; batch < 5; batch++) {
+      const start = performance.now();
+      await Promise.all(Array.from({ length: count }, async (_, i) => {
+        const r = await worker.run(query(batch + i));
+        const v = await worker.run(query(batch + i), encoded);
+        queue.push(r.queueMs, v.queueMs);
+        latency.push(performance.now() - start);
+      }));
+    }
+    concurrency[count] = { latency: timing(latency), queue: timing(queue) };
+  }
+  // 仅修改临时副本中的一篇通知，验证两库增量路径。
+  const article = index.read(row.notice_key);
+  const start = performance.now();
+  index.merge([{ source: article.source, status: "ok", notices: [{ ...article, date: "2026-12-15" }] }], false);
+  index.save(article.key, article.text, article.attachments);
+  db.prepare("UPDATE chunks SET vector=vector WHERE notice_key=?").run(article.key);
+  db.close();
+  const words = await worker.run(query(0));
+  const vector = await worker.run(query(0), encoded);
+  const updateMs = performance.now() - start;
+  assert.equal(words.fts.updated, 1);
+  assert.equal(vector.changed, 1);
+  assert.equal(vector.path, "hnsw");
+  return { startup: cold.waitMs, fts: cold.fts, coldSnapshot: graph.snapshotMs,
+    graphAndFirstQuery: graph.workMs - graph.snapshotMs, hot, concurrency, updateMs, changed: vector.changed,
+    peakMiB: process.resourceUsage().maxRSS / 1024 };
+}
+
 async function rankings(index) {
   const { academicCalendar } = await import("../src/lib/agent/calendar.ts");
   const { buildHarness } = await import("../src/lib/agent/harness.ts");
@@ -168,19 +250,30 @@ async function rankings(index) {
     results = [];
   process.send("ready");
   const vectors = await new Promise(resolve => process.once("message", resolve));
-  const backend = noticeVectors(index, {
+  const client = {
     version: embeddingVersion,
     async embed([input]) {
       assert.ok(vectors.has(input), "检索文本发生变化");
       return [vectors.get(input)];
     },
-  });
+  };
+  const service = runtime ? runtime.workerRetrieval(index, client) : { index, vectors: noticeVectors(index, client) };
+  let path = "exact";
+  if (runtime) {
+    const worker = runtime.searchWorker();
+    const run = worker.run.bind(worker);
+    worker.run = async (...args) => {
+      const result = await run(...args);
+      if (result.path) path = result.path;
+      return result;
+    };
+  }
   for (const { id, question, sources } of [...campus, ...software]) {
     const harness = buildHarness({ question, history: [] }, cal, now);
     const { terms, source, identifierGroups } = ragQuery(harness);
     const events = [],
-      signal = AbortSignal.timeout(10000);
-    const tools = createRetrieval(index, harness, signal, e => events.push(e), backend, identifierGroups);
+      signal = AbortSignal.timeout(90000);
+    const tools = createRetrieval(service.index, harness, signal, e => events.push(e), service.vectors, identifierGroups);
     const hits = await tools.lookup({ terms, source }, 1);
     assert.ok(["ok", "below-threshold"].includes(events[0].semantic?.status));
     await generateRag(
@@ -198,10 +291,10 @@ async function rankings(index) {
       () => {},
     );
     const ranks = sources.map(group => hits.findIndex(h => group.includes(h.key)) + 1);
-    const signature = createHash("sha256")
-      .update(JSON.stringify([hits.map(h => [h.key, h.snippet]), [...tools.selected]]))
-      .digest("hex");
-    results.push({ id, ranks, signature, ms: events[0].ms });
+    const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
+    const evidence = [...tools.selected].map(([key, value]) => [key, hash(value)]);
+    results.push({ id, ranks, signature: hash(evidence), evidence, hits: hits.map(h => [h.key, hash(h.snippet)]),
+      path, ms: events[0].ms });
   }
   return results;
 }
@@ -213,6 +306,26 @@ async function http(index) {
   const { bgeM3 } = await import("../src/lib/notices/embedding.ts");
   const { siteCookie } = await import("../src/lib/site/http.ts");
   const { siteStore } = await import("../src/lib/site/store.ts");
+  const smoke = mode === "smoke";
+  let embeddings = 0, answers = 0;
+  if (smoke) {
+    // 测试构建后的真实路由。使用临时账号和固定公开向量，仅允许回环 HTTP。
+    Object.assign(process.env, { LLM_BASE_URL: "https://model.invalid", LLM_API_KEY: "fixture",
+      EMBEDDING_API_KEY: "fixture-vector", LLM_MODEL: "deepseek-flash" });
+    const probe = Array.from(index.vectorSnapshot(dataDir, embeddingVersion)[0].vector);
+    const original = globalThis.fetch;
+    globalThis.fetch = async (request, options) => {
+      const url = new URL(request.url ?? request);
+      if (url.hostname === "127.0.0.1") return original(request, options);
+      if (url.hostname === "api.siliconflow.cn") {
+        embeddings++;
+        return Response.json({ model: "BAAI/bge-m3", data: [{ index: 0, embedding: probe }] });
+      }
+      assert.equal(url.hostname, "model.invalid");
+      answers++;
+      return Response.json({ content: [{ type: "text", text: "见通知[1]。" }], stop_reason: "end_turn" });
+    };
+  }
   const config = modelConfig(),
     client = bgeM3();
   assert.equal(config?.model, "deepseek-flash");
@@ -221,7 +334,7 @@ async function http(index) {
   const token = await store.register("benchmark", crypto.randomUUID(), store.issue(null));
   // 测试生产构建时关闭校方同步，防止冻结副本被当天目录覆盖。
   let app;
-  if (mode === "next") {
+  if (mode === "next" || smoke) {
     globalThis.dlutNoticeTask = Promise.resolve();
     const { default: next } = await import("next");
     app = next({ dev: false, hostname: "127.0.0.1" });
@@ -239,9 +352,8 @@ async function http(index) {
             body: Buffer.concat(body),
           });
           const response = await handleChat(request, store, () => ({
-            index,
             model: createModel(config),
-            vectors: noticeVectors(index, client),
+            ...(runtime ? runtime.workerRetrieval(index, client) : { index, vectors: noticeVectors(index, client) }),
           }));
           res.writeHead(response.status, Object.fromEntries(response.headers));
           Readable.fromWeb(response.body).pipe(res);
@@ -265,8 +377,8 @@ async function http(index) {
     return response;
   }
   try {
-    for (let i = 0; i < (scale === "5" ? 6 : 30); i++) {
-      const { question, id } = (i % 2 ? software : campus)[i >> 1];
+    for (let i = 0; i < (smoke ? 1 : scale === "5" ? 6 : 30); i++) {
+      const { question, id } = smoke ? { question: "zzyyxxtest", id: "offline" } : (i % 2 ? software : campus)[i >> 1];
       const start = performance.now();
       const res = await send("POST", question);
       let first,
@@ -282,6 +394,14 @@ async function http(index) {
         }
       }
       assert.ok(done && first && !pending, id + " 流式回答未完整返回");
+      if (smoke) {
+        assert.equal(embeddings, 1);
+        assert.equal(answers, 1);
+        assert.ok(done.sources.length > 0);
+        const probe = index.vectorSnapshot(dataDir, embeddingVersion)[0].vector;
+        const check = await globalThis.dlutSearchWorker.run({ terms: ["教学"] }, { vector: probe, digest: embeddingVersion });
+        assert.equal(check.path, "hnsw");
+      }
       rows.push({
         id,
         first: Math.round(first),
@@ -314,11 +434,12 @@ if (mode === "answers") {
     const result =
       mode === "rank"
         ? await rankings(index)
-        : ["http", "next"].includes(mode)
+        : ["http", "next", "smoke"].includes(mode)
           ? await http(index)
-          : await benchmark(index);
+          : runtime ? await workerBenchmark(index) : await benchmark(index);
     process.send(result);
   } finally {
+    if (runtime) await runtime.searchWorker().close();
     index.close();
   }
 }

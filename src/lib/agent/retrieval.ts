@@ -1,9 +1,10 @@
+import { termScope } from "./calendar.ts";
 import type { IndexedNotice, NoticeHit, NoticeIndex } from "../notices/index.ts";
 import { isSourceFilter, sourceIds, sourceLabel } from "../notices/feed.ts";
-import { normalize, type Search } from "../notices/bm25.ts";
+import { normalize, type Search, type TitleRules } from "../notices/bm25.ts";
 import type { buildHarness } from "./harness.ts";
 import type { Block, Tool } from "./model.ts";
-import { createHybridSearch, type SemanticBackend, type SemanticStatus } from "./semantic.ts";
+import { createHybridSearch, type SearchIndex, type SemanticBackend, type SemanticStatus } from "./semantic.ts";
 
 export const attachmentRule = "仅当事项、适用对象及时间均匹配，且正文明确将所问安排指向附件时，通知本身就是有效依据。此时应说明已知安排、列出附件名并引用通知，告知具体细节需查看附件。附件只提供名称，不得臆测内容。";
 
@@ -55,8 +56,27 @@ export function examGroups(candidates: NoticeHit[]) {
   return { weekly, central };
 }
 
+export function titleScope({ term, exam, weekTerm, needUndergrad, needGraduate }: TitleRules) {
+  const scope = term && termScope(term.name, term.strict);
+  // 候选截断前排除明确冲突的周次，保留只写活动日期或提前发布的通知。
+  return exam || weekTerm ? {
+    strict: true,
+    matches(title: string) {
+      if (scope && !scope.matches(title)) return false;
+      if (weekTerm) {
+        const weeks = normalize(title).match(/第\d+周/g);
+        if (weeks && !weeks.includes(weekTerm)) return false;
+      }
+      if (!exam) return true;
+      if (!needUndergrad && title.includes("本科") && !title.includes("研究生")) return false;
+      if (!needGraduate && title.includes("研究生") && !title.includes("本科")) return false;
+      return true;
+    },
+  } : scope;
+}
+
 export function createRetrieval(
-  index: Pick<NoticeIndex, "search" | "read">, harness: ReturnType<typeof buildHarness>,
+  index: Pick<NoticeIndex, "read"> & SearchIndex, harness: ReturnType<typeof buildHarness>,
   signal: AbortSignal, trace?: (entry: RetrievalTrace) => void, vectors?: SemanticBackend, identifierGroups?: string[][],
 ) {
   const { question, reference, scope, weekTerm, weeklyExam } = harness;
@@ -68,21 +88,12 @@ export function createRetrieval(
   const needUndergrad = undergraduate || !graduate;
   const needGraduate = graduate || !undergraduate;
   const hybrid = createHybridSearch(index, harness, vectors, signal, identifierGroups);
-  // 候选截断前排除明确冲突的周次，保留只写活动日期或提前发布的通知。
-  const searchScope = exam || weekTerm ? {
-    strict: true,
-    matches(title: string) {
-      if (scope && (scope.strict || !harness.data.semester) && !scope.matches(title)) return false;
-      if (weekTerm) {
-        const weeks = normalize(title).match(/第\d+周/g);
-        if (weeks && !weeks.includes(weekTerm)) return false;
-      }
-      if (!exam) return true;
-      if (!needUndergrad && title.includes("本科") && !title.includes("研究生")) return false;
-      if (!needGraduate && title.includes("研究生") && !title.includes("本科")) return false;
-      return true;
-    },
-  } : scope;
+  const titleRules = {
+    term: scope && !((exam || weekTerm) && !scope.strict && harness.data.semester)
+      ? { name: scope.name, strict: scope.strict } : undefined,
+    exam, weekTerm, needUndergrad, needGraduate,
+  };
+  const searchScope = titleScope(titleRules);
   let searched = false;
   let stopped = false;
   let checkedExamWeek = false;
@@ -91,10 +102,10 @@ export function createRetrieval(
     const start = performance.now();
     // 仅分周考试可单独按周次召回，避免查询“下周形策”时混入同周的考试。
     if (weeklyExam && !terms.includes(weeklyExam.label)) terms = [...terms, weeklyExam.label];
-    const query: Search = { terms, source, from, to, scope: searchScope };
+    const query: Search = { terms, source, from, to, titleRules, scope: searchScope };
     // 按上一轮的真实编号定位，避免同名标题、标题修订或候选截断指向其他通知。
     const { results, semantic } = reference || (harness.data.followUp && harness.data.number)
-      ? { results: reference ? index.search({ ...query, terms: [], key: reference.key }) : [],
+      ? { results: reference ? await index.search({ ...query, terms: [], key: reference.key }, signal) : [],
         semantic: undefined }
       : await hybrid(query, gaps());
     searched = true;

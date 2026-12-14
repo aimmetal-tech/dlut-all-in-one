@@ -17,7 +17,7 @@
 |   |-- PROJECT-STRUCTURE.md     # 重构后的页面、Hook、请求客户端和共享规则
 |   |-- AGENT-ACCURACY.md        # Agentic RAG 原始基线、固定问答集和计分口径
 |   |-- RAG-COMPARISON.md        # 传统与 Agentic RAG 配对评测及性能分析
-|   |-- RETRIEVAL-PERFORMANCE.md # 通知检索 V1 固定基线、离线容量与真实模型配对口径
+|   |-- RETRIEVAL-PERFORMANCE.md # 通知检索 V2/V3 容量和 64 题对照，保留历史结果
 |   |-- DEPLOYMENT.md            # 服务器首次初始化、发布与回滚验收
 |   `-- RESOURCES.md             # 学校服务入口
 |-- scripts/
@@ -86,7 +86,9 @@
 |       |   |-- assistant.ts     # 问答入口、Agentic 对照流程、同步状态及引用核对
 |       |   |-- rag.ts           # 传统 RAG 查询、原文组装、一次生成及无依据处理
 |       |   |-- retrieval.ts     # 共用检索入口、Agentic 工具、证据缺口及调试事件
-|       |   |-- semantic.ts      # 云端查询编码、按篇过滤、精确相似度、RRF 融合和降级
+|       |   |-- semantic.ts      # 查询编码、近邻召回、精排、过滤与 RRF 融合
+|       |   |-- worker-client.ts # 进程共享检索线程、任务取消、退出恢复与耗时
+|       |   |-- search-worker.ts # 独立数据库连接、全文和向量检索、后台向量同步
 |       |   `-- model.ts         # 服务端 Anthropic Messages 请求与流式解析
 |       |-- campus/              # 业务系统登录、开课和培养方案解析、学工公告及统计
 |       |   |-- client.ts        # 浏览器线路探测、校园查询与学工收藏请求
@@ -135,7 +137,8 @@
 |   |-- site-http.test.ts        # 站点 API 权限和页面返回地址
 |   |-- school-isolation.test.ts # 旧凭据清理、多人学校会话隔离、请求中途退出
 |   |-- deploy.sh                # 模拟非法命令、证明错误、模型配置、发布和回滚
-|   |-- image.sh                 # 临时容器健康、权限、无模型启动与卷持久化验证
+|   |-- image.sh                 # 临时容器、原生检索、无模型启动与卷持久化
+|   |-- search-worker.test.ts    # 检索线程并发、取消、退出恢复与条件传递
 |   |-- auth.test.ts             # 模拟 CAS、按需续期、失败节流、二次验证与重启恢复
 |   |-- account.test.ts          # 重开页面、切回窗口、临时断网、换号、过期和只读重试
 |   |-- affairs-apps.test.ts     # 学工目录权限、时段边界、筛选、图标缓存和收藏写入
@@ -157,6 +160,8 @@
 |   |-- agent.test.ts            # 学期、考试周回放、补查、调用预算、引用与会话校验
 |   `-- webvpn.test.ts           # 模拟线路切换、网关单点登录及请求隔离
 |-- package.json                 # pnpm 脚本及依赖
+|-- pnpm-workspace.yaml          # 使用 USearch 预编译包，禁用该包的安装脚本
+|-- next.config.ts               # Standalone 追踪检索线程入口、依赖与原生模块
 |-- pnpm-lock.yaml
 `-- AGENTS.md
 ```
@@ -185,13 +190,13 @@ TDesign 组件使用 `tdesign-react/lib`，React 19 适配在 `app-shell.tsx` �
 
 ## 通知全文检索
 
-本机运行 `node scripts/benchmark-samples.mjs` 固定 V1 公开库，副本位于数据目录的 `benchmarks/baseline-v1/`。运行 `node scripts/benchmark-retrieval.mjs compare` 离线对照 V1 和当前代码。真实模型选项和样本校验见[性能评测](docs/RETRIEVAL-PERFORMANCE.md)。禁止在生产服务器回放或压测，不提交数据库和查询向量。
+本机运行 `node scripts/benchmark-samples.mjs` 固定 V1 公开库，副本位于数据目录的 `benchmarks/baseline-v1/`。运行 `node scripts/benchmark-retrieval.mjs compare` 离线对照 V2（2f02e14）和当前代码。构建后运行 `node scripts/benchmark-retrieval.mjs smoke`，用临时账号、固定公开向量和模拟模型验证生产聊天路由。真实模型选项和样本校验见[性能评测](docs/RETRIEVAL-PERFORMANCE.md)。禁止在生产服务器回放或压测，不提交数据库和查询向量。
 
 配置 `LLM_API_KEY` 和 `LLM_BASE_URL` 后，Node 服务在后台同步上述八个公开栏目。数据目录下的 `notices.sqlite` 保存可重建的标题、发布日期、原文地址、正文纯文本及附件编号和名称。学院文章读取后以详情页完整标题建索引，后续列表同步保留完整标题。微信转发只收录标题、日期与链接。不读取大工会话，不索引附件内容。
 
 服务启动、打开助手和直接提问都会检查同一个同步任务，避免开发服务热更新后遗漏启动。优先读取最新通知，同时补齐历史。每 10 分钟检查首页，每天核对历史目录并更新过期正文，最多并发读取两篇正文。缺页或更新失败时保留旧记录，只有完整且新鲜的栏目快照才能移除撤稿。
 
-仅智能助手使用 BM25。原词与别名独立查询 FTS5，只遍历两路候选。按编号追问走主键，浏览按日期、栏目日期索引顺序读取。首次检索从 `notices.sqlite` 构建独立的内存 FTS5 索引。可写启动时自动创建 `notice_revision`、`vector_changes` 和触发器，按正文、向量资格、收录状态分别维护版本。栏目检查时间和相同正文的刷新不重建索引。旧样本只读打开时使用连接的 `PRAGMA data_version`，无需迁移。使用的 Node.js 需内置 SQLite FTS5。
+仅智能助手使用 BM25。每个 Node 服务进程按需启动一个常驻检索线程，独立连接通知库和向量库，执行全文与向量索引维护和查询。主线程并行请求查询编码，传递学期、周次、来源、人群和编号等条件。取消后跳过排队任务、丢弃迟到结果；线程退出时拒绝在途任务，下次请求重启。原词与别名独立查询 FTS5，只遍历两路候选。按编号追问走主键，浏览按日期、栏目日期索引顺序读取。首次检索从 `notices.sqlite` 构建独立的内存 FTS5 索引。可写启动时自动创建 `notice_revision`、`vector_changes` 和触发器，按正文、向量资格、收录状态分别维护版本。栏目检查时间和相同正文的刷新不重建索引。旧样本只读打开时使用连接的 `PRAGMA data_version`，无需迁移。使用的 Node.js 需内置 SQLite FTS5。
 
 同一通知索引共享只读向量快照和独立的向量写连接。首次同步、编码版本变化、外部向量写入和中断恢复时完整核验，其余轮次只处理变更键（含撤稿）。全文索引按变化键更新稳定的行号。向量库用 chunk_changes 跟踪跨连接的分片提交，查询侧合并两库变化键逐篇校验和替换。旧库、版本切换和不可追踪的写入重新核验，未写齐时保留关键词检索。等待查询编码期间如通知变化，重新检索关键词候选。
 

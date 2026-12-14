@@ -3,7 +3,7 @@ WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 
 RUN npm install --global pnpm@12.6.0
-COPY package.json pnpm-lock.yaml ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 
 COPY next.config.ts tsconfig.json postcss.config.mjs eslint.config.mjs ./
@@ -32,6 +32,7 @@ COPY src/lib/site/store.ts src/lib/site/paths.ts src/lib/site/credentials.ts ./s
 RUN install -d -o node -g node -m 0700 /home/node/.local/share/DLUT-DevZone-AIO /app/.next/cache
 
 USER node
+RUN node --input-type=module -e "import './src/lib/agent/semantic.ts'; import { createRequire } from 'node:module'; const { Index } = createRequire(import.meta.url)('usearch'); new Index(1024)"
 EXPOSE 3000
 HEALTHCHECK --interval=10s --timeout=4s --start-period=10s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:3000/api/health', {redirect:'error'}).then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))"]

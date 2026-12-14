@@ -7,9 +7,9 @@ import { buildHarness } from "./harness.ts";
 import type { Block, Message, Model } from "./model.ts";
 import { generateRag, ragQuery } from "./rag.ts";
 import { attachmentRule, createRetrieval, noticeScopePrompt, read, search, type RetrievalTrace } from "./retrieval.ts";
-import type { SemanticBackend } from "./semantic.ts";
+import type { SemanticBackend, SearchIndex } from "./semantic.ts";
 
-type Index = Pick<NoticeIndex, "search" | "read" | "status" | "hasContent">;
+type Index = Pick<NoticeIndex, "read" | "status" | "hasContent"> & SearchIndex;
 export type Assistant = {
   index: Index;
   model: Model;

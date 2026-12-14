@@ -2,7 +2,8 @@ import { getArticle, type NoticeNode } from "./article.ts";
 import { isSoftware, noticeRef } from "./feed.ts";
 import { noticeIndex, pollInterval, type NoticeIndex } from "./index.ts";
 import { getFeeds, getNoticeArchive } from "./server.ts";
-import { updateVectors } from "./vectors.ts";
+import { bgeM3 } from "./embedding.ts";
+import { searchWorker } from "../agent/worker-client.ts";
 
 function plainText(node: NoticeNode): string {
   if (typeof node === "string") return node.replace(/\s+/g, " ");
@@ -82,7 +83,9 @@ export function startNoticeSync() {
   function run() {
     const task = sync(() => {
       local.dlutNoticeTimer = setTimeout(run, pollInterval).unref();
-    }).then(() => { void updateVectors(index); }).catch(error => console.warn("公开通知索引同步失败", error)).finally(() => {
+    }).then(() => {
+      if (bgeM3()) void searchWorker().run().catch(error => console.warn("向量同步线程失败", error.name));
+    }).catch(error => console.warn("公开通知索引同步失败", error)).finally(() => {
       if (local.dlutNoticeTask === task) local.dlutNoticeTask = undefined;
     });
     local.dlutNoticeTask = task;
