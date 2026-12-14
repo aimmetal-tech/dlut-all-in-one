@@ -1,3 +1,5 @@
+import { noticeFromPath } from "../notices/feed.ts";
+
 export const usernamePattern = /^[\p{Script=Han}a-zA-Z0-9_-]{3,32}$/u;
 // 同一标签页复用频道，避免退出消息触发当前页的第二次跳转。
 let channel: BroadcastChannel | undefined;
@@ -6,7 +8,8 @@ export function siteChannel() {
 }
 
 export function safeReturnPath(raw: string | null) {
-  if (!raw || !/^\/(?:account|agent|login|affairs|affairs-apps|doors|course-table|courses|program|notices\/(?:campus|courses)\/\d+)?(?:[?#]|$)/.test(raw)) return "/";
+  if (!raw || (!/^\/(?:account|agent|login|affairs|affairs-apps|doors|course-table|courses|program)?(?:[?#]|$)/.test(raw)
+    && !noticeFromPath(raw.split(/[?#]/, 1)[0]))) return "/";
   return raw;
 }
 

@@ -3,7 +3,7 @@
 import { createElement, useEffect, useState, type ReactNode } from "react";
 import { ArrowRightUpIcon, DownloadIcon, FileIcon } from "tdesign-icons-react";
 import type { NoticeArticle, NoticeNode } from "@/lib/notices/article";
-import { sources } from "@/lib/notices/feed";
+import { isSoftware, sourceLabel } from "@/lib/notices/feed";
 import { siteFetch } from "@/lib/site/navigation";
 import styles from "./notice-content.module.css";
 
@@ -78,9 +78,10 @@ export default function NoticeContent({ article, compact = false, showAttachment
           {title}
         </Heading>
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-muted">
-          <span className={`rounded px-2 py-0.5 text-xs font-medium ${source === "campus"
+          <span className={`rounded px-2 py-0.5 text-xs font-medium ${isSoftware(source)
+            ? "bg-[#f2edff] text-[#6543a5] dark:bg-[#352951] dark:text-[#cfbaff]" : source === "campus"
             ? "bg-accent-soft text-brand" : "bg-[#e1f7f1] text-[#06745e] dark:bg-[#153e3d] dark:text-[#68e0c4]"}`}>
-            {sources[source].label}
+            {sourceLabel(source)}
           </span>
           <time dateTime={date} className="tabular-nums">{date}</time>
           <a href={url} className="ml-auto inline-flex items-center gap-1 text-brand hover:underline"

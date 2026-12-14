@@ -4,6 +4,7 @@ import { literal, normalize, type NoticeHit, type Search } from "../notices/bm25
 import { dimensions, EmbeddingError, type Embedder } from "../notices/embedding.ts";
 import type { IndexedNotice, NoticeIndex } from "../notices/index.ts";
 import { vectorFile, VectorStore } from "../notices/vectors.ts";
+import { matchesSource } from "../notices/feed.ts";
 import { dataDir } from "../site/paths.ts";
 import type { buildHarness } from "./harness.ts";
 
@@ -39,7 +40,7 @@ export const similarityThreshold = 0.61;
 export function nearest(passages: Passage[], vector: Float32Array, search: Search, minScore = similarityThreshold) {
   const best = new Map<string, NoticeHit>();
   for (const { article: a, text, vector: doc } of passages) {
-    if ((search.source && a.source !== search.source) || (search.from && a.date < search.from)
+    if ((search.source && !matchesSource(a.source, search.source)) || (search.from && a.date < search.from)
         || (search.to && a.date > search.to) || (search.scope?.strict && !search.scope.matches(a.title))) continue;
     let similarity = 0;
     for (let i = 0; i < dimensions; i++) similarity += vector[i] * doc[i];

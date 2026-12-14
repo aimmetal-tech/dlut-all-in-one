@@ -54,6 +54,14 @@ test("语义路按每篇最高相似度保留原段，先过滤再截断，RRF �
   assert.equal(fuse(Array.from({ length: 20 }, (_, i) => keyword(i + 10)), hits, false, undefined).length, 20);
 });
 
+test("语义检索按软件学院或具体栏目过滤，其他来源不占候选位", () => {
+  const entries = [...rows, ...(["ss-events", "ss-results"] as const).map(source => ({
+    article: { ...article(5), source, key: source + "/5" }, text: "竞赛", vector: unit(0.8),
+  }))];
+  assert.equal(nearest(entries, unit(1), { terms: ["竞赛"], source: "software" }).length, 2);
+  assert.deepEqual(nearest(entries, unit(1), { terms: ["竞赛"], source: "ss-results" }).map(h => h.key), ["ss-results/5"]);
+});
+
 test("向量请求与关键词检索重叠；单轮查询复用并最多生成两个不同向量", async () => {
   let count = 0, scanned = 0;
   const ready = Promise.withResolvers<void>();

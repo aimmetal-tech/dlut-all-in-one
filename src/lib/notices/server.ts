@@ -1,19 +1,22 @@
 import { load } from "cheerio";
-import { noticePath, sources, type Feed, type Notice, type Source } from "./feed.ts";
+import { isSoftware, noticePath, sourceIds, sources, type Feed, type Notice, type Source } from "./feed.ts";
 
 function parsePage(html: string, source: Source, base: URL) {
   const $ = load(html);
   const notices: Notice[] = [];
-  $(".l_text-wrapper_3").each((_, row) => {
-    const anchor = $(row).find(".l_text_21 a[href]").first();
-    const title = anchor.text().replace(/\s+/g, " ").trim();
+  const software = isSoftware(source);
+  const rows = $(software ? "section .item" : ".l_text-wrapper_3");
+  rows.each((_, row) => {
+    const anchor = $(row).find(software ? "a[href]" : ".l_text_21 a[href]").first();
+    const title = (software ? anchor.find("h2") : anchor).text().replace(/\s+/g, " ").trim();
     const url = URL.parse(anchor.attr("href") ?? "", base);
-    const match = /^(\d{4})年(\d{1,2})月(\d{1,2})日$/.exec(
-      $(row).find(".l_text_22").text().trim(),
-    );
+    // 学院列表把年月和日期拆成 2026-12<span>04</span>。
+    const match = software
+      ? /^(\d{4})-(\d{2})\s*(\d{2})$/.exec(anchor.find(".date").text().trim())
+      : /^(\d{4})年(\d{1,2})月(\d{1,2})日$/.exec($(row).find(".l_text_22").text().trim());
     if (!title || !match || !url) return;
     // 两条研究生招生考试通知直接链接到学校微信公众号。
-    if (!noticePath(url.href) && !/^https:\/\/mp\.weixin\.qq\.com\/s\/[\w-]+$/.test(url.href)) return;
+    if (!noticePath(url.href)?.startsWith(`/notices/${source}/`) && !/^https:\/\/mp\.weixin\.qq\.com\/s\/[\w-]+$/.test(url.href)) return;
     const [, year, month, day] = match;
     const date = `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
     if (!Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) return;
@@ -21,6 +24,7 @@ function parsePage(html: string, source: Source, base: URL) {
     notices.push({ source, title, date, url: url.href });
   });
   if (!notices.length) throw new Error("未找到有效的通知行");
+  if (software && notices.length !== rows.length) throw new Error("软件学院通知列表不完整");
   // 学校将历史页倒序编号，首页“下页”链接里的数字就是历史页数。
   let history = 0;
   if (base.href === sources[source].url) {
@@ -88,7 +92,7 @@ export function createFeedReader(request: typeof fetch) {
     const first = await readPage(source, url);
     const result = { ...first, notices: [...first.notices] };
     const history = cache.get(url)?.history ?? 0;
-    // 每个栏目最多同时读取两页，两栏合计最多四个请求。
+    // 每个栏目最多同时读取两页。
     for (let n = history; n > 0; n -= 2) {
       const batch = n > 1 ? [n, n - 1] : [n];
       const pages = await Promise.all(batch.map(i => readPage(source, url.replace(/\.htm$/, `/${i}.htm`))));
@@ -115,9 +119,19 @@ export function createFeedReader(request: typeof fetch) {
 const local = globalThis as typeof globalThis & { dlutNotices?: ReturnType<typeof createFeedReader> };
 const read = local.dlutNotices ??= createFeedReader(fetch);
 export function getFeeds() {
-  return Promise.all([read("campus"), read("courses")]);
+  return Promise.all(sourceIds.map(source => read(source)));
 }
 
-export function getNoticeArchive() {
-  return Promise.all([read("campus", true), read("courses", true)]);
+export async function getNoticeArchive() {
+  // 学院历史页集中在本科生通知，另一路依次读取其余五栏，避免同时请求十二页。
+  const remaining = sourceIds.filter(id => isSoftware(id) && id !== "ss-undergrad");
+  const other = async () => {
+    const feeds = [];
+    for (const id of remaining) feeds.push(await read(id, true));
+    return feeds;
+  };
+  const [campus, courses, undergrad, rest] = await Promise.all([
+    read("campus", true), read("courses", true), read("ss-undergrad", true), other(),
+  ]);
+  return [campus, courses, undergrad, ...rest];
 }

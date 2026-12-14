@@ -94,7 +94,9 @@ export class NoticeIndex {
       INSERT INTO notices (key, source, title, date, url, heading) VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(key) DO UPDATE SET source=excluded.source, title=excluded.title, date=excluded.date,
         url=excluded.url, heading=excluded.heading, stale=1
-      WHERE title<>excluded.title OR date<>excluded.date OR source<>excluded.source OR url<>excluded.url`);
+      WHERE (title<>excluded.title AND NOT (excluded.source LIKE 'ss-%' AND substr(excluded.title,-3)='...'
+        AND instr(title,substr(excluded.title,1,length(excluded.title)-3))=1))
+        OR date<>excluded.date OR source<>excluded.source OR url<>excluded.url`);
     const record = this.db.prepare(`
       INSERT INTO feeds (source, checked, archived, partial, stale) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(source) DO UPDATE SET checked=excluded.checked, partial=excluded.partial,
@@ -133,10 +135,11 @@ export class NoticeIndex {
       .all(Date.now() - day).map(row => String(row.key));
   }
 
-  save(key: string, text: string, attachments: IndexedNotice["attachments"]) {
+  save(key: string, text: string, attachments: IndexedNotice["attachments"], fullTitle?: string) {
     const content = [text, ...attachments.map(file => file.name)].map(normalize).join("\n");
-    this.db.prepare(`UPDATE notices SET text=?, attachments=?, content=?, fetched=?, stale=0 WHERE key=?`)
-      .run(text, JSON.stringify(attachments), content, Date.now(), key);
+    this.db.prepare(`UPDATE notices SET text=?, attachments=?, content=?, fetched=?, stale=0,
+      title=coalesce(?,title), heading=coalesce(?,heading) WHERE key=?`)
+      .run(text, JSON.stringify(attachments), content, Date.now(), fullTitle ?? null, fullTitle ? normalize(fullTitle) : null, key);
     if (this.cache) this.cache.version = -1;
   }
 

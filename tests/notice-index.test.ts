@@ -6,6 +6,7 @@ import { test, type TestContext } from "node:test";
 import { noticeRef, type Feed, type Notice, type Source } from "../src/lib/notices/feed.ts";
 import { NoticeIndex, pollInterval } from "../src/lib/notices/index.ts";
 import { createNoticeSync } from "../src/lib/notices/sync.ts";
+import { seedSoftware } from "./software-feeds.ts";
 
 async function fixture(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), "dlut-notices-"));
@@ -193,9 +194,25 @@ test("中文短词、全角、正文和附件名可检索，单字按 BM25 排�
   assert.equal(index.read("campus/1234"), undefined);
 });
 
+test("学院列表的省略标题不会覆盖已同步的完整标题，真实改名仍会重新读取", async t => {
+  const { index } = await fixture(t);
+  const feed: Feed = { source: "ss-grad", status: "ok", notices: [notice(1, "复试成绩...", "ss-grad")] };
+  const sync = createNoticeSync(index, {
+    getFeeds: async () => [feed], getNoticeArchive: async () => [feed],
+    getArticle: async ref => ({ ...ref, title: "复试成绩（学术型）公示", date: "2026-12-01", body: ["正文"], attachments: [] }),
+  });
+  await sync();
+  assert.equal(index.search({ source: "software", terms: ["学术型"] })[0].title, "复试成绩（学术型）公示");
+  assert.deepEqual(index.pending(), []);
+  feed.notices[0].title = "复试结果...";
+  index.merge([feed], false);
+  assert.deepEqual(index.pending(), ["ss-grad/1"]);
+});
+
 test("首次同步先新后旧，最多两篇并发，正文保留表格行列，只收录附件名称和编号", async t => {
   const { index, restart } = await fixture(t);
   const campus: Feed = { source: "campus", status: "ok", notices: [wechat, notice(5, "考试安排")] };
+  seedSoftware(index);
   let archiveCalls = 0, active = 0, peak = 0;
   const calls: string[] = [];
   const history = Promise.withResolvers<void>();
@@ -250,6 +267,8 @@ test("进程重启后沿用已完成的归档，只重新读取未完成的正�
   const { index, restart } = await fixture(t);
   const campus: Feed = { source: "campus", status: "ok", notices: [notice(4, "报名通知")] };
   index.merge([campus, courses], true);
+  assert.equal(index.archiveDue(), true);
+  seedSoftware(index);
   index.save("courses/3", "已收录", []);
   const restored = restart();
   assert.equal(restored.status().partial, true);
@@ -285,6 +304,7 @@ test("首页检查新增，历史缺页和失效不清空；过期正文失败�
     getFeeds: async () => [campus, courses],
     getNoticeArchive: async () => {
       archives++;
+      seedSoftware(index);
       return [campus, courses];
     },
     getArticle: async ref => {

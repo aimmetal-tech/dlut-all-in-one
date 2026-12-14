@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { isSoftware, sourceIds, sources } from "../src/lib/notices/feed.ts";
 
 test("跳过启动钩子时，直接提问也会补启动一次同步，等正文可检索后再问模型", async t => {
   const directory = await mkdtemp(join(tmpdir(), "agent-cold-"));
@@ -25,10 +26,19 @@ test("跳过启动钩子时，直接提问也会补启动一次同步，等正�
     if (url.includes("/info/")) {
       articles++;
       await new Promise(resolve => setImmediate(resolve));
+      if (url.startsWith("https://ss.dlut.edu.cn/")) {
+        return new Response('<form><div class="header"><h2>实践项目</h2><div>2026-06-12</div></div>' +
+          '<div class="v_news_content">竞赛报名</div></form>');
+      }
       return new Response('<h1 class="c_text_34">选课</h1><time class="c_text_35">2026-07-13</time>' +
         '<div id="vsb_content">退课后于次日释放容量</div>');
     }
     pages++;
+    const source = sourceIds.find(id => sources[id].url === url)!;
+    if (isSoftware(source)) {
+      return new Response(`<section><div class="item"><a href="/info/${sources[source].section}/100.htm">
+        <div class="date">2026-06<span>12</span></div><h2>实践项目</h2></a></div></section>`);
+    }
     const path = url.includes("xkgl") ? "1156/8943" : "1389/8953";
     return new Response(`<div class="l_text-wrapper_3"><span class="l_text_21"><a href="/info/${path}.htm">选课</a></span>
       <span class="l_text_22">2026年7月13日</span></div>`);
@@ -58,6 +68,8 @@ test("跳过启动钩子时，直接提问也会补启动一次同步，等正�
   assert.match(body, /\/notices\/courses\/8943/);
   assert.equal(requests, 1);
   startNoticeSync();
-  assert.equal(pages, 2);
-  assert.equal(articles, 2);
+  assert.equal(pages, 8);
+  assert.equal(articles, 8);
+  assert.deepEqual(noticeIndex().status(), { partial: false, stale: false });
+  assert.equal(noticeIndex().search({ terms: ["竞赛报名"], source: "software" }).length, 6);
 });

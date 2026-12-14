@@ -1,4 +1,5 @@
 import type { IndexedNotice, NoticeHit, NoticeIndex } from "../notices/index.ts";
+import { isSourceFilter, sourceIds, sourceLabel } from "../notices/feed.ts";
 import { normalize, type Search } from "../notices/bm25.ts";
 import type { buildHarness } from "./harness.ts";
 import type { Block, Tool } from "./model.ts";
@@ -6,14 +7,17 @@ import { createHybridSearch, type SemanticBackend, type SemanticStatus } from ".
 
 export const attachmentRule = "仅当事项、适用对象及时间均匹配，且正文明确将所问安排指向附件时，通知本身就是有效依据。此时应说明已知安排、列出附件名并引用通知，告知具体细节需查看附件。附件只提供名称，不得臆测内容。";
 
+export const noticeScopePrompt = "你是大工工具箱的智能助手，只解答开发区校区教学、选课和软件学院公开通知、文件及创新实践问题。"
+  + "软件学院的安排不能直接当作全校安排。栏目对应关系为" + sourceIds.map(id => `${id}（${sourceLabel(id)}）`).join("、") + "。";
+
 export const search: Tool = {
   name: "search_notices",
-  description: "检索校区通知和选课管理的标题、正文及附件名。合并 BM25、最新、校园别名与可用的语义结果，最多20篇。给出简短检索词，保留代码和缩写，空数组查最新，日期只限制发布日期。",
+  description: "检索标题、正文及附件名。source 为 software 时查软件学院全部栏目，省略时查所有来源。合并 BM25、最新、校园别名与可用的语义结果，最多20篇。给出简短检索词，保留代码和缩写，空数组查最新，日期只限制发布日期。",
   input_schema: {
     type: "object", required: ["terms"], additionalProperties: false,
     properties: {
       terms: { type: "array", items: { type: "string" }, maxItems: 8 },
-      source: { type: "string", enum: ["campus", "courses"] },
+      source: { type: "string", enum: [...sourceIds, "software"] },
       from: { type: "string", description: "最早发布日期 YYYY-MM-DD" },
       to: { type: "string", description: "最晚发布日期 YYYY-MM-DD" },
     },
@@ -120,7 +124,7 @@ export function createRetrieval(
       const { terms, source, from, to } = input as Record<string, unknown>;
       if (!Array.isArray(terms) || terms.length > 8 ||
           !terms.every(t => typeof t === "string" && t.trim() && t.length <= 64) ||
-          (source !== undefined && source !== "campus" && source !== "courses") ||
+          (source !== undefined && !isSourceFilter(source)) ||
           !validDate(from) || !validDate(to)) return invalid("请检查关键词、栏目和发布日期。");
       const results = await lookup({ terms, source, from, to }, round);
       return result(results.map(({ key, source, title, date, snippet, matchedTerms, ranks, matchType }) =>

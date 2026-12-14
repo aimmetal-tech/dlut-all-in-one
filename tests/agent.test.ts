@@ -15,6 +15,7 @@ import { noticeRef } from "../src/lib/notices/feed.ts";
 import { NoticeIndex } from "../src/lib/notices/index.ts";
 import { siteCookie } from "../src/lib/site/http.ts";
 import { SiteStore } from "../src/lib/site/store.ts";
+import { seedSoftware } from "./software-feeds.ts";
 
 const input = { question: "本科生秋季补退选什么时候截止？", history: [] };
 const host = "127.0.0.1:3000";
@@ -30,6 +31,7 @@ async function fixture(t: TestContext) {
     index.close();
     await rm(dir, { recursive: true, force: true });
   });
+  seedSoftware(index);
   index.merge([
     { source: "campus", status: "ok", notices: [
       { source: "campus", title: "第16周校内本科考试安排", date: "2026-12-09", url: noticeRef("campus", "9923")!.url },
@@ -349,6 +351,18 @@ test("本学期本科考试周不引用研究生排课和往年通知", async t 
   }, { question: "本学期本科考试周的安排", history: [] });
   assert.match(JSON.stringify(events), /暂未找到/);
   assert.doesNotMatch(JSON.stringify(events), /研究生|2025年/);
+});
+
+test("Agentic 检索工具可限定学院子栏目，引用仍按本轮通知编号生成", async t => {
+  const { index } = await fixture(t);
+  const events = await run(index, script(
+    call("search_notices", { terms: [], source: "ss-events" }),
+    call("read_notice", { keys: ["ss-events/1"] }),
+    "活动通知见归档。[1]",
+  ), { question: "软件学院活动通知", history: [] });
+  const done = events.at(-1)!;
+  assert.equal(done.type, "done");
+  assert.equal(done.sources[0].href, "/notices/ss-events/1");
 });
 
 test("工具只返回实际命中的短语，调试信息保留分数、匹配类型和排名，不输出检索词或正文", async t => {

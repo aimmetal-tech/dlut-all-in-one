@@ -1,5 +1,5 @@
 import { getArticle, type NoticeNode } from "./article.ts";
-import { noticeRef } from "./feed.ts";
+import { isSoftware, noticeRef } from "./feed.ts";
 import { noticeIndex, pollInterval, type NoticeIndex } from "./index.ts";
 import { getFeeds, getNoticeArchive } from "./server.ts";
 import { updateVectors } from "./vectors.ts";
@@ -32,7 +32,9 @@ export function createNoticeSync(index: NoticeIndex, readers = { getFeeds, getNo
           continue;
         }
         const text = article.body.map(plainText).join("").replace(/[ \t]*\n+/g, "\n").trim();
-        index.save(key, text, article.attachments.map(({ id, name }) => ({ id, name })));
+        // 软件学院会在列表中截短长标题，正文页保留全名。
+        index.save(key, text, article.attachments.map(({ id, name }) => ({ id, name })),
+          isSoftware(ref.source) ? article.title : undefined);
       } finally {
         active.delete(key);
       }

@@ -1,5 +1,5 @@
 import { load } from "cheerio";
-import { noticeOrigin, type noticeRef } from "./feed.ts";
+import { isSoftware, sources, type noticeRef } from "./feed.ts";
 
 type Reference = NonNullable<ReturnType<typeof noticeRef>>;
 type Attachment = { id: string; name: string; url: string };
@@ -31,15 +31,17 @@ function httpUrl(value: string | undefined, base: string) {
 
 export function parseArticle(html: string, ref: Reference): NoticeArticle {
   const $ = load(html);
-  const title = $(".c_text_34").first().text().replace(/\s+/g, " ").trim();
-  const date = $(".c_text_35").first().text().match(/\d{4}-\d{2}-\d{2}/)?.[0];
+  const software = isSoftware(ref.source);
+  const { origin } = sources[ref.source];
+  const title = $(software ? "form .header h2" : ".c_text_34").first().text().replace(/\s+/g, " ").trim();
+  const date = $(software ? "form .header > div" : ".c_text_35").first().text().match(/\d{4}-\d{2}-\d{2}/)?.[0];
   const content = $("#vsb_content, .v_news_content").first();
   if (!title || !date || !content.length) throw new Error("未识别通知正文");
 
   const files = new Map<string, Attachment>();
   $("a[href*='download.jsp']").each((_, el) => {
     const url = httpUrl($(el).attr("href"), ref.url);
-    if (url?.origin !== noticeOrigin || url.pathname !== "/system/_content/download.jsp") return;
+    if (url?.origin !== origin || url.pathname !== "/system/_content/download.jsp") return;
     const id = url.searchParams.get("wbfileid");
     const name = $(el).text().replace(/[\x00-\x1f\x7f/\\]/g, " ").trim();
     if (!name || !id || !/^[a-zA-Z0-9_-]+$/.test(id) || url.searchParams.get("urltype") !== "news.DownloadAttachUrl") return;
@@ -61,7 +63,7 @@ export function parseArticle(html: string, ref: Reference): NoticeArticle {
     const a = node.attribs;
     if (tag === "img") {
       const image = httpUrl(a.src, ref.url);
-      return image?.origin === noticeOrigin ? [{ tag, src: image.href, alt: a.alt || "通知配图", children: [] }] : [];
+      return image?.origin === origin ? [{ tag, src: image.href, alt: a.alt || "通知配图", children: [] }] : [];
     }
     if (tag === "a") {
       const link = httpUrl(a.href, ref.url);

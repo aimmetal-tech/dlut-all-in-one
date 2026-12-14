@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { dataDir } from "../site/paths.ts";
 import { bgeM3, dimensions, embeddingModel, EmbeddingError, type Embedder } from "./embedding.ts";
-import { sources } from "./feed.ts";
+import { sourceLabel } from "./feed.ts";
 import type { IndexedNotice, NoticeIndex } from "./index.ts";
 
 export const vectorFile = "notice-vectors-bge-m3.sqlite";
@@ -27,7 +27,7 @@ export function chunks(article: IndexedNotice): Chunk[] {
       if (/[\uD800-\uDBFF]/.test(content[end - 1])) end--;
     }
     const part = content.slice(start, end).trim();
-    const input = wechat ? title : `${sources[source].label} · ${title}\n${part}`;
+    const input = wechat ? title : `${sourceLabel(source)} · ${title}\n${part}`;
     const hash = createHash("sha256").update(`${format}\0${key}\0${result.length}\0`).update(input).digest("hex");
     result.push({ key, position: result.length, hash, text: part, input });
     if (end === content.length) break;

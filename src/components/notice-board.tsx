@@ -4,18 +4,15 @@ import { siteFetch } from "@/lib/site/navigation";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { Alert, Button, Empty, Input, Loading, Radio, Tag } from "tdesign-react/lib";
-import { ArrowRightUpIcon, ChatBubbleSmileIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, FullscreenIcon, SearchIcon } from "tdesign-icons-react";
+import { Alert, Button, Empty, Input, Loading, Tag } from "tdesign-react/lib";
+import { ArrowRightUpIcon, ChatBubbleSmileIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, FullscreenIcon, SearchIcon } from "tdesign-icons-react";
 import { Pager } from "@/app/(campus)/shared";
-import { filterNotices, noticePath, sources, type Feed, type Notice } from "@/lib/notices/feed";
+import {
+  filterNotices, isSoftware, isSourceFilter, matchesSource, noticePath, sourceIds, sourceLabel, sources, type Feed, type Notice,
+} from "@/lib/notices/feed";
 import NoticeContent, { useNoticeArticle } from "./notice-content";
 
 const pageSize = 10;
-const filters = [
-  { value: "all", label: "全部" },
-  { value: "campus", label: sources.campus.label },
-  { value: "courses", label: sources.courses.label },
-];
 
 function noticeKey(item: Notice) {
   return noticePath(item.url)?.slice("/notices/".length) ?? `wechat/${item.url.split("/").at(-1)}`;
@@ -64,7 +61,7 @@ function Preview({ item, query, close }: { item: Notice; query: string; close: (
 export default function NoticeBoard({ feeds }: { feeds: Feed[] }) {
   const params = useSearchParams();
   const source = params.get("source");
-  const active = source === "campus" || source === "courses" ? source : "all";
+  const active = isSourceFilter(source) ? source : "all";
   const query = params.get("q") ?? "";
   const [archive, setArchive] = useState<Feed[] | null>();
   const [outgoing, setOutgoing] = useState<Notice>();
@@ -159,8 +156,18 @@ export default function NoticeBoard({ feeds }: { feeds: Feed[] }) {
     <>
       <div className="notice-tools">
         <h2 className="section-title" id="notices">最新通知</h2>
-        <Radio.Group aria-label="通知来源" theme="button" variant="default-filled" className="notice-sources"
-          options={filters} value={active} onChange={value => filter("source", String(value))} />
+        <div className="notice-sources">
+          <select aria-label="通知来源" value={active} onChange={event => filter("source", event.target.value)}>
+            <option value="all">全部来源</option>
+            <option value="campus">{sources.campus.label}</option>
+            <option value="courses">{sources.courses.label}</option>
+            <optgroup label="软件学院">
+              <option value="software">软件学院全部</option>
+              {sourceIds.filter(isSoftware).map(id => <option key={id} value={id}>{sources[id].label}</option>)}
+            </optgroup>
+          </select>
+          <ChevronDownIcon aria-hidden size={16} />
+        </div>
         <Link href="/agent" className="notice-assistant">
           <ChatBubbleSmileIcon aria-hidden size={17} />问助手
         </Link>
@@ -170,7 +177,7 @@ export default function NoticeBoard({ feeds }: { feeds: Feed[] }) {
             value={query} onChange={value => filter("q", String(value))} />
         </label>
       </div>
-      {current.filter(feed => (active === "all" || active === feed.source) && (feed.status !== "ok" || feed.partial)).map(feed => (
+      {current.filter(feed => matchesSource(feed.source, active) && (feed.status !== "ok" || feed.partial)).map(feed => (
         <Alert key={feed.source} theme="warning" className="my-3" message={
           <>{sources[feed.source].label}{feed.partial ? "部分历史通知加载失败。" : feed.status === "stale" ? "更新失败，显示上次保存的通知。" : "暂时无法加载。"}
             <a href={sources[feed.source].url} target="_blank" rel="noopener noreferrer" className="ml-2 underline">查看原栏目</a>
@@ -186,7 +193,8 @@ export default function NoticeBoard({ feeds }: { feeds: Feed[] }) {
             {visible.map(item => (
               <li key={item.url}>
                 <button type="button" className="notice-row" aria-expanded={item === selected} onClick={() => open(item)}>
-                  <Tag theme={item.source === "campus" ? "primary" : "success"} variant="light">{sources[item.source].label}</Tag>
+                  <Tag theme={isSoftware(item.source) ? "default" : item.source === "campus" ? "primary" : "success"}
+                    variant="light">{sourceLabel(item.source)}</Tag>
                   <span className="notice-title">{item.title}</span>
                   <time dateTime={item.date}>{item.date}</time>
                   <ChevronRightIcon size={16} aria-hidden />
@@ -197,7 +205,7 @@ export default function NoticeBoard({ feeds }: { feeds: Feed[] }) {
           {archive === undefined && (
             <div role="status" className="flex justify-center py-5"><Loading size="small" text="正在加载历史通知…" /></div>
           )}
-          {archive !== undefined && !notices.length && current.some(feed => (active === "all" || active === feed.source) && feed.notices.length > 0) && (
+          {archive !== undefined && !notices.length && current.some(feed => matchesSource(feed.source, active) && feed.notices.length > 0) && (
             <Empty className="py-12" description="没有匹配的通知" action={
               <Button theme="primary" variant="text" onClick={() => filter("q", "")}>清空搜索</Button>
             } />

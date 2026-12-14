@@ -6,9 +6,13 @@ import { test, type TestContext } from "node:test";
 import { answerNotices, type Assistant } from "../src/lib/agent/assistant.ts";
 import type { AnswerEvent, ChatInput } from "../src/lib/agent/chat.ts";
 import type { Model } from "../src/lib/agent/model.ts";
+import { academicCalendar } from "../src/lib/agent/calendar.ts";
+import { buildHarness } from "../src/lib/agent/harness.ts";
+import { ragQuery } from "../src/lib/agent/rag.ts";
 import type { RetrievalTrace } from "../src/lib/agent/retrieval.ts";
 import { noticeRef } from "../src/lib/notices/feed.ts";
 import { NoticeIndex } from "../src/lib/notices/index.ts";
+import { seedSoftware } from "./software-feeds.ts";
 
 async function fixture(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), "rag-"));
@@ -17,6 +21,7 @@ async function fixture(t: TestContext) {
     index.close();
     await rm(dir, { recursive: true, force: true });
   });
+  seedSoftware(index);
   const titles = ["第43次CSP认证", "第44次CSP认证", "第45次CSP认证", "第44次其他考试"];
   index.merge([{ source: "campus", status: "ok", notices: titles.map((title, i) => ({
     title, source: "campus" as const, url: noticeRef("campus", String(401 + i))!.url, date: "2026-10-0" + (i + 1),
@@ -63,6 +68,44 @@ test("默认单轮检索后只生成一次，比较题保留两个届次并排�
   assert.equal(answer.text, "两份通知分别说明了办理方式。[1][2]");
   assert.deepEqual(answer.done.sources.map(s => s.href).sort(), ["/notices/campus/401", "/notices/campus/402"]);
   assert.doesNotMatch(JSON.stringify(answer.trace), /报名|CSP|办理方式|\.pdf/);
+});
+
+test("学院问法保留可精确匹配的事项名称，单独浏览时按栏目查最新", () => {
+  const now = new Date();
+  const query = (question: string) => ragQuery(buildHarness({ question, history: [] }, academicCalendar(now), now));
+  assert.ok(query("软件学院美国大学生数学建模竞赛怎么报名？").terms.includes("美国大学生数学建模竞赛"));
+  assert.ok(query("软院硕士答辩系列表格在哪里下载").terms.includes("硕士答辩系列表格"));
+  assert.equal(query("软件学院本科生培养的文件下载").source, "ss-undergrad-files");
+  assert.equal(query("软件学院最新活动通知").source, "ss-events");
+  assert.deepEqual(query("软件学院最新赛事成果").terms, []);
+});
+
+test("软件学院最新通知限定在六栏，文件栏问答与按编号追问能回到原文和附件", async t => {
+  const index = await fixture(t);
+  const source = "ss-grad-files";
+  const title = "硕士学位相关表格";
+  index.merge([{ source, status: "ok", notices: [
+    { source, title, date: "2025-05-23", url: noticeRef(source, "26831")!.url },
+  ] }], true);
+  index.save("ss-grad-files/26831", "表格见附件", [{ id: "abc", name: "答辩表格.zip" }]);
+  const result = await run("软件学院最近有哪些通知？", { index, model: async args => {
+    const block = args.messages[0].content[0];
+    assert.equal(block.type, "text");
+    const docs = JSON.parse(block.text).sources as { source: string }[];
+    assert.equal(docs.length, 6);
+    assert.ok(docs.every(doc => doc.source.startsWith("ss-")));
+    return stream("有硕士学位表格。[1]")(args);
+  } });
+  const citation = result.done.sources[0];
+  assert.equal(citation.href, "/notices/ss-grad-files/26831");
+  assert.equal(citation.files[0].href, "/api/notices/ss-grad-files/26831?file=abc");
+  const question = "软件学院研究生文件下载栏目里有哪些文件？";
+  const files = await run(question, { index, model: stream("可下载答辩表格。[1]") });
+  assert.deepEqual(files.done.sources, [citation]);
+  const follow = await run("第一条的附件叫什么？", { index, model: stream("答辩表格.zip。[1]") }, [{
+    question, references: [{ key: "ss-grad-files/26831", number: 1, title, date: "2025-05-23", files: ["答辩表格.zip"] }],
+  }]);
+  assert.deepEqual(follow.done.sources, [citation]);
 });
 
 test("无候选跳过模型，无证据标记跨分片不展示，无效引用不能提交", async t => {

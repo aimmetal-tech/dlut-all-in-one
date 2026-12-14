@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import type { Notice, Source } from "./feed.ts";
+import { matchesSource, type Filter, type Notice } from "./feed.ts";
 
 export const normalize = (s: string) => s.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
 
@@ -15,7 +15,7 @@ export type NoticeHit = Notice & {
   rrf?: number;
 };
 export type Search = {
-  terms: string[]; source?: Source; from?: string; to?: string;
+  terms: string[]; source?: Exclude<Filter, "all">; from?: string; to?: string;
   scope?: { strict: boolean; matches: (title: string) => boolean };
   accepts?: (notice: Notice & { key: string }, compact: string, spaced: string) => boolean;
 };
@@ -122,7 +122,7 @@ export class NoticeSearch {
     }
 
     const candidates = this.docs.flatMap(({ notice, heading, compact, spaced, excerpt }, i) => {
-      if ((source && source !== notice.source) || (from && notice.date < from) || (to && notice.date > to)) return [];
+      if ((source && !matchesSource(notice.source, source)) || (from && notice.date < from) || (to && notice.date > to)) return [];
       if (accepts && !accepts(notice, compact, spaced)) return [];
       const has = (term: string) => checks.get(term)!(compact, spaced);
       const aliases = aliasesUsed.filter(has);

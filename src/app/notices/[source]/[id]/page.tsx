@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import NoticeContent from "@/components/notice-content";
-import { noticeRef } from "@/lib/notices/feed";
+import { isSourceFilter, noticeRef } from "@/lib/notices/feed";
 import { getArticle } from "@/lib/notices/article";
 
 export const metadata = { title: "通知详情" };
@@ -15,7 +15,7 @@ export default async function NoticePage({ params, searchParams }: {
   if (!ref) notFound();
   const [article, state] = await Promise.all([getArticle(ref).catch(() => null), searchParams]);
   const query = new URLSearchParams();
-  if (state.source === "campus" || state.source === "courses") query.set("source", state.source);
+  if (isSourceFilter(state.source)) query.set("source", state.source);
   if (typeof state.q === "string" && state.q) query.set("q", state.q);
   if (typeof state.page === "string" && /^[1-9]\d*$/.test(state.page)) query.set("page", state.page);
   const back = query.size ? `/?${query}#notice-board` : "/#notice-board";

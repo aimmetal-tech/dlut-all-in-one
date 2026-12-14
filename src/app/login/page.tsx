@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { isSourceFilter, noticeFromPath } from "@/lib/notices/feed";
 import LoginForm from "./login-form";
 
 export const metadata = { title: "大工统一登录" };
@@ -8,11 +9,12 @@ export default async function Login({ searchParams }: {
 }) {
   const { source, q, page, notice, back } = await searchParams;
   const params = new URLSearchParams();
-  if (source === "campus" || source === "courses") params.set("source", source);
+  if (isSourceFilter(source)) params.set("source", source);
   if (typeof q === "string" && q) params.set("q", q);
   if (typeof page === "string" && /^[1-9]\d*$/.test(page)) params.set("page", page);
-  if (typeof notice === "string" && /^(?:(campus|courses)\/\d+|wechat\/[\w-]+)$/.test(notice)) params.set("notice", notice);
-  const home = typeof back === "string" && /^\/(account|agent|course-table|courses|program|affairs|affairs-apps|doors|notices\/(campus|courses)\/\d+)(\?|$)/.test(back)
+  if (typeof notice === "string" && (noticeFromPath("/notices/" + notice) || /^wechat\/[\w-]+$/.test(notice))) params.set("notice", notice);
+  const home = typeof back === "string" && (/^\/(account|agent|course-table|courses|program|affairs|affairs-apps|doors)(\?|$)/.test(back)
+    || noticeFromPath(back.split("?", 1)[0]))
     ? back : params.size ? `/?${params}` : "/";
   return (
     <div className="mx-auto w-full max-w-[420px] pt-4 sm:pt-[min(9vh,100px)]">

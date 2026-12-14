@@ -32,6 +32,28 @@ test("站内正文保留表格、校内配图和链接，剔除脚本、事件�
   assert.throws(() => parseArticle("<html>维护中</html>", ref), /正文/);
 });
 
+test("学院详情识别带编号的正文、图文与文末附件，拒绝另一校方站点的图片和附件", async () => {
+  const ref = noticeRef("ss-grad-files", "26831")!;
+  const article = parseArticle(`<form><div class="header"><h2>学位表格</h2><div>2025-05-23&nbsp;点击</div></div>
+    <div id="vsb_content_501"><div class="v_news_content"><p>相关表格</p>
+      <img src="/virtual_attach_file.vsb?id=1"><img src="${noticeOrigin}/unrelated.png">
+      <a href="https://gs.dlut.edu.cn/">研究生院</a></div></div>
+    ${file}${file.replace("/system/", noticeOrigin + "/system/").replace("example-id", "other")}</form>`, ref);
+  assert.equal(article.title, "学位表格");
+  assert.equal(article.date, "2025-05-23");
+  assert.match(JSON.stringify(article.body), /ss\.dlut\.edu\.cn\/virtual_attach_file/);
+  assert.match(JSON.stringify(article.body), /gs\.dlut\.edu\.cn/);
+  assert.doesNotMatch(JSON.stringify(article.body), /unrelated/);
+  assert.equal(article.attachments.length, 1);
+  const res = await downloadAttachment(article, "example-id", async (url, init) => {
+    assert.equal(url, "https://ss.dlut.edu.cn" + download);
+    assert.equal(new Headers(init?.headers).get("referer"), ref.url);
+    return new Response('<title>附件下载</title><input name="codeValue">', { headers: { "Content-Type": "text/html" } });
+  });
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get("location"), "https://ss.dlut.edu.cn" + download);
+});
+
 test("同一附件只保留一次，拒绝跨域链接和非本通知的下载编号", async () => {
   const foreign = file.replace("/system/", "https://other.example/system/").replace("example-id", "foreign");
   const article = parseArticle(html + file + foreign, ref);

@@ -3,12 +3,11 @@ import { Loading } from "tdesign-react/lib";
 import { ArrowRightUpIcon, AttachIcon, ChevronDownIcon, CloseIcon } from "tdesign-icons-react";
 import NoticeContent, { NoticeAttachmentList, useNoticeArticle } from "@/components/notice-content";
 import type { Citation } from "@/lib/agent/chat";
-import { noticeRef } from "@/lib/notices/feed";
+import { noticeFromPath } from "@/lib/notices/feed";
 import styles from "./chat.module.css";
 
 function PreviewContent({ source }: { source: Citation }) {
-  const match = /^\/notices\/(campus|courses)\/(\d+)$/.exec(source.href);
-  const ref = match && noticeRef(match[1], match[2]);
+  const ref = noticeFromPath(source.href);
   const article = useNoticeArticle(ref && source.href);
   if (ref && article === undefined) {
     return <div role="status" className="flex justify-center py-12"><Loading size="small" text="正在加载正文…" /></div>;

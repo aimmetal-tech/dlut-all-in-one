@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { filterNotices, type Feed } from "../src/lib/notices/feed.ts";
+import { filterNotices, noticeFromPath, noticePath, noticeRef, type Feed } from "../src/lib/notices/feed.ts";
 import { createFeedReader, parseNotices } from "../src/lib/notices/server.ts";
 
 const fixture = `
@@ -30,6 +30,39 @@ test("只取通知正文链接，规范日期、空白及相对地址", () => {
   assert.throws(() => parseNotices(invalid, "courses"), /未找到/);
 });
 
+test("学院六栏的列表、详情和返回路径按站点与栏目编号一一对应", () => {
+  const sections = { "ss-undergrad": "1261", "ss-undergrad-files": "1301", "ss-grad": "1321",
+    "ss-grad-files": "1351", "ss-events": "1371", "ss-results": "1381" } as const;
+  for (const [source, section] of Object.entries(sections)) {
+    const url = `https://ss.dlut.edu.cn/info/${section}/42.htm`;
+    const path = `/notices/${source}/42`;
+    assert.equal(noticePath(url), path);
+    assert.deepEqual(noticeFromPath(path), { source, id: "42", url });
+    assert.equal(noticePath(url.replace("ss.", "jxyxbzzx.")), null);
+    assert.equal(noticePath(url + "?url=other"), null);
+  }
+  assert.equal(noticePath("https://ss.dlut.edu.cn/info/1389/42.htm"), null);
+  assert.equal(noticeRef("constructor", "1"), null);
+  assert.equal(noticeRef("software", "1"), null);
+  assert.equal(noticeFromPath("/notices/ss-events/42/extra"), null);
+});
+
+test("学院列表只取标题，按当前页解析相对链接，截短标题相同仍保留两份公示", async () => {
+  const row = (href: string) => `<section><div class="item"><a href="${href}">
+    <div class="date fl">2024-03<span>30</span></div>
+    <div class="txt fr"><h2>复试成绩...</h2><p>摘要</p></div></a></div></section>`;
+  const first = row("../../info/1321/18831.htm") + '<a href="yjstz/1.htm">下页</a>';
+  const read = createFeedReader(async url => new Response(String(url).endsWith("yjstz.htm")
+    ? first : row("../../../info/1321/18821.htm")));
+  const feed = await read("ss-grad", true);
+  const feeds: Feed[] = [feed, { source: "campus", status: "ok", notices: parseNotices(fixture, "campus") }];
+  assert.deepEqual(filterNotices(feeds, "software", "复试"), ["18831", "18821"].map(id => ({
+    source: "ss-grad", date: "2024-03-30", title: "复试成绩...", url: `https://ss.dlut.edu.cn/info/1321/${id}.htm`,
+  })));
+  assert.equal(filterNotices(feeds, "ss-grad-files", "").length, 0);
+  assert.throws(() => parseNotices(first + row("/info/1351/2.htm"), "ss-grad"), /不完整/);
+});
+
 test("原站转发的微信文章保留入口，不接受其他域名冒充", () => {
   const notices = parseNotices(fixture.replace("../info/1389/9923.htm", "https://mp.weixin.qq.com/s/article-demo")
     .replace("../info/1389/9773.htm", "https://mp.weixin.qq.com.example.com/s/untrusted"), "campus");
@@ -38,7 +71,7 @@ test("原站转发的微信文章保留入口，不接受其他域名冒充", ()
 
 test("先按来源筛选，再按时间倒序合并，去重且保留同日顺序，支持大小写无关搜索", () => {
   const campus = parseNotices(fixture, "campus");
-  const courses = parseNotices(fixture, "courses");
+  const courses = parseNotices(fixture.replaceAll("1389", "1156"), "courses");
   const pinned = { ...courses[0], date: "2023-10-10", title: "本科生选课管理办法", url: "https://jxyxbzzx.dlut.edu.cn/info/1156/1044.htm" };
   const feeds: Feed[] = [
     { source: "courses", status: "ok", notices: [pinned, { ...courses[1], url: "https://jxyxbzzx.dlut.edu.cn/info/1156/123.htm" }] },

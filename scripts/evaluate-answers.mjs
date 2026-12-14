@@ -111,7 +111,7 @@ try {
   const docs = index.vectorDocuments();
   const hash = fingerprint(docs);
   const passages = noticeVectors(index, client).snapshot(client.version);
-  if (index.status().partial || !passages?.length) throw new Error("请等待两个公开栏目和本机向量库同步完毕。");
+  if (index.status().partial || !passages?.length) throw new Error("请等待全部公开栏目和本机向量库同步完毕。");
   for (const sample of cases) {
     const targets = sample.sources.flat().map(k => index.read(k));
     if (targets.some(t => !t) || (sample.file && !targets.some(t => t.attachments.some(f => f.name === sample.file))) ||
