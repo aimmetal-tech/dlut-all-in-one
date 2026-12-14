@@ -36,6 +36,45 @@ export function chunks(article: IndexedNotice): Chunk[] {
   return result;
 }
 
+export type Passage = { article: IndexedNotice; text: string; vector: Float32Array };
+
+// 同步写入与查询使用不同连接，分片提交也要按通知记录，否则无法区分正常提交和外部修改。
+const chunkTriggers = ["INSERT", "UPDATE", "DELETE"].map(event => {
+  const key = event === "DELETE" ? "OLD.notice_key" : "NEW.notice_key";
+  return `CREATE TRIGGER IF NOT EXISTS chunks_${event} AFTER ${event} ON chunks BEGIN
+    INSERT INTO chunk_changes(key, revision)
+      VALUES (${key}, (SELECT coalesce(max(revision),0)+1 FROM chunk_changes))
+      ON CONFLICT(key) DO UPDATE SET revision=excluded.revision;
+    END;`;
+}).join("\n");
+
+export class PassageIndex {
+  readonly articles = new Map<string, Passage[]>();
+  readonly dirty = new Set<string>();
+  private flat?: Passage[];
+  count = 0;
+
+  replace(rows: Passage[], keys?: string[]) {
+    for (const key of keys ?? []) {
+      this.count -= this.articles.get(key)?.length ?? 0;
+      this.articles.delete(key);
+      this.dirty.add(key);
+    }
+    for (const row of rows) {
+      const key = row.article.key;
+      const parts = this.articles.get(key);
+      if (parts) parts.push(row);
+      else this.articles.set(key, [row]);
+    }
+    this.count += rows.length;
+    this.flat = keys ? undefined : rows;
+  }
+
+  all() {
+    return this.flat ??= [...this.articles.values()].flat();
+  }
+}
+
 export class VectorStore {
   private db: DatabaseSync;
   private complete?: { index: Catalog; digest: string; notices: number; vectors: number; count: number };
@@ -50,6 +89,9 @@ export class VectorStore {
         model_digest TEXT NOT NULL, chunk_text TEXT NOT NULL, vector BLOB NOT NULL,
         PRIMARY KEY (notice_key, chunk_index)
       );
+      CREATE TABLE IF NOT EXISTS chunk_changes (key TEXT PRIMARY KEY, revision INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS chunk_revision ON chunk_changes(revision);
+      ${chunkTriggers}
     `);
   }
 
@@ -60,6 +102,15 @@ export class VectorStore {
 
   dataVersion() {
     return Number(this.db.prepare("PRAGMA data_version").get()!.data_version);
+  }
+
+  cursor() {
+    if (!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='chunk_changes'").get()) return;
+    return Number(this.db.prepare("SELECT coalesce(max(revision),0) AS n FROM chunk_changes").get()!.n);
+  }
+
+  changed(since: number) {
+    return this.db.prepare("SELECT key FROM chunk_changes WHERE revision>?").all(since).map(r => String(r.key));
   }
 
   async sync(index: Catalog, client: Embedder, signal = new AbortController().signal) {
@@ -108,11 +159,11 @@ export class VectorStore {
   }
 
   // 只在通知、切分规则和模型版本均一致时使用整份向量索引。
-  snapshot(index: Catalog, digest: string) {
+  snapshot(index: Catalog, digest: string, keys?: string[]) {
     // 先按通知顺序确定位置。逐行复制 BLOB，避免整库二进制副本与新快照同时驻留。
     const offsets = new Map<string, number>();
     const expected: { article: IndexedNotice; hash: string; text: string }[] = [];
-    for (const article of index.vectorDocuments()) {
+    for (const article of index.vectorDocuments(keys)) {
       offsets.set(article.key, expected.length);
       for (const c of chunks(article)) {
         expected.push({ article, hash: c.hash, text: c.text });
@@ -122,7 +173,9 @@ export class VectorStore {
     const bytes = new Uint8Array(values.buffer);
     const stride = dimensions * Float32Array.BYTES_PER_ELEMENT;
     let remaining = expected.length;
-    const rows = this.db.prepare("SELECT * FROM chunks WHERE model_digest=?").iterate(digest);
+    const rows = this.db.prepare(`SELECT * FROM chunks WHERE model_digest=?
+      ${keys ? "AND notice_key IN (SELECT value FROM json_each(?))" : ""}`)
+      .iterate(digest, ...(keys ? [JSON.stringify(keys)] : []));
     for (const row of rows as Iterable<Stored>) {
       const start = offsets.get(row.notice_key);
       if (start === undefined) continue;

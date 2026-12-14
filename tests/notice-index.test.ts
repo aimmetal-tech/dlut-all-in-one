@@ -54,7 +54,8 @@ test("FTS 按需构建并合并连续变更，只读连接能看到新增、改�
   const reader = new NoticeIndex(dir, { readOnly: true });
   const query = (db: NoticeIndex, term: string) => db.search({ terms: [term] }).map(h => h.key);
   try {
-    assert.equal(index.searchStats, undefined);
+    const stats = () => index.searchStats;
+    assert.equal(stats(), undefined);
     assert.deepEqual(query(reader, "旧标题"), []);
     index.merge([{ source: "campus", status: "ok", notices: [notice(1, "旧标题")] }], true);
     assert.deepEqual(query(index, "旧标题"), ["campus/1"]);
@@ -74,7 +75,8 @@ test("FTS 按需构建并合并连续变更，只读连接能看到新增、改�
       assert.deepEqual(query(db, "首次正文"), ["campus/1"]);
       assert.deepEqual(query(db, "周次.xlsx"), ["campus/1"]);
     }
-    assert.notEqual(index.searchStats, built);
+    assert.equal(index.searchStats, built);
+    assert.equal(built.updated, 2);
     index.save("campus/1", "改后内容", []);
     for (const db of [index, reader]) {
       assert.deepEqual(query(db, "首次正文"), []);

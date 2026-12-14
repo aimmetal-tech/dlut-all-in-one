@@ -114,24 +114,45 @@ export function browse(db: DatabaseSync, { key, source, from, to, scope, accepts
 
 export class NoticeSearch {
   private db = new DatabaseSync(":memory:");
-  private docs;
+  private docs = new Map<number, Omit<ReturnType<typeof document>, "body" | "names">>();
+  private ids = new Map<string, number>();
+  private next = 1;
   readonly stats;
 
   constructor(source: DatabaseSync) {
     const start = performance.now();
     this.db.exec("CREATE VIRTUAL TABLE corpus USING fts5(heading, files, body)");
-    const insert = this.db.prepare("INSERT INTO corpus(rowid, heading, files, body) VALUES (?, ?, ?, ?)");
-    const rows = source.prepare("SELECT key, source, title, date, url, text, attachments FROM notices ORDER BY date DESC, key DESC")
-      .all() as Row[];
-    this.db.exec("BEGIN");
-    this.docs = rows.map((row, i) => {
-      const doc = document(row);
-      insert.run(i + 1, tokens(doc.heading), tokens(doc.names), tokens(doc.body));
-      return doc;
-    });
-    this.db.exec("COMMIT");
+    this.update(source);
     const size = this.db.prepare("SELECT page_count * page_size AS bytes FROM pragma_page_count(), pragma_page_size()").get()!;
-    this.stats = { buildMs: performance.now() - start, sqliteBytes: Number(size.bytes) };
+    this.stats = { buildMs: performance.now() - start, sqliteBytes: Number(size.bytes), updated: 0 };
+  }
+
+  update(source: DatabaseSync, keys?: string[]) {
+    const rows = source.prepare(`SELECT key, source, title, date, url, text, attachments FROM notices
+      ${keys ? "WHERE key IN (SELECT value FROM json_each(?))" : ""}`)
+      .iterate(...(keys ? [JSON.stringify(keys)] : [])) as Iterable<Row>;
+    const insert = this.db.prepare("INSERT INTO corpus(rowid, heading, files, body) VALUES (?, ?, ?, ?)");
+    const remove = this.db.prepare("DELETE FROM corpus WHERE rowid=?");
+    const deleted = new Set(keys);
+    this.db.exec("BEGIN");
+    for (const key of deleted) {
+      const id = this.ids.get(key);
+      if (id !== undefined) {
+        remove.run(id);
+        this.docs.delete(id);
+      }
+    }
+    for (const row of rows) {
+      const id = this.ids.get(row.key) ?? this.next++;
+      const { heading, names, body, ...doc } = document(row);
+      insert.run(id, tokens(heading), tokens(names), tokens(body));
+      this.ids.set(row.key, id);
+      this.docs.set(id, { ...doc, heading });
+      deleted.delete(row.key);
+    }
+    for (const key of deleted) this.ids.delete(key);
+    this.db.exec("COMMIT");
+    if (keys) this.stats.updated += keys.length;
   }
 
   close() { this.db.close(); }
@@ -159,8 +180,8 @@ export class NoticeSearch {
         ids.add(Number(row.rowid));
       }
     }
-    const candidates = [...ids].sort((a, b) => a - b).flatMap(id => {
-      const { notice, heading, compact, spaced, excerpt } = this.docs[id - 1];
+    const candidates = [...ids].flatMap(id => {
+      const { notice, heading, compact, spaced, excerpt } = this.docs.get(id)!;
       if ((source && !matchesSource(notice.source, source)) || (from && notice.date < from) || (to && notice.date > to)) return [];
       if (accepts && !accepts(notice, compact, spaced)) return [];
       const has = (term: string) => checks.get(term)!(compact, spaced);
@@ -183,7 +204,11 @@ export class NoticeSearch {
         count: aliases.length, titles: aliases.filter(a => heading.includes(a)).length }];
     });
 
-    // 三路分别截断。初始顺序是发布日期、编号降序，稳定排序保留同分顺序。
+    // 增量更新后 rowid 与发布日期无关。先恢复 SQLite 的日期、编号倒序。
+    candidates.sort(({ notice: a }, { notice: b }) => {
+      const [x, y] = a.date === b.date ? [a.key, b.key] : [a.date, b.date];
+      return x > y ? -1 : x < y ? 1 : 0;
+    });
     const merged = new Set<typeof candidates[number]>();
     function take(lane: keyof Ranks, items: typeof candidates, limit: number) {
       items.slice(0, limit).forEach((item, i) => {

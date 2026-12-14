@@ -254,3 +254,28 @@ test("编码版本变化时拒用旧向量，重建后才可读取", async t => 
   assert.equal(store.snapshot(index, "old"), undefined);
   assert.equal(store.snapshot(index, "new")!.length, 1);
 });
+
+test("查询侧逐篇替换向量，增删改和未完成的批次不会重读整库", async t => {
+  const { index, dir, write, store } = await fixture(t);
+  const client = { version: "v1", async embed(batch: string[]) { return batch.map(() => unit()); } };
+  write([notice(1), notice(2)]);
+  await store.sync(index, client);
+  const load = t.mock.method(index, "vectorDocuments");
+  const get = () => index.vectorIndex(dir, "v1");
+  const first = get()!;
+  const untouched = first.articles.get("campus/2");
+  index.save("campus/1", "改".repeat(550), []);
+  assert.equal(get(), undefined);
+  await store.sync(index, client);
+  assert.equal(get(), first);
+  assert.deepEqual(load.mock.calls.at(-1)?.arguments, [["campus/1"]]);
+  assert.equal(first.count, 3);
+  assert.equal(first.articles.get("campus/2"), untouched);
+  write([notice(2), notice(3)]);
+  await store.sync(index, client);
+  assert.equal(get(), first);
+  assert.equal(first.count, 2);
+  assert.equal(first.articles.has("campus/1"), false);
+  assert.ok(first.articles.has("campus/3"));
+  assert.ok(load.mock.calls.at(-1)?.arguments[0]);
+});

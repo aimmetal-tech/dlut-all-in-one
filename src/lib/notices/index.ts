@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { dataDir } from "../site/paths.ts";
 import { noticePath, sources, type Feed, type Notice } from "./feed.ts";
 import { browse, normalize, NoticeSearch, type Search } from "./bm25.ts";
-import { VectorStore } from "./vectors.ts";
+import { PassageIndex, VectorStore } from "./vectors.ts";
 import type { Embedder } from "./embedding.ts";
 
 export type { NoticeHit } from "./bm25.ts";
@@ -42,11 +42,12 @@ export class NoticeIndex {
   private readonly versioned: boolean;
   private writer?: VectorStore;
   private articles?: { version: number; missing: boolean; stale: boolean };
-  private cache?: { version: number; engine: NoticeSearch };
+  private cache?: { version: number; cursor: number; engine: NoticeSearch };
   private vectors?: {
     directory: string;
     reader: VectorStore;
-    snapshot?: { notices: number; vectors: number; digest: string; passages: ReturnType<VectorStore["snapshot"]> };
+    snapshot?: { notices: number; vectors: number; digest: string; cursor?: number; passages: PassageIndex };
+    incomplete?: { notices: number; vectors: number; digest: string };
   };
 
   constructor(directory: string, { readOnly = false } = {}) {
@@ -111,6 +112,10 @@ export class NoticeIndex {
 
   // 同一索引下的请求共享只读连接。data_version 只能在同一连接的不同时刻比较。
   vectorSnapshot(directory: string, digest: string) {
+    return this.vectorIndex(directory, digest)?.all();
+  }
+
+  vectorIndex(directory: string, digest: string): PassageIndex | undefined {
     const notices = this.revision("vectors");
     if (this.vectors?.directory !== directory) {
       this.vectors?.reader.close();
@@ -122,10 +127,28 @@ export class NoticeIndex {
     if (snapshot && snapshot.notices === notices && snapshot.vectors === vectors && snapshot.digest === digest) {
       return snapshot.passages;
     }
-    this.vectors.snapshot = undefined;
-    const passages = reader.snapshot(this, digest);
+    const { incomplete } = this.vectors;
+    if (incomplete?.notices === notices && incomplete.vectors === vectors && incomplete.digest === digest) return;
+    const cursor = reader.cursor();
+    let keys: string[] | undefined;
+    if (snapshot?.digest === digest && this.versioned) {
+      const changed = this.vectorChanges(snapshot.notices)!;
+      if (snapshot.vectors === vectors) keys = changed;
+      else if (snapshot.cursor !== undefined && cursor !== undefined && cursor > snapshot.cursor) {
+        keys = [...new Set([...changed, ...reader.changed(snapshot.cursor)])];
+      }
+    }
+    const rows = reader.snapshot(this, digest, keys);
     if (notices !== this.revision("vectors") || vectors !== reader.dataVersion()) return;
-    this.vectors.snapshot = { notices, vectors, digest, passages };
+    if (!rows) {
+      // 只保留上次完整版本作增量基线，不允许检索到变更前的分片。
+      this.vectors.incomplete = { notices, vectors, digest };
+      return;
+    }
+    const passages = keys ? snapshot!.passages : new PassageIndex();
+    passages.replace(rows, keys);
+    this.vectors.snapshot = { notices, vectors, digest, cursor, passages };
+    this.vectors.incomplete = undefined;
     return passages;
   }
 
@@ -133,9 +156,23 @@ export class NoticeIndex {
     if (query.key || !query.terms.some(t => normalize(t))) return browse(this.db, query);
     const version = this.revision("lexical");
     if (this.cache?.version !== version) {
-      const engine = new NoticeSearch(this.db);
-      this.cache?.engine.close();
-      this.cache = { version, engine };
+      const cursor = this.revision("vectors");
+      const keys = this.cache && this.vectorChanges(this.cache.cursor);
+      if (this.cache && keys) {
+        try {
+          this.cache.engine.update(this.db, keys);
+          Object.assign(this.cache, { version, cursor });
+        } catch (error) {
+          // 内存表及 JS 映射必须一起丢弃。
+          this.cache.engine.close();
+          this.cache = undefined;
+          throw error;
+        }
+      } else {
+        const engine = new NoticeSearch(this.db);
+        this.cache?.engine.close();
+        this.cache = { version, cursor, engine };
+      }
     }
     return this.cache.engine.search(query);
   }
