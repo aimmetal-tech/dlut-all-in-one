@@ -36,8 +36,10 @@ export class LocalSession {
   private attemptedAt = -Infinity;
   private profile?: StudentProfile;
   private request: typeof fetch;
+  private resetProfile: () => void;
 
-  constructor(file: string, request: typeof fetch) {
+  constructor(file: string, request: typeof fetch, resetProfile = () => {}) {
+    this.resetProfile = resetProfile;
     this.file = file;
     this.request = request;
     this.cas = new CasClient(request);
@@ -106,6 +108,7 @@ export class LocalSession {
   }
 
   async clear() {
+    this.resetProfile();
     await rm(this.file, { force: true });
     this.attemptedAt = -Infinity;
     this.profile = undefined;
@@ -115,6 +118,7 @@ export class LocalSession {
   }
 
   private async save(flow: LoginFlow, client = this.cas) {
+    if (flow.stage !== "saved" || this.flow.stage !== "saved") this.resetProfile();
     if (flow.stage === "credentials") {
       if (this.flow.stage !== "idle" && this.flow.stage !== "credentials") {
         await rm(this.file, { force: true });
@@ -153,6 +157,7 @@ export class LocalSession {
     url.searchParams.set("service", service);
     const next = await client.authenticate(url.href);
     if (!active()) return;
+    if (!automatic) this.resetProfile();
     await this.save(next, client);
     if (!automatic) this.profile = undefined;
   }

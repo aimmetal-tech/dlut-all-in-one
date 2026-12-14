@@ -1,4 +1,5 @@
 import { mkdirSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Timetable } from "../../campus/types.ts";
@@ -24,6 +25,24 @@ export class PushStore {
       CREATE TABLE IF NOT EXISTS proposals (
         user TEXT, channel TEXT, change TEXT, expires INTEGER, PRIMARY KEY(user,channel)
       );
+      CREATE TABLE IF NOT EXISTS codes (
+        user TEXT PRIMARY KEY, digest TEXT UNIQUE, expires INTEGER, bot TEXT, qq TEXT
+      );
+      CREATE TABLE IF NOT EXISTS bindings (
+        user TEXT PRIMARY KEY, bot TEXT, qq TEXT UNIQUE, version TEXT UNIQUE, enabled INTEGER, since INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS queue (
+        user TEXT, key TEXT, discovered INTEGER, reasons TEXT, state TEXT DEFAULT 'ready',
+        attempts INTEGER DEFAULT 0, available INTEGER DEFAULT 0, batch TEXT, PRIMARY KEY(user,key)
+      );
+      CREATE INDEX IF NOT EXISTS pending ON queue(state,available);
+      CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY, user TEXT, bot TEXT, qq TEXT, question TEXT, refs TEXT, message TEXT,
+        state TEXT, stamp INTEGER, UNIQUE(bot,qq,message)
+      );
+      CREATE TABLE IF NOT EXISTS incoming (
+        bot TEXT, qq TEXT, message TEXT, PRIMARY KEY(bot,qq,message)
+      );
     `);
   }
 
@@ -46,6 +65,43 @@ export class PushStore {
       year: row?.year ? String(row.year) : undefined,
       term: row?.term ? JSON.parse(String(row.term)) : undefined,
     };
+  }
+
+  binding(user: string) {
+    return this.db.prepare("SELECT * FROM bindings WHERE user=?").get(user) as
+      { user: string; bot: string; qq: string; version: string; enabled: number; since: number } | undefined;
+  }
+
+  issue(user: string, now: number) {
+    const code = "DLUT-" + randomBytes(8).toString("hex").toUpperCase();
+    this.db.prepare("INSERT OR REPLACE INTO codes(user,digest,expires) VALUES(?,?,?)")
+      .run(user, createHash("sha256").update(code).digest("hex"), now + 300_000);
+    return code;
+  }
+
+  identify(bot: string, qq: string, code: string, now: number) {
+    return !!this.db.prepare("UPDATE codes SET bot=?,qq=?,digest=NULL WHERE digest=? AND expires>?")
+      .run(bot, qq, createHash("sha256").update(code).digest("hex"), now).changes;
+  }
+
+  confirm(user: string, qq: string, now: number) {
+    return this.transaction(() => {
+      const inserted = this.db.prepare(`INSERT OR IGNORE INTO bindings
+        SELECT user,bot,qq,?,1,? FROM codes WHERE user=? AND qq=? AND expires>?`)
+        .run(crypto.randomUUID(), now, user, qq, now).changes;
+      if (inserted) this.db.prepare("DELETE FROM codes WHERE user=?").run(user);
+      return !!inserted;
+    });
+  }
+
+  unlink(user: string) {
+    this.transaction(() => {
+      for (const table of ["bindings","codes","queue","messages"]) {
+        this.db.prepare("DELETE FROM " + table + " WHERE user=?").run(user);
+      }
+      this.db.prepare("DELETE FROM proposals WHERE channel='qq' AND user=?").run(user);
+      this.clearSchool(user);
+    });
   }
 
   preferences(user: string, { level, major, preferences }: Profile) {

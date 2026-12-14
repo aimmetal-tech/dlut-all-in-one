@@ -196,7 +196,10 @@ invoke reject check
 printf 'LLM_API_KEY=mock-secret\nLLM_BASE_URL=https://example.invalid\nLLM_MODEL=deepseek-flash\nEMBEDDING_API_KEY=mock-vector-key\n' > "$fixture/agent.env"
 printf 'EMBEDDING_API_KEY=another-key\n' >> "$fixture/agent.env"
 invoke reject check
+printf 'LLM_API_KEY=mock-secret\nLLM_BASE_URL=https://example.invalid\nDLUT_QQ_TOKEN=mock-secret\n' > "$fixture/agent.env"
+invoke reject check
 printf 'LLM_API_KEY=mock-secret\nLLM_BASE_URL=https://example.invalid\nLLM_MODEL=deepseek-flash\nEMBEDDING_API_KEY=mock-vector-key\n' > "$fixture/agent.env"
+printf 'DLUT_QQ_TOKEN=mock-qq-token\n' >> "$fixture/agent.env"
 invoke ok "release $second"
 grep -Fq -- " --env-file $fixture/agent.env " "$fixture/log" || fail "未传入管理员的模型配置"
 if grep -Eq 'mock-secret|mock-vector-key' "$fixture/log" "$fixture/out"; then fail "模型密钥出现在参数或日志中"; fi

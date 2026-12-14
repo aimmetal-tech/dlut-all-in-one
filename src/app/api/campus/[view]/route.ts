@@ -9,6 +9,7 @@ import { getAffairs } from "@/lib/campus/affairs";
 import { getAffairsApps, getAffairsIcon, setAffairsFavorite } from "@/lib/campus/affairs-apps";
 import { getStudentProfile, peekStudentProfile } from "@/lib/campus/profile";
 import { getTimetable } from "@/lib/campus/timetable";
+import { pushStore } from "@/lib/agent/proactive/store";
 
 export const runtime = "nodejs";
 
@@ -41,10 +42,27 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
     const campus = campusAccess(jar, origin);
     const responseHeaders = view === "profile" ? { ...headers, "X-Account-Version": version } : headers;
     const refresh = req.headers.get("x-campus-refresh") === "1";
+    const push = process.env.DLUT_QQ_TOKEN && view === "profile" ? pushStore() : undefined;
+    const binding = push?.binding(access.user.id);
+    const remember = (number: string) => {
+      if (!push || !binding?.enabled || push.binding(access.user.id)?.version !== binding.version ||
+          session.version !== version || !access.active()) return;
+      const connection = campus.current();
+      if (!connection) return;
+      push.snapshot(access.user.id,number);
+      void getTimetable(connection,new URLSearchParams(),refresh).then(table => {
+        const current = push.binding(access.user.id);
+        if (current?.enabled && current.version === binding.version && session.version === version &&
+            campus.current() === connection && access.active()) push.snapshot(access.user.id,number,table);
+      }).catch(() => console.warn("主动助手未能更新课程快照"));
+    };
     if (view === "profile" && !refresh) {
       const existing = campus.current();
       const profile = existing && peekStudentProfile(existing);
-      if (profile) return Response.json(profile, { headers: responseHeaders });
+      if (profile) {
+        remember(profile.studentNumber);
+        return Response.json(profile, { headers: responseHeaders });
+      }
     }
     const school = await campus.connect();
     const checkSession = async () => {
@@ -70,7 +88,10 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
       throw cause;
     });
     await checkSession();
-    if ("studentNumber" in data) session.setProfile(jar, data);
+    if ("studentNumber" in data) {
+      session.setProfile(jar, data);
+      remember(data.studentNumber);
+    }
     if ("bytes" in data) {
       return new Response(data.bytes, { headers: { ...headers, "Content-Type": data.type, "X-Content-Type-Options": "nosniff" } });
     }

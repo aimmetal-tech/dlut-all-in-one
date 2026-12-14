@@ -4,6 +4,9 @@ import { noticeIndex, pollInterval, type NoticeIndex } from "./index.ts";
 import { getFeeds, getNoticeArchive } from "./server.ts";
 import { bgeM3 } from "./embedding.ts";
 import { searchWorker } from "../agent/worker-client.ts";
+import { createModel, modelConfig } from "../agent/model.ts";
+import { processEvents } from "../agent/proactive/delivery.ts";
+import { pushStore } from "../agent/proactive/store.ts";
 
 function plainText(node: NoticeNode): string {
   if (typeof node === "string") return node.replace(/\s+/g, " ");
@@ -74,6 +77,7 @@ export function createNoticeSync(index: NoticeIndex, readers = { getFeeds, getNo
 const local = globalThis as typeof globalThis & {
   dlutNoticeTimer?: NodeJS.Timeout;
   dlutNoticeTask?: Promise<void>;
+  dlutPushTask?: Promise<void>;
 };
 export function startNoticeSync() {
   if (local.dlutNoticeTimer || local.dlutNoticeTask) return local.dlutNoticeTask;
@@ -85,6 +89,11 @@ export function startNoticeSync() {
       local.dlutNoticeTimer = setTimeout(run, pollInterval).unref();
     }).then(() => {
       if (bgeM3()) void searchWorker().run().catch(error => console.warn("向量同步线程失败", error.name));
+      const config = modelConfig();
+      if (config && process.env.DLUT_QQ_TOKEN && !local.dlutPushTask) {
+        local.dlutPushTask = processEvents(pushStore(), index, createModel(config))
+          .catch(() => console.warn("主动通知处理失败")).finally(() => { local.dlutPushTask = undefined; });
+      }
     }).catch(error => console.warn("公开通知索引同步失败", error)).finally(() => {
       if (local.dlutNoticeTask === task) local.dlutNoticeTask = undefined;
     });

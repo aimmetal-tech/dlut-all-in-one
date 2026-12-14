@@ -68,16 +68,19 @@ ssh -T -o StrictHostKeyChecking=yes -i <部署私钥路径> -p <SSH端口> deplo
 
 管理员在服务器上单独配置模型。已部署旧版受限入口的服务器，先按上节更新 `scripts/deploy.sh` 的已安装副本。模型密钥只保存在服务器，不写入仓库、Actions Secrets、镜像或发布包。
 
-在 root 的私有目录中准备 `/root/agent.env`，使用 LF 换行，直接填写值，不加引号或 `export`。用对应平台的密钥替换占位符。仅使用关键词检索时删除最后一行。
+在 root 的私有目录中准备 `/root/agent.env`，使用 LF 换行，直接填写值，不加引号或 `export`。用对应平台的密钥替换占位符。仅使用关键词检索时删除 `EMBEDDING_API_KEY` 行。
 
 ```dotenv
 LLM_API_KEY=<模型密钥>
 LLM_BASE_URL=https://api.deepseek.com/anthropic
 LLM_MODEL=deepseek-flash
 EMBEDDING_API_KEY=<硅基流动国内站独立密钥>
+DLUT_QQ_TOKEN=<工具箱和机器人共享的独立随机密钥>
 ```
 
 前两项必填。服务使用 Anthropic Messages 协议，基础地址可以带或不带末尾的 `/v1`。`LLM_MODEL` 省略时使用 `deepseek-flash`。
+
+不用 QQ 时删除 `DLUT_QQ_TOKEN` 行。启用前管理员须更新已安装的受限入口，在同机 nl_robot 配置相同的独立随机值并启用 `dlut_assistant` 插件。机器人通过宿主机 `127.0.0.1:3000/api/internal/qq/` 访问工具箱，反向代理应拒绝对外转发该路径。确认机器人已连接，再从账号管理生成绑定码、好友私聊发送、网页核对 QQ 并确认。停用时先暂停推送，再禁用插件。
 
 向量检索使用[硅基流动国内站](https://cloud.siliconflow.cn/account/ak)独立的 `EMBEDDING_API_KEY`，不能复用对话密钥。容器需能通过 HTTPS 访问 `api.siliconflow.cn`。应用固定调用 [BAAI/bge-m3](https://docs.siliconflow.cn/docs/api/embeddings-post)，无需部署 Ollama 或开放向量服务端口。不要添加额外的模型地址变量。**更新前先确认服务器上的受限入口已支持该变量**，旧版入口会在预检时拒绝它。按上文使用经审核的新版脚本安装，普通工作流不会替换服务器上的入口。
 

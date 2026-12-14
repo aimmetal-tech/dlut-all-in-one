@@ -29,14 +29,16 @@ check_agent_env() {
   # 不执行文件内容，也不允许覆盖容器启动参数或从宿主环境继承变量。
   awk -F= '
     /^$/ || /^#/ { next }
-    /^(LLM_(API_KEY|BASE_URL|MODEL)|EMBEDDING_API_KEY)=[^[:space:]]+$/ && !seen[$1]++ {
-      if ($1 == "LLM_API_KEY" || $1 == "EMBEDDING_API_KEY") keys[$1] = substr($0, length($1) + 2)
+    /^(LLM_(API_KEY|BASE_URL|MODEL)|EMBEDDING_API_KEY|DLUT_QQ_TOKEN)=[^[:space:]]+$/ && !seen[$1]++ {
+      keys[$1] = substr($0, length($1) + 2)
       next
     }
     { invalid = 1 }
     END { exit (invalid || !seen["LLM_API_KEY"] || !seen["LLM_BASE_URL"] ||
+                (seen["DLUT_QQ_TOKEN"] && (keys["DLUT_QQ_TOKEN"] == keys["LLM_API_KEY"] ||
+                  keys["DLUT_QQ_TOKEN"] == keys["EMBEDDING_API_KEY"])) ||
                 (seen["EMBEDDING_API_KEY"] && keys["EMBEDDING_API_KEY"] == keys["LLM_API_KEY"])) }
-  ' "$agent_env" || fail "agent.env 需包含 LLM_API_KEY 和 LLM_BASE_URL，可选 LLM_MODEL 和独立的 EMBEDDING_API_KEY，每项一行且不得重复"
+  ' "$agent_env" || fail "agent.env 需包含 LLM_API_KEY 和 LLM_BASE_URL，可选 LLM_MODEL 和独立的 EMBEDDING_API_KEY、DLUT_QQ_TOKEN，每项一行且不得重复"
   env_args+=(--env-file "$agent_env")
 }
 

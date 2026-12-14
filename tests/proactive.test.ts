@@ -10,8 +10,10 @@ import type { Model } from "../src/lib/agent/model.ts";
 import { PushStore } from "../src/lib/agent/proactive/store.ts";
 import { personalReason, followsNotice } from "../src/lib/agent/proactive/match.ts";
 import { manageFollow } from "../src/lib/agent/proactive/follow.ts";
+import { claim, processEvents, receipt } from "../src/lib/agent/proactive/delivery.ts";
 
 async function fixture(t: TestContext) {
+  t.mock.timers.enable({ apis:["Date"], now });
   const dir = await mkdtemp(join(tmpdir(), "proactive-"));
   const index = new NoticeIndex(dir);
   const store = new PushStore(dir);
@@ -28,6 +30,69 @@ const facts = { topic: "CSP", courses: [], audience: [], action: "报名", start
 const model: Model = async () => [{ type: "tool_use", name: "notice_facts", id: "1", input: facts }];
 
 const now = Date.parse("2026-12-14T12:00+08:00");
+const bot = "12345678", qq = "23456789";
+function bind(store: PushStore, user = "a", number = qq) {
+  const code = store.issue(user,now);
+  assert.ok(store.identify(bot,number,code,now));
+  assert.ok(!store.identify(bot,number,code,now));
+  assert.ok(!store.confirm(user,"456789",now));
+  return store.confirm(user,number,now);
+}
+
+test("一次性绑定、跨用户隔离、夜间合并、领取互斥和成功回执", async t => {
+  const {store,index} = await fixture(t);
+  assert.ok(bind(store));
+  assert.ok(!bind(store,"b"));
+  assert.ok(bind(store,"b","34567890"));
+  store.change("a","",{ text:"CSP 报名",once:true,until:"" },now);
+  store.change("a","",{ text:"CSP",once:false,until:"" },now);
+  index.merge([feed(1,"基线")],false);
+  index.merge([feed(2),feed(3,"CSP 报名第二轮")],false);
+  for (const id of [2,3]) index.save("campus/"+id,facts.deadline,[]);
+  const discovered = index.readyEvents(now)[0].discovered;
+  let calls = 0;
+  await processEvents(store,index,async args => { calls++; return model(args); },now);
+  assert.equal(calls,2);
+  assert.equal(claim(store,index,bot,now+10*3600000),undefined);
+  const morning = now+20*3600000;
+  const job = claim(store,index,bot,morning)!;
+  assert.equal(job.qq,qq);
+  assert.match(job.text,/2\. CSP/);
+  assert.equal(claim(store,index,bot,morning),undefined);
+  receipt(store,bot,job.id,"failed",null,morning);
+  assert.equal(claim(store,index,bot,morning+50),undefined);
+  const retry = claim(store,index,bot,morning+60000)!;
+  receipt(store,bot,retry.id,"sent","101",morning+61000);
+  assert.equal(store.follows("a",morning).length,1);
+  assert.equal(claim(store,index,bot,discovered+86400000),undefined);
+  store.unlink("a");
+  assert.equal(store.binding("a"),undefined);
+  assert.equal(store.follows("a",morning).length,1);
+  assert.equal(store.db.prepare("SELECT 1 FROM messages").get(),undefined);
+});
+
+test("结果未知不重发，撤稿、取消关注与离线超时在领取时过滤", async t => {
+  const {store,index} = await fixture(t);
+  bind(store);
+  store.change("a","",{ text:"CSP",once:true,until:"" },now);
+  index.merge([feed(1,"历史")],false);
+  for (const id of [2,3,4,5]) {
+    index.merge([feed(id,"CSP 报名 "+id)],false);
+    index.save("campus/"+id,facts.deadline,[]);
+    await processEvents(store,index,model,now);
+    if (id === 2) {
+      const job = claim(store,index,bot,now)!;
+      receipt(store,bot,job.id,"unknown",null,now);
+      assert.ok(store.follows("a",now)[0].once);
+    }
+    if (id === 3) index.merge([feed(1,"历史")],true);
+    if (id === 4) {
+      store.change("a",store.follows("a",now)[0].id);
+      store.change("a","",{ text:"CSP",once:true,until:"" },now);
+    }
+    assert.equal(claim(store,index,bot,id === 5 ? Date.now()+86400001 : now),undefined);
+  }
+});
 test("关注需同账号同端确认，支持一次、指定日期、学期与取消", async t => {
   const { store } = await fixture(t);
   const ask = (q: string) => manageFollow(store,"a","qq",q,now);
