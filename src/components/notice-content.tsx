@@ -4,7 +4,7 @@ import { createElement, useEffect, useState, type ReactNode } from "react";
 import { ArrowRightUpIcon, DownloadIcon, FileIcon } from "tdesign-icons-react";
 import type { NoticeArticle, NoticeNode } from "@/lib/notices/article";
 import { isSoftware, sourceLabel } from "@/lib/notices/feed";
-import { siteFetch } from "@/lib/site/navigation";
+import { loadArticle } from "@/lib/notices/client";
 import styles from "./notice-content.module.css";
 
 export function useNoticeArticle(path: string | null) {
@@ -13,7 +13,7 @@ export function useNoticeArticle(path: string | null) {
     if (!path) return;
     const controller = new AbortController();
     const { signal } = controller;
-    siteFetch("/api" + path, { signal }).then(res => res.ok ? res.json() : null)
+    loadArticle(path, signal)
       .then(data => { if (!signal.aborted) setArticle(data); })
       .catch(() => { if (!signal.aborted) setArticle(null); });
     return () => controller.abort();

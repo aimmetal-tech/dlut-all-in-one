@@ -1,5 +1,4 @@
 import { siteFetch } from "../site/navigation.ts";
-import type { GroupCode } from "../notices/group-codes.ts";
 import { conflictMessage, type ChatEvent, type Conversation } from "./chat.ts";
 
 const endpoint = "/api/agent/chat";
@@ -54,9 +53,4 @@ export async function* sendQuestion(
   } finally {
     reader.releaseLock();
   }
-}
-
-export async function loadGroupCodes(path: string, signal: AbortSignal): Promise<GroupCode[]> {
-  const response = await siteFetch(`/api${path}?groups=1`, { signal });
-  return response.ok ? response.json() : [];
 }

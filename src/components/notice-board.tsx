@@ -1,6 +1,6 @@
 "use client";
 
-import { siteFetch } from "@/lib/site/navigation";
+import { loadArchive } from "@/lib/notices/client";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -71,7 +71,7 @@ export default function NoticeBoard({ feeds }: { feeds: Feed[] }) {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    siteFetch("/api/notices", { signal }).then(res => res.ok ? res.json() : null)
+    loadArchive(signal)
       .then(data => { if (!signal.aborted) setArchive(data); })
       .catch(() => { if (!signal.aborted) setArchive(null); });
     return () => controller.abort();

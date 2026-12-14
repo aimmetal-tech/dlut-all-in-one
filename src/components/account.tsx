@@ -6,6 +6,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { Avatar } from "tdesign-react/lib";
 import { ChevronRightIcon, LoginIcon, UserIcon } from "tdesign-icons-react";
 import { accountChannel, initialAccount, refreshAccount } from "@/lib/auth/account";
+import { loadNetwork } from "@/lib/campus/client";
 import { siteFetch } from "@/lib/site/navigation";
 
 const AccountContext = createContext({ ...initialAccount, webvpn: false });
@@ -25,8 +26,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       const { signal } = request;
       void refreshAccount(signal, setAccount, siteFetch, path !== "/login" && !(event instanceof MessageEvent));
       // 校内外探测与账号刷新并行，探测临时失败时沿用当前线路。
-      siteFetch("/api/network", { signal, cache: "no-store" })
-        .then(response => response.ok ? response.json() : null)
+      loadNetwork(signal)
         .then(result => { if (!signal.aborted && result) setWebvpn(result.webvpn); })
         .catch(() => undefined);
     }

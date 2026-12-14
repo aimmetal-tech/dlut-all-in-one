@@ -22,3 +22,8 @@ export async function toggleFavorite(
   const result = await response.json();
   return response.ok ? result : { error: result.error };
 }
+
+export async function loadNetwork(signal: AbortSignal): Promise<{ webvpn: boolean } | null> {
+  const response = await siteFetch("/api/network", { signal, cache: "no-store" });
+  return response.ok ? response.json() : null;
+}

@@ -10,6 +10,7 @@ export async function requestAuth(action?: AuthAction | "logout"): Promise<AuthS
     cache: "no-store",
   });
   if (response.status === 403) throw new Error("请从本机工具箱进入登录页面。");
+  if (!response.ok && post && action.action === "forget") throw new Error("无法删除凭据");
   return response.json();
 }
 

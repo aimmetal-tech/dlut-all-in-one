@@ -3,7 +3,8 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { Button } from "tdesign-react/lib";
 import type { SiteUser } from "@/lib/site/store";
-import { notifySiteChange, siteChannel, siteFetch } from "@/lib/site/navigation";
+import { signOut } from "@/lib/site/client";
+import { notifySiteChange, siteChannel } from "@/lib/site/navigation";
 
 const SiteContext = createContext<SiteUser | null>(null);
 
@@ -36,8 +37,7 @@ export function SiteLogout() {
   async function logout() {
     setBusy(true);
     try {
-      const response = await siteFetch("/api/site/session", { method: "DELETE" });
-      if (!response.ok) throw new Error();
+      await signOut();
       notifySiteChange();
       window.location.replace("/sign-in");
     } catch {

@@ -7,17 +7,10 @@ import {
   AddIcon, CheckIcon, ChevronRightIcon, CopyIcon, EducationIcon, RefreshIcon, UserIcon,
 } from "tdesign-icons-react";
 import { SiteLogout, useSiteUser } from "@/components/site-session";
-import { siteFetch } from "@/lib/site/navigation";
+import { updateInvites, type Invite, type InviteAction } from "@/lib/site/client";
+import { requestAuth } from "@/lib/auth/client";
 import { useSchoolStatus } from "@/components/account";
 import { notifyAccountChange } from "@/lib/auth/account";
-
-type Invite = {
-  id: string;
-  hint: string;
-  createdAt: number;
-  expiresAt: number;
-  state: "active" | "used" | "expired" | "revoked";
-};
 
 const states = { active: "可使用", used: "已使用", expired: "已过期", revoked: "已撤销" };
 const date = new Intl.DateTimeFormat("zh-CN", {
@@ -26,28 +19,24 @@ const date = new Intl.DateTimeFormat("zh-CN", {
 
 function InvitePanel() {
   const [invites, setInvites] = useState<Invite[]>();
-  const [busy, setBusy] = useState<"GET" | "POST" | "DELETE" | null>("GET");
+  const [busy, setBusy] = useState<InviteAction | null>("list");
   const [error, setError] = useState("");
   const [code, setCode] = useState("");
   const [copied, setCopied] = useState(false);
   const [selected, setSelected] = useState<Invite>();
 
-  async function update(method: "GET" | "POST" | "DELETE", id?: string, signal?: AbortSignal) {
-    setBusy(method);
+  async function update(action: InviteAction, id?: string, signal?: AbortSignal) {
+    setBusy(action);
     setError("");
     try {
-      const response = await siteFetch("/api/site/invites", {
-        method, signal, cache: "no-store",
-        ...(method !== "GET" && { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) }),
-      });
-      const result = await response.json();
+      const result = await updateInvites(action, id, signal);
       if (signal?.aborted) return;
-      if (!response.ok) {
+      if ("error" in result) {
         setError(result.error);
         return;
       }
       setInvites(result.invites);
-      if (method === "POST") {
+      if (result.code) {
         setCode(result.code);
         setCopied(false);
       }
@@ -64,7 +53,7 @@ function InvitePanel() {
   useEffect(() => {
     const request = new AbortController();
     queueMicrotask(() => {
-      if (!request.signal.aborted) void update("GET", undefined, request.signal);
+      if (!request.signal.aborted) void update("list", undefined, request.signal);
     });
     return () => request.abort();
   }, []);
@@ -84,9 +73,9 @@ function InvitePanel() {
         <h2 id="invite-title" className="section-title">邀请码</h2>
         <div className="flex gap-2">
           <Button tag="button" theme="default" variant="outline" shape="square" title="刷新列表"
-            aria-label="刷新邀请码" icon={<RefreshIcon size={16} />} disabled={!!busy} onClick={() => void update("GET")} />
+            aria-label="刷新邀请码" icon={<RefreshIcon size={16} />} disabled={!!busy} onClick={() => void update("list")} />
           <Button tag="button" theme="primary" icon={<AddIcon size={17} />} disabled={!!busy}
-            loading={busy === "POST"} onClick={() => void update("POST")}>生成邀请码</Button>
+            loading={busy === "issue"} onClick={() => void update("issue")}>生成邀请码</Button>
         </div>
       </div>
       {code && invites?.some(item => item.state === "active" && code.endsWith(item.hint)) && (
@@ -131,7 +120,7 @@ function InvitePanel() {
         confirmBtn={{ content: "确认撤销", theme: "danger", tag: "button", disabled: !!busy }}
         cancelBtn={{ content: "取消", tag: "button", disabled: !!busy }}
         onClose={() => { if (!busy) setSelected(undefined); }}
-        onConfirm={() => { if (selected && !busy) void update("DELETE", selected.id); }}>
+        onConfirm={() => { if (selected && !busy) void update("revoke", selected.id); }}>
         撤销后，尾号为 {selected?.hint} 的邀请码将立即失效，无法再用于注册。
       </Dialog>
     </section>
@@ -147,10 +136,7 @@ export default function AccountPanel() {
   async function forget() {
     setBusy(true);
     try {
-      const response = await siteFetch("/api/auth", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "forget" }),
-      });
-      if (!response.ok) throw new Error("无法删除凭据");
+      await requestAuth({ action: "forget" });
       setConfirm(false);
       notifyAccountChange();
     } catch {

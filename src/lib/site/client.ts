@@ -1,3 +1,4 @@
+import { siteFetch } from "./navigation.ts";
 import { hasInvite, inviteRequired, registrationPasswordError, usernameError } from "./credentials.ts";
 
 export async function signIn(mode: "login" | "register", form: FormData, request = fetch): Promise<string | undefined> {
@@ -21,4 +22,31 @@ export async function signIn(mode: "login" | "register", form: FormData, request
   });
   const result = await response.json();
   if (!response.ok || !result.ok) return result.error || "操作失败，请重试。";
+}
+
+export async function signOut() {
+  const response = await siteFetch("/api/site/session", { method: "DELETE" });
+  if (!response.ok) throw new Error("退出失败");
+}
+
+export type Invite = {
+  id: string;
+  hint: string;
+  createdAt: number;
+  expiresAt: number;
+  state: "active" | "used" | "expired" | "revoked";
+};
+
+export type InviteAction = "list" | "issue" | "revoke";
+
+export async function updateInvites(
+  action: InviteAction, id?: string, signal?: AbortSignal,
+): Promise<{ invites: Invite[]; code?: string } | { error: string }> {
+  const method = { list: "GET", issue: "POST", revoke: "DELETE" }[action];
+  const response = await siteFetch("/api/site/invites", {
+    method, signal, cache: "no-store",
+    ...(method !== "GET" && { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) }),
+  });
+  const result = await response.json();
+  return response.ok ? result : { error: result.error };
 }

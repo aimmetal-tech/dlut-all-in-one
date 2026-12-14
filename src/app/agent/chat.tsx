@@ -3,7 +3,7 @@
 import { createElement, useEffect, useRef, useState } from "react";
 import { Dialog, Loading } from "tdesign-react/lib";
 import { ArrowUpIcon, AttachIcon, ChatAddIcon, ChevronRightIcon, RefreshIcon, StopIcon } from "tdesign-icons-react";
-import { loadGroupCodes } from "@/lib/agent/client";
+import { loadGroupCodes } from "@/lib/notices/client";
 import type { GroupCode } from "@/lib/notices/group-codes";
 import { noticeFromPath } from "@/lib/notices/feed";
 import { questionLimit, type Citation } from "@/lib/agent/chat";
