@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { CookieJar } from "tough-cookie";
+import type { StudentProfile } from "../campus/types.ts";
 import { AuthError, CasClient, login, service, type LoginFlow } from "./cas.ts";
 import { strEnc } from "./credentials.ts";
 import type { AuthAction, AuthStatus } from "./types.ts";
@@ -33,6 +34,7 @@ export class LocalSession {
   private loaded = false;
   private queue = Promise.resolve();
   private attemptedAt = -Infinity;
+  private profile?: StudentProfile;
   private request: typeof fetch;
 
   constructor(file: string, request: typeof fetch) {
@@ -86,6 +88,15 @@ export class LocalSession {
     return this.flow.stage === "saved" ? accountVersion(this.cas.jar) : undefined;
   }
 
+  // 仅用于重新打开页面时展示。过期连接的响应不能写入新登录。
+  setProfile(jar: CookieJar, profile: StudentProfile | undefined) {
+    if (this.flow.stage === "saved" && this.cas.jar === jar) this.profile = profile;
+  }
+
+  get currentProfile() {
+    return this.profile;
+  }
+
   // 仅在读取入口传入站点有效性检查。写入及在途请求的身份复核只读取本地状态。
   schoolSession(active?: () => boolean) {
     return this.runExclusive(async () => {
@@ -97,6 +108,7 @@ export class LocalSession {
   async clear() {
     await rm(this.file, { force: true });
     this.attemptedAt = -Infinity;
+    this.profile = undefined;
     this.flow = { stage: "idle" };
     this.cas.jar = new CookieJar();
     this.loaded = true;
@@ -120,6 +132,7 @@ export class LocalSession {
         await rm(temp, { force: true });
       }
     }
+    if (flow.stage !== "saved") this.profile = undefined;
     this.cas = client;
     this.flow = flow;
   }
@@ -139,7 +152,9 @@ export class LocalSession {
     const url = new URL(login);
     url.searchParams.set("service", service);
     const next = await client.authenticate(url.href);
-    if (active()) await this.save(next, client);
+    if (!active()) return;
+    await this.save(next, client);
+    if (!automatic) this.profile = undefined;
   }
 
   async submit(input: AuthAction, active = () => true) {

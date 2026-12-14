@@ -73,10 +73,12 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
       if (cause instanceof CampusError && (cause.status === 401 || cause.status === 403) &&
           connections.get(origin) === school && access.active()) {
         connections.delete(origin);
+        if (view === "profile") session.setProfile(jar, undefined);
       }
       throw cause;
     });
     await checkSession();
+    if ("studentNumber" in data) session.setProfile(jar, data);
     if ("bytes" in data) {
       return new Response(data.bytes, { headers: { ...headers, "Content-Type": data.type, "X-Content-Type-Options": "nosniff" } });
     }

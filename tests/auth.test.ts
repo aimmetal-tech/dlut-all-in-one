@@ -260,6 +260,38 @@ test("文件写入失败或缓存损坏不显示成功，仍可清除", async t 
 
 const school: typeof fetch = async url => String(url).startsWith(service) ? portal() : ticket();
 
+test("重开页面时返回当前登录的姓名学号，静默续期保留，换号、失效和退出清空，不落盘", async t => {
+  const file = await sessionPath(t);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  let expired = false;
+  const a = api(file, async (url, init) => expired ? first() : school(url, init));
+  const profile = { name: "测试同学", studentNumber: "00123" };
+  const snapshot = async () => (await a.call()).json();
+  await a.status(start);
+  const old = (await a.session.schoolSession())!;
+  a.session.setProfile(old, profile);
+  assert.deepEqual(await snapshot(), { stage: "saved", profile });
+  t.mock.timers.tick(7_200_000);
+  assert.deepEqual(await snapshot(), { stage: "saved", profile });
+  const renewed = (await a.session.schoolSession())!;
+  assert.notEqual(renewed, old);
+  assert.doesNotMatch(await readFile(file, "utf8"), /测试同学|studentNumber|00123/);
+  a.session.setProfile(old, undefined);
+  assert.deepEqual(await snapshot(), { stage: "saved", profile });
+  a.session.setProfile(renewed, undefined);
+  assert.deepEqual(await snapshot(), { stage: "saved" });
+  a.session.setProfile(renewed, profile);
+  await a.status("logout");
+  assert.deepEqual(await snapshot(), { stage: "idle" });
+  await a.status(start);
+  a.session.setProfile(renewed, profile);
+  assert.deepEqual(await snapshot(), { stage: "saved" });
+  a.session.setProfile((await a.session.schoolSession())!, profile);
+  expired = true;
+  t.mock.timers.tick(7_200_000);
+  assert.deepEqual(await snapshot(), { stage: "credentials" });
+});
+
 test("旧表单的保存选项无效，只保留学校会话，不再提供密码托管操作", async t => {
   const file = await sessionPath(t);
   const a = api(file, async (url, init) => String(url).startsWith(service) ? portal() : init?.body ? ticket() : first());

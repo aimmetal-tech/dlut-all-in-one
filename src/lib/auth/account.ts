@@ -55,21 +55,26 @@ export async function refreshAccount(
   try {
     const auth = await request("/api/auth", options);
     if (signal.aborted) return;
-    if (!auth.ok) {
-      update(previous => ({ ...([401, 403].includes(auth.status) ? initialAccount : previous), loading: false }));
+    const initialVersion = auth.headers.get("X-Account-Version");
+    const denied = auth.status === 401 || auth.status === 403;
+    if (denied || (!auth.ok && !initialVersion)) {
+      update(previous => ({ ...(denied ? initialAccount : previous), loading: false }));
       return;
     }
-    let status: AuthStatus = await auth.json();
-    let version = auth.headers.get("X-Account-Version");
+    // 续期暂时失败时，服务端仍会返回保留下来的登录版本和已核实的档案。
+    const { profile: known, ...current }: AuthStatus & { profile?: StudentProfile } = await auth.json();
     if (signal.aborted) return;
-    if (status.stage !== "saved") {
-      update(() => ({ ...initialAccount, status, loading: false }));
+    if (current.stage !== "saved" || !initialVersion) {
+      update(() => ({ ...initialAccount, status: current, loading: false }));
       return;
     }
-    update(previous => previous.status?.stage === "saved" && previous.version === version
-      ? { ...previous, status }
-      : { ...initialAccount, status, version });
+    update(previous => {
+      const profile = known ?? (previous.version === initialVersion ? previous.profile : null);
+      return { status: current, version: initialVersion, profile, loading: !profile };
+    });
 
+    let status = current;
+    let version: string | null = initialVersion;
     let response = await request("/api/campus/profile", options);
     const failed = response.headers.get("X-School-Recover");
     if (canRestore && !signal.aborted && response.status === 401 && failed) {

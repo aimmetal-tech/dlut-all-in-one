@@ -28,6 +28,23 @@ test("切回同一账号时所有中间状态都保留姓名和学号，刷新�
   assert.deepEqual(states.at(-1)?.profile, updated);
 });
 
+test("重开浏览器时先显示服务端当前登录的档案，教务返回后再更新", async () => {
+  const reopened = () => reply({ stage: "saved", profile: first });
+  const updated = { ...first, name: "示例甲（新）" };
+  const states = await refresh(initialAccount, reopened(), reply(updated));
+  assert.deepEqual(states, [saved, { ...saved, profile: updated }]);
+  for (const failure of [new TypeError("offline"), new Response(null, { status: 502 })]) {
+    const offline = await refresh(initialAccount, reopened(), failure);
+    assert.deepEqual(offline, [saved, saved]);
+  }
+  const unavailable = Response.json({ stage: "saved", profile: first, error: "暂时无法续期" },
+    { status: 502, headers: { "X-Account-Version": "a" } });
+  const failed = await refresh(initialAccount, unavailable, new TypeError("offline"));
+  assert.deepEqual(failed.at(-1)?.profile, first);
+  const rejected = await refresh(initialAccount, reopened(), new Response(null, { status: 403 }));
+  assert.equal(rejected.at(-1)?.profile, null);
+});
+
 test("登录检查或档案读取暂时失败保留旧资料，首次失败结束占位", async () => {
   for (const failure of [new TypeError("offline"), new Response(null, { status: 502 })]) {
     assert.deepEqual((await refresh(saved, failure)).at(-1), saved);
