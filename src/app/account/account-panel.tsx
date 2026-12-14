@@ -8,6 +8,8 @@ import {
 } from "tdesign-icons-react";
 import { SiteLogout, useSiteUser } from "@/components/site-session";
 import { siteFetch } from "@/lib/site/navigation";
+import { useSchoolStatus } from "@/components/account";
+import { notifyAccountChange } from "@/lib/auth/account";
 
 type Invite = {
   id: string;
@@ -138,6 +140,25 @@ function InvitePanel() {
 
 export default function AccountPanel() {
   const { username, admin } = useSiteUser();
+  const auto = useSchoolStatus()?.autoLogin;
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  async function forget() {
+    setBusy(true);
+    try {
+      const response = await siteFetch("/api/auth", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "forget" }),
+      });
+      if (!response.ok) throw new Error("无法删除凭据");
+      setConfirm(false);
+      notifyAccountChange();
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <div className="mx-auto max-w-[820px] space-y-4 sm:space-y-5">
       <h1 className="section-title">工具箱账号</h1>
@@ -156,6 +177,20 @@ export default function AccountPanel() {
           <EducationIcon className="text-brand" size={20} aria-hidden />大工统一登录
           <ChevronRightIcon className="ml-auto text-muted" size={17} aria-hidden />
         </Link>
+        {auto && (
+          <div className="flex flex-wrap items-center gap-3 border-t border-line py-4 text-sm">
+            <span>大工自动登录</span>
+            <span className="text-muted">{{ on: "已开启", paused: "已暂停", unavailable: "凭据不可用", off: "未开启" }[auto]}</span>
+            {auto !== "off" && <Button className="ml-auto" variant="text" theme="danger" size="small"
+              onClick={() => { setFailed(false); setConfirm(true); }}>删除已存凭据</Button>}
+          </div>
+        )}
+        <Dialog visible={confirm} header="关闭大工自动登录？" theme="warning" width="min(400px, calc(100vw - 32px))"
+          confirmOnEnter={false} confirmLoading={busy} confirmBtn={{ content: "关闭并删除", theme: "danger" }}
+          onClose={() => { if (!busy) setConfirm(false); }} onConfirm={() => void forget()}>
+          将删除服务器保存的大工账号和密码，保留当前学校会话。下次登录需重新输入密码。
+          {failed && <p role="alert" className="text-danger">删除失败，请重试。</p>}
+        </Dialog>
       </section>
       {admin && <InvitePanel />}
     </div>

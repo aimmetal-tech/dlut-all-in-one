@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { randomBytes } from "node:crypto";
 import { strEnc } from "../src/lib/auth/credentials.ts";
 import { createAuthHandler } from "../src/lib/auth/http.ts";
 import { LocalSession } from "../src/lib/auth/session.ts";
@@ -32,8 +33,8 @@ async function sessionPath(t: TestContext) {
   return join(directory, "session.json");
 }
 
-function api(file: string, fetcher: typeof fetch) {
-  const handle = createAuthHandler(new LocalSession(file, fetcher));
+function api(file: string, fetcher: typeof fetch, secret?: string) {
+  const handle = createAuthHandler(new LocalSession(file, fetcher, secret));
   const call = (payload?: object | "logout" | "captcha", headers?: Record<string, string>) => {
     const image = payload === "captcha";
     const post = payload && typeof payload === "object";
@@ -49,7 +50,7 @@ function api(file: string, fetcher: typeof fetch) {
     assert.equal(response.status, expected, JSON.stringify(json));
     assert.equal(response.headers.get("cache-control"), "no-store");
     assert.equal(response.headers.get("set-cookie"), null);
-    assert.ok(Object.keys(json).every(key => ["stage", "resendAt", "error"].includes(key)));
+    assert.ok(Object.keys(json).every(key => ["stage", "resendAt", "error", "autoLogin"].includes(key)));
     return json;
   };
   return { call, status };
@@ -255,4 +256,151 @@ test("文件写入失败或缓存损坏不显示成功，仍可清除", async t 
   await inaccessible.status();
   await writeFile(file, "block");
   assert.notEqual((await inaccessible.status(start, 500)).stage, "saved");
+});
+
+const remember = { ...credentials, remember: true };
+const resume = { action: "restore" };
+const key = randomBytes(32).toString("base64");
+const vault = (file: string) => join(dirname(file), "credentials.enc");
+const school: typeof fetch = async (url, init) => String(url).startsWith(service) ? portal() : init?.body ? ticket() : first();
+
+test("仅明确同意并完成验证后加密保存，密文绑定用户，关闭不影响现有会话", async t => {
+  const file = await sessionPath(t);
+  const a = api(file, school, key);
+  assert.equal((await a.status(start)).autoLogin, "off");
+  await a.status({ ...credentials, remember: "true" }, 400);
+  assert.equal((await a.status(credentials)).autoLogin, "off");
+  await assert.rejects(readFile(vault(file)), { code: "ENOENT" });
+  await a.status("logout");
+  await a.status(start);
+  assert.equal((await a.status(remember)).autoLogin, "on");
+  const data = await readFile(vault(file));
+  assert.doesNotMatch(data.toString(), /用户|😀|username|password/);
+  const other = await sessionPath(t);
+  await writeFile(vault(other), data);
+  assert.equal((await api(other, school, key).status(resume)).autoLogin, "unavailable");
+  for (const secret of [undefined, "bad", randomBytes(32).toString("base64")]) {
+    const wrong = api(file, async () => assert.fail("密钥不可用不自动登录"), secret);
+    assert.equal((await wrong.status(resume)).autoLogin, "unavailable");
+    assert.deepEqual(await readFile(vault(file)), data);
+  }
+  assert.deepEqual(await a.status({ action: "forget" }), { stage: "saved", autoLogin: "off" });
+  await assert.rejects(readFile(vault(file)), { code: "ENOENT" });
+});
+
+test("重启后按需恢复，失败版本合并一次登录，断网保留凭据，密码被拒后重启仍暂停", async t => {
+  const file = await sessionPath(t);
+  const a = api(file, school, key);
+  await a.status(start);
+  await a.status(remember);
+  await rm(file);
+  let attempts = 0;
+  let offline = true;
+  let failures = 0;
+  const b = api(file, async (url, init) => {
+    if (offline) {
+      failures++;
+      throw new TypeError("offline");
+    }
+    if (init?.body) {
+      const fields = new URLSearchParams(String(init.body));
+      assert.equal(fields.get("rsa"), strEnc("用户😀login-token", "1", "2", "3"));
+      if (++attempts === 3) return first();
+    }
+    return school(url, init);
+  }, key);
+  const failed = await Promise.all([b.status(resume, 502), b.status(resume, 502)]);
+  assert.equal(failed[0].autoLogin, "on");
+  assert.equal(failures, 1);
+  offline = false;
+  const [one, two] = await Promise.all([b.call(resume), b.call(resume)]);
+  const version = one.headers.get("X-Account-Version");
+  assert.ok(version);
+  assert.equal(two.headers.get("X-Account-Version"), version);
+  assert.equal(attempts, 1);
+  const retry = { ...resume, version };
+  const [fresh, same] = await Promise.all([b.call(retry), b.call(retry)]);
+  const current = fresh.headers.get("X-Account-Version");
+  assert.ok(current && current !== version);
+  assert.equal(current, same.headers.get("X-Account-Version"));
+  assert.equal(attempts, 2);
+  assert.equal((await b.status({ ...resume, version: current }, 400)).autoLogin, "paused");
+  const c = api(file, async () => assert.fail("拒绝后不能再次提交密码"), key);
+  assert.equal((await c.status(resume)).autoLogin, "paused");
+  await c.status("logout");
+  await assert.rejects(readFile(vault(file)), { code: "ENOENT" });
+});
+
+test("短信和设备验证前不落盘，自动登录遇到挑战时停止，取消后暂停", async t => {
+  const file = await sessionPath(t);
+  let sent = 0;
+  const challengeLogin: typeof fetch = async (url, init) => {
+    if (String(url).startsWith(service)) return portal();
+    if (!init?.body) return first();
+    sent++;
+    const data = new URLSearchParams(String(init.body));
+    if (data.has("rsa")) return new Response(sms);
+    if (data.has("PM1")) return new Response(device);
+    return ticket();
+  };
+  const a = api(file, challengeLogin, key);
+  await a.status(start);
+  assert.equal((await a.status(remember)).stage, "sms");
+  assert.equal((await a.status({ action: "sms", code: "123456" })).stage, "device");
+  await assert.rejects(readFile(vault(file)), { code: "ENOENT" });
+  assert.equal((await a.status({ action: "device", trust: false })).autoLogin, "on");
+  await rm(file);
+  const b = api(file, challengeLogin, key);
+  assert.equal((await b.status(resume)).stage, "sms");
+  assert.equal((await b.status(resume)).stage, "sms");
+  assert.equal(sent, 4);
+  assert.equal((await b.status({ action: "cancel" })).autoLogin, "paused");
+  await b.status(resume);
+  assert.equal(sent, 4);
+  await b.status(start);
+  await b.status({ ...credentials, username: "other" });
+  await assert.rejects(readFile(vault(file)), { code: "ENOENT" });
+});
+
+test("验证中重启、取消或超时不会保存待确认密码", async t => {
+  const fixture: typeof fetch = async (url, init) => String(init?.body).includes("rsa=") ? new Response(device) : school(url, init);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const mode of ["cancel", "restart", "timeout"]) {
+    const file = await sessionPath(t);
+    const a = api(file, fixture, key);
+    await a.status(start);
+    await a.status(remember);
+    if (mode === "cancel") await a.status({ action: "cancel" });
+    else {
+      if (mode === "timeout") t.mock.timers.tick(601000);
+      const b = mode === "restart" ? api(file, fixture, key) : a;
+      assert.equal((await b.status({ action: "device", trust: false })).autoLogin, "off");
+    }
+    await assert.rejects(readFile(vault(file)), { code: "ENOENT" });
+  }
+});
+
+test("统一认证仍可取票时不提交密码，工具箱中途退出时丢弃迟到的恢复结果", async t => {
+  const file = await sessionPath(t);
+  const a = api(file, school, key);
+  await a.status(start);
+  await a.status(remember);
+  const saved = await readFile(vault(file));
+  await rm(file);
+  let active = true;
+  const b = new LocalSession(file, async (url, init) => {
+    assert.equal(init?.body, undefined);
+    if (String(url).startsWith(service)) {
+      active = false;
+      return portal();
+    }
+    return ticket();
+  }, key);
+  await b.restore();
+  await b.submit({ action: "restore" }, () => active);
+  assert.equal(await b.schoolSession(), null);
+  await assert.rejects(readFile(file), { code: "ENOENT" });
+  assert.deepEqual(await readFile(vault(file)), saved);
+  await b.submit({ action: "restore" });
+  assert.ok(await b.schoolSession());
 });

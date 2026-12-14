@@ -13,7 +13,8 @@ previous=$app-previous
 repo=aimmetal-tech/dlut-all-in-one
 trusted_root=/etc/dlut-deploy/trusted-root.jsonl
 agent_env=/etc/dlut-deploy/agent.env
-agent_args=()
+campus_env=/etc/dlut-deploy/campus.env
+env_args=()
 work=
 candidate=
 new_image=
@@ -37,7 +38,18 @@ check_agent_env() {
     END { exit (invalid || !seen["LLM_API_KEY"] || !seen["LLM_BASE_URL"] ||
                 (seen["EMBEDDING_API_KEY"] && keys["EMBEDDING_API_KEY"] == keys["LLM_API_KEY"])) }
   ' "$agent_env" || fail "agent.env 需包含 LLM_API_KEY 和 LLM_BASE_URL，可选 LLM_MODEL 和独立的 EMBEDDING_API_KEY，每项一行且不得重复"
-  agent_args=(--env-file "$agent_env")
+  env_args+=(--env-file "$agent_env")
+}
+
+check_campus_env() {
+  [[ -e $campus_env || -L $campus_env ]] || return 0
+  [[ -f $campus_env && ! -L $campus_env && -r $campus_env && $(stat -c %u:%a "$campus_env") =~ ^0:[46]40$ ]] ||
+    fail "campus.env 必须由 root 管理，权限为 0640 或 0440，且 deploy 可读"
+  awk '
+    /^CAMPUS_CREDENTIAL_KEY=[A-Za-z0-9+/]+[AEIMQUYcgkosw048]=$/ && length($0) == 66 { valid++ }
+    END { exit (NR != 1 || valid != 1) }
+  ' "$campus_env" || fail "campus.env 仅允许一行 CAMPUS_CREDENTIAL_KEY，值为 32 字节的 Base64 编码"
+  env_args+=(--env-file "$campus_env")
 }
 
 preflight() {
@@ -46,6 +58,7 @@ preflight() {
   [[ -S $XDG_RUNTIME_DIR/docker.sock && -O $XDG_RUNTIME_DIR/docker.sock ]] || fail "未找到本人的 Rootless Docker 套接字"
   [[ -s $trusted_root && ! -w $trusted_root ]] || fail "缺少管理员维护的可信根"
   check_agent_env
+  check_campus_env
   local tool platform security
   for tool in docker gh systemctl loginctl flock ss curl timeout; do
     command -v "$tool" >/dev/null || fail "缺少依赖 $tool"
@@ -146,7 +159,7 @@ release() {
   candidate=$(docker create --label "dlut.service=$app" --restart=unless-stopped \
     --publish 127.0.0.1:3000:3000 --user node --cap-drop=ALL \
     --security-opt=no-new-privileges --mount "type=volume,src=$app-data,dst=/home/node/.local/share/DLUT-DevZone-AIO" \
-    "${agent_args[@]}" "$image")
+    "${env_args[@]}" "$image")
   if grep -Fxq "$app" <<<"$containers"; then
     if grep -Fxq "$previous" <<<"$containers"; then
       retired_image=$(docker container inspect -f '{{.Config.Image}}' "$previous")

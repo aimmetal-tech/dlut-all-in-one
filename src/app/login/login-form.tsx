@@ -3,8 +3,8 @@
 import { siteFetch } from "@/lib/site/navigation";
 import Image from "next/image";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Button, Checkbox, Input, type InputRef } from "tdesign-react/lib";
-import { BrowseIcon, BrowseOffIcon, LockOnIcon, UserIcon } from "tdesign-icons-react";
+import { Button, Checkbox, Input, Tooltip, type InputRef } from "tdesign-react/lib";
+import { BrowseIcon, BrowseOffIcon, InfoCircleIcon, LockOnIcon, UserIcon } from "tdesign-icons-react";
 import type { AuthAction, AuthStatus } from "@/lib/auth/types";
 import { accountChannel } from "@/lib/auth/account";
 import { StudentIdentity } from "@/components/account";
@@ -108,7 +108,7 @@ export default function LoginForm({ home }: { home: string }) {
           setStatus(initial);
           return;
         }
-        const next = await requestAuth({ action: "start" });
+        const next = await requestAuth({ action: initial.autoLogin === "on" ? "restore" : "start" });
         if (current !== revision) return;
         if (next.stage === "saved") channel.postMessage(null);
         if (initial.stage === "expired" && next.stage === "credentials") {
@@ -140,7 +140,7 @@ export default function LoginForm({ home }: { home: string }) {
     setBusy(true);
     try {
       const result = await requestAuth(action);
-      const done = !result.error && (result.stage === "saved" || action === "logout");
+      const done = !result.error && (result.stage === "saved" || action === "logout" || action.action === "cancel");
       if (done || (stage === "saved" && result.stage !== "saved")) {
         changes.current?.postMessage(null);
       }
@@ -161,7 +161,8 @@ export default function LoginForm({ home }: { home: string }) {
     if (busy) return;
     const data = new FormData(event.currentTarget);
     if (stage === "credentials") {
-      void submit({ action: "credentials", username: String(data.get("username")), password: String(data.get("password")) });
+      void submit({ action: "credentials", username: String(data.get("username")), password: String(data.get("password")),
+        remember: data.has("remember") });
       setPassword("");
       setVisible(false);
     } else if (stage === "sms") {
@@ -187,7 +188,7 @@ export default function LoginForm({ home }: { home: string }) {
         </svg>
         <h1 className="text-[22px] leading-8 font-semibold text-ink">{title}</h1>
         {stage === "credentials" && <p className="mt-2 text-sm text-muted">使用大连理工大学统一身份认证账号</p>}
-        {stage === "saved" && <p className="mt-2 text-sm text-muted">退出后将清除当前工具箱账号保存的学校会话。</p>}
+        {stage === "saved" && <p className="mt-2 text-sm text-muted">退出后将清除学校会话和已保存的大工账号密码。</p>}
       </div>
       <form method="post" onSubmit={onSubmit} className="flex flex-col gap-5" aria-busy={busy}>
         {stage === "credentials" && (
@@ -210,6 +211,19 @@ export default function LoginForm({ home }: { home: string }) {
             </div>
           </>
         )}
+        {stage === "credentials" && status.autoLogin && status.autoLogin !== "unavailable" && (
+          <div className="flex items-center gap-1">
+            <Checkbox name="remember" disabled={busy}>保存账号密码并自动登录</Checkbox>
+            <Tooltip trigger="click" content="工具箱服务器会加密保存大工账号和密码，登录时可解密使用。退出工具箱后仍保留，可在账号管理中删除。">
+              <button type="button" className="p-1 text-muted" aria-label="了解服务器如何保存和使用密码">
+                <InfoCircleIcon size={16} aria-hidden />
+              </button>
+            </Tooltip>
+          </div>
+        )}
+        {status.autoLogin === "unavailable" && <p role="status" className="text-sm text-muted">已保存的凭据无法解密，可手动登录。</p>}
+        {status.autoLogin === "paused" && !error && stage === "credentials" &&
+          <p role="status" className="text-sm text-muted">自动登录已暂停，请重新登录并选择是否保存密码。</p>}
         {stage === "sms" && (
           <SmsFields resendAt={status.resendAt ?? 0} busy={busy} sms={sms} setSms={setSms}
             send={code => void submit({ action: "sendSMS", code })} />
@@ -222,8 +236,8 @@ export default function LoginForm({ home }: { home: string }) {
           </Button>
           {(stage === "saved" || stage === "sms" || stage === "device" || (stage === "idle" && error)) && (
             <Button tag="button" block type="button" variant="text" theme={stage === "saved" ? "danger" : "default"}
-              disabled={busy} onClick={() => void submit("logout")}>
-              {stage === "saved" ? "退出大工账号" : stage === "idle" ? "清除学校会话" : "取消本次验证"}
+              disabled={busy} onClick={() => void submit(stage === "sms" || stage === "device" ? { action: "cancel" } : "logout")}>
+              {stage === "saved" ? "退出大工账号" : stage === "idle" ? "清除学校会话和已存凭据" : "取消本次验证"}
             </Button>
           )}
         </div>

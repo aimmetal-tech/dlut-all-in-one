@@ -110,15 +110,16 @@ invoke() {
     source scripts/deploy.sh
     export XDG_RUNTIME_DIR="$fixture/run" SSH_ORIGINAL_COMMAND="$requested"
     agent_env="$fixture/agent.env"
+    campus_env="$fixture/campus.env"
     # 临时文件由测试用户创建，只模拟所有者，权限仍取自文件。
     stat() {
-      if [[ $2 == %u:%a && $3 == "$agent_env" ]]; then
-        command stat -c "${agent_owner:-0}:%a" "$agent_env"
+      if [[ $2 == %u:%a && ( $3 == "$agent_env" || $3 == "$campus_env" ) ]]; then
+        command stat -c "${agent_owner:-0}:%a" "$3"
       else
         command stat "$@"
       fi
     }
-    preflight() { check_agent_env; echo linux/amd64; }
+    preflight() { check_agent_env; check_campus_env; echo linux/amd64; }
     main
   ) < "$fixture/packet" > "$fixture/out" 2>&1
   rc=$?
@@ -177,6 +178,19 @@ invoke ok "release $first"
 if grep -Fq -- '--env-file' "$fixture/log"; then fail "无模型配置时仍传入环境文件"; fi
 
 packet "$second"
+campus_key=$(printf 'x%.0s' {1..32} | base64)
+printf 'CAMPUS_CREDENTIAL_KEY=invalid\n' > "$fixture/campus.env"
+chmod 640 "$fixture/campus.env"
+invoke reject check
+printf 'CAMPUS_CREDENTIAL_KEY=%s\n' "$campus_key" > "$fixture/campus.env"
+invoke ok check
+agent_owner=1000 invoke reject check
+chmod 644 "$fixture/campus.env"
+invoke reject check
+chmod 640 "$fixture/campus.env"
+printf 'NODE_OPTIONS=unexpected\n' >> "$fixture/campus.env"
+invoke reject check
+printf 'CAMPUS_CREDENTIAL_KEY=%s\n' "$campus_key" > "$fixture/campus.env"
 printf 'LLM_API_KEY=mock-secret\n' > "$fixture/agent.env"
 chmod 640 "$fixture/agent.env"
 invoke reject check
@@ -199,6 +213,8 @@ invoke reject check
 printf 'LLM_API_KEY=mock-secret\nLLM_BASE_URL=https://example.invalid\nLLM_MODEL=deepseek-flash\nEMBEDDING_API_KEY=mock-vector-key\n' > "$fixture/agent.env"
 invoke ok "release $second"
 grep -Fq -- " --env-file $fixture/agent.env " "$fixture/log" || fail "未传入管理员的模型配置"
+grep -Fq -- " --env-file $fixture/campus.env " "$fixture/log" || fail "未传入校园凭据配置"
+if grep -Fq "$campus_key" "$fixture/log" "$fixture/out"; then fail "校园密钥出现在参数或日志中"; fi
 if grep -Eq 'mock-secret|mock-vector-key' "$fixture/log" "$fixture/out"; then fail "模型密钥出现在参数或日志中"; fi
 [[ $(<"$fixture/running") == "$second" && $(<"$fixture/names/$expected_app-previous") == "$first" ]] ||
   fail "正常发布没有保留上一版"

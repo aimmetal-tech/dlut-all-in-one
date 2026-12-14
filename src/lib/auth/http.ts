@@ -23,10 +23,15 @@ function validAction(data: unknown): data is AuthAction {
   if (!data || typeof data !== "object" || !("action" in data)) return false;
   switch (data.action) {
     case "start":
+    case "forget":
+    case "cancel":
       return true;
+    case "restore":
+      return !("version" in data) || typeof data.version === "string";
     case "credentials":
       return "username" in data && typeof data.username === "string" && !!data.username.trim()
-        && "password" in data && typeof data.password === "string" && data.password.length > 0;
+        && "password" in data && typeof data.password === "string" && data.password.length > 0
+        && (!("remember" in data) || typeof data.remember === "boolean");
     case "sendSMS":
     case "sms":
       return "code" in data && typeof data.code === "string" && !!data.code.trim();
@@ -41,15 +46,25 @@ type AccessCheck = () => Response | undefined;
 
 export function createAuthHandler(session: LocalSession) {
   let queue = Promise.resolve();
+  let sequence = 0;
+  let recovery: { through: number; version?: string; response: Response } | undefined;
 
-  async function run(req: Request, image: boolean, check?: AccessCheck) {
+  async function run(req: Request, image: boolean, order: number, check?: AccessCheck) {
+    let restoring: Extract<AuthAction, { action: "restore" }> | undefined;
     const json = (code: number, error?: string) => {
       const headers = new Headers(noStore);
       if (session.version) headers.set("X-Account-Version", session.version);
-      return Response.json({ ...session.status(), error }, { status: code, headers });
+      const response = Response.json({ ...session.status(), error }, { status: code, headers });
+      // 已排队的同版本请求复用结果，包括断网和认证失败，避免批量重试。
+      if (restoring && order < sequence && !check?.()) {
+        recovery = { through: sequence, version: restoring.version, response: response.clone() };
+      }
+      return response;
     };
     try {
       if (req.method === "DELETE") {
+        recovery = undefined;
+        await session.forget();
         await session.clear();
         return json(200);
       }
@@ -66,7 +81,12 @@ export function createAuthHandler(session: LocalSession) {
         if (!validAction(input)) return json(400, "请检查登录信息是否完整。");
         const denied = check?.();
         if (denied) return denied;
-        await session.submit(input);
+        if (input.action === "restore") {
+          if (recovery && order <= recovery.through && recovery.version === input.version) return recovery.response.clone();
+          restoring = input;
+        }
+        recovery = undefined;
+        await session.submit(input, () => !check?.());
       }
       return json(200);
     } catch (error) {
@@ -82,7 +102,8 @@ export function createAuthHandler(session: LocalSession) {
   return function handleAuth(req: Request, image = false, check?: AccessCheck) {
     if (!permitted(req)) return new Response(null, { status: 403, headers: noStore });
     // 排队期间可能已退出工具箱，取出请求时复核，避免旧请求修改学校会话。
-    const operation = queue.then(() => check?.() ?? run(req, image, check))
+    const order = ++sequence;
+    const operation = queue.then(() => check?.() ?? run(req, image, order, check))
       .then(response => check?.() ?? response);
     queue = operation.then(() => undefined, () => undefined);
     return operation;

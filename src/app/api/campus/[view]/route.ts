@@ -19,7 +19,15 @@ const headers = { "Cache-Control": "private, no-store", "Cross-Origin-Resource-P
 async function handle(req: Request, { params }: { params: Promise<{ view: string }> }) {
   const access = siteAccess(req);
   if (access instanceof Response) return access;
-  const error = (message: string, status: number) => Response.json({ error: message }, { status, headers });
+  const { session } = schoolAccount(access.user.id);
+  let version: string | undefined;
+  const error = (message: string, status: number) => {
+    const response = Response.json({ error: message }, { status, headers });
+    if (req.method === "GET" && status === 401 && session.version === version && session.status().autoLogin === "on") {
+      response.headers.set("X-School-Recover", version ?? "missing");
+    }
+    return response;
+  };
   const { view } = await params;
   const studentAffairs = ["affairs", "affairs-apps", "affairs-icon"].includes(view);
   if (!studentAffairs && !["courses", "course-table", "program", "profile"].includes(view)) return error("未知服务。", 404);
@@ -28,8 +36,8 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
   if (write && !req.headers.get("content-type")?.startsWith("application/json")) return error("请求格式错误。", 415);
   const origin = studentAffairs ? affairs : teaching;
   try {
-    const { session } = schoolAccount(access.user.id);
     const jar = await session.schoolSession();
+    version = session.version;
     if (!access.active()) return siteUnauthorized();
     if (!jar) return error("请先使用大工统一身份认证登录。", 401);
     const connections = sessions.get(jar) ?? new Map<string, SchoolConnection>();

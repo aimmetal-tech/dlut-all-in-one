@@ -76,7 +76,7 @@ test("认证队列按用户隔离，站点已退出时拒绝本次响应及排�
   assert.equal((await first).status, 401);
   assert.equal((await queued).status, 401);
   assert.equal((await get(id).auth(request("GET"))).status, 200);
-  assert.equal(get(id).session.status().stage, "saved");
+  assert.equal(get(id).session.status().stage, "idle");
 });
 
 test("同一用户的门禁写入复核发起请求的站点登录，仅读取有效浏览器的状态", async () => {

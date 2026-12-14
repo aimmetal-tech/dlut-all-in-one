@@ -18,22 +18,22 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const changes = new BroadcastChannel(accountChannel);
     let request: AbortController | undefined;
-    function sync() {
+    function sync(event?: Event) {
       request?.abort();
       if (document.hidden) return;
       request = new AbortController();
       const { signal } = request;
-      void refreshAccount(signal, setAccount, siteFetch);
+      void refreshAccount(signal, setAccount, siteFetch, path !== "/login" && !(event instanceof MessageEvent));
       // 校内外探测与账号刷新并行，探测临时失败时沿用当前线路。
       siteFetch("/api/network", { signal, cache: "no-store" })
         .then(response => response.ok ? response.json() : null)
         .then(result => { if (!signal.aborted && result) setWebvpn(result.webvpn); })
         .catch(() => undefined);
     }
-    changes.onmessage = () => {
+    changes.onmessage = event => {
       // 后台标签也要立即撤下旧账号，不能等到重新可见再清空。
       setAccount(initialAccount);
-      sync();
+      sync(event);
     };
     sync();
     document.addEventListener("visibilitychange", sync);
@@ -51,6 +51,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 
 export function useWebVpn() {
   return useContext(AccountContext).webvpn;
+}
+
+export function useSchoolStatus() {
+  return useContext(AccountContext).status;
 }
 
 export function StudentIdentity() {
@@ -79,7 +83,8 @@ export default function Account({ compact = false, onSelect }: { compact?: boole
   const stage = status?.stage;
   const saved = stage === "saved";
   const pending = stage === "sms" || stage === "device";
-  const label = !status || saved ? "大工账号管理" : pending ? "继续验证" : stage === "expired" ? "重新登录大工" : "大工统一登录";
+  const label = !status || saved ? "大工账号管理" : pending ? "继续验证" :
+    status.autoLogin === "paused" || stage === "expired" ? "重新登录大工" : "大工统一登录";
   const query = params.size ? `?${params}` : "";
   const href = path === "/" || path === "/login" ? "/login" + query : `/login?back=${encodeURIComponent(path + query)}`;
   return (

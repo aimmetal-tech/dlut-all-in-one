@@ -1,6 +1,7 @@
 "use client";
 
 import { siteFetch } from "@/lib/site/navigation";
+import { readSchool } from "@/lib/auth/account";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Loading } from "tdesign-react/lib";
@@ -36,10 +37,8 @@ export function useCampusData<T>() {
     async function load() {
       const refresh = sentRevision.current !== revision;
       sentRevision.current = revision;
-      const res = await siteFetch(`/api/campus${url}`, {
-        cache: "no-store", signal: controller.signal,
-        headers: refresh ? { "X-Campus-Refresh": "1" } : undefined,
-      });
+      const res = await readSchool(siteFetch, `/api/campus${url}`, controller.signal,
+        refresh ? { "X-Campus-Refresh": "1" } : undefined);
       const payload = await res.json();
       if (!controller.signal.aborted) {
         setResult(res.ok ? { url, revision, data: payload } : { url, revision, error: payload.error, status: res.status });

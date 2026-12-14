@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { initialAccount, refreshAccount, type AccountState } from "../src/lib/auth/account.ts";
+import { initialAccount, readSchool, refreshAccount, type AccountState } from "../src/lib/auth/account.ts";
 
 const first = { name: "示例甲", studentNumber: "001" };
 const second = { name: "示例乙", studentNumber: "002" };
@@ -79,4 +79,45 @@ test("中止的档案请求迟到时不能覆盖新账号", async () => {
   await pending;
   assert.deepEqual(current.profile, second);
   assert.equal(current.version, "b");
+});
+
+const denied = () => new Response(null, { status: 401, headers: { "X-School-Recover": "a" } });
+
+test("前台恢复过期记录和失效档案后采用新版本，二次验证停止读取", async () => {
+  const expired = Response.json({ stage: "expired", autoLogin: "on" });
+  assert.deepEqual((await refresh(saved, expired, auth("b"), reply(second, "b"))).at(-1)?.profile, second);
+  const restored = (await refresh(saved, auth(), denied(), auth("b"), reply(second, "b"))).at(-1);
+  assert.equal(restored?.version, "b");
+  assert.deepEqual(restored?.profile, second);
+  const sms = (await refresh(saved, auth(), denied(), Response.json({ stage: "sms", autoLogin: "on" }))).at(-1);
+  assert.equal(sms?.status?.stage, "sms");
+  assert.equal(sms?.profile, null);
+  const offline = (await refresh(saved, Response.json({ stage: "expired", autoLogin: "on" }), new Response(null, { status: 502 }))).at(-1);
+  assert.equal(offline?.status?.autoLogin, "on");
+  assert.equal(offline?.profile, null);
+  assert.equal(offline?.loading, false);
+});
+
+test("校园查询仅对可恢复的拒绝重读一次，工具箱过期和网络错误不提交密码", async () => {
+  for (const url of ["/api/doors", "/api/campus/course-table"]) {
+    const calls: string[] = [];
+    const result = await readSchool(async (path, options) => {
+      calls.push(String(path));
+      if (path !== "/api/auth") {
+        assert.equal(options?.method, undefined);
+        return denied();
+      }
+      assert.equal(options?.method, "POST");
+      assert.deepEqual(JSON.parse(String(options.body)), { action: "restore", version: "a" });
+      return auth("b");
+    }, url, new AbortController().signal);
+    assert.equal(result.status, 401);
+    assert.deepEqual(calls, [url, "/api/auth", url]);
+    for (const status of [401, 502]) {
+      await readSchool(async path => {
+        assert.equal(path, url);
+        return new Response(null, { status });
+      }, url, new AbortController().signal);
+    }
+  }
 });
