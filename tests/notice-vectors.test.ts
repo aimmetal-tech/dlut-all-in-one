@@ -196,6 +196,12 @@ test("同内容轮询不重建，增量同步只读变化的通知，撤稿和�
   assert.deepEqual(await index.syncVectors(client), { chunks: 3, embedded: 3 });
   const reader = new NoticeIndex(dir, { readOnly: true });
   const snapshot = reader.vectorSnapshot(dir, "v1");
+  assert.ok(snapshot);
+  const parts = snapshot.filter(p => p.article.key === "campus/1");
+  assert.equal(parts[0].article, parts[1].article);
+  assert.equal(snapshot[0].vector.buffer, snapshot[2].vector.buffer);
+  assert.equal(snapshot[1].vector.byteOffset, dimensions * 4);
+  assert.equal(snapshot[0].vector.buffer.byteLength, 3 * dimensions * 4);
   reader.search({ terms: ["选课"] });
   const engine = reader.searchStats;
   write(docs);

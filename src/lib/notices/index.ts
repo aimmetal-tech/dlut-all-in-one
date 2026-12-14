@@ -41,6 +41,7 @@ export class NoticeIndex {
   private readonly directory: string;
   private readonly versioned: boolean;
   private writer?: VectorStore;
+  private articles?: { version: number; missing: boolean; stale: boolean };
   private cache?: { version: number; engine: NoticeSearch };
   private vectors?: {
     directory: string;
@@ -158,12 +159,16 @@ export class NoticeIndex {
 
   status() {
     const feeds = this.db.prepare("SELECT * FROM feeds").all();
-    const articles = this.db.prepare(`SELECT max(fetched IS NULL) AS missing, max(stale) AS stale
-      FROM notices WHERE key NOT LIKE 'wechat/%'`).get()!;
+    const version = this.revision("state");
+    if (this.articles?.version !== version) {
+      const row = this.db.prepare(`SELECT max(fetched IS NULL) AS missing, max(stale) AS stale
+        FROM notices WHERE key NOT LIKE 'wechat/%'`).get()!;
+      this.articles = { version, missing: !!row.missing, stale: !!row.stale };
+    }
     return {
       partial: feeds.length < Object.keys(sources).length ||
-        feeds.some(f => f.archived === null || f.partial) || !!articles.missing,
-      stale: feeds.some(f => f.stale || Number(f.checked) < Date.now() - 2 * pollInterval) || !!articles.stale,
+        feeds.some(f => f.archived === null || f.partial) || this.articles.missing,
+      stale: feeds.some(f => f.stale || Number(f.checked) < Date.now() - 2 * pollInterval) || this.articles.stale,
     };
   }
 

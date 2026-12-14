@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { noticeRef, type Feed, type Notice, type Source } from "../src/lib/notices/feed.ts";
 import { NoticeIndex, pollInterval } from "../src/lib/notices/index.ts";
@@ -85,6 +86,50 @@ test("FTS 按需构建并合并连续变更，只读连接能看到新增、改�
   } finally {
     reader.close();
   }
+});
+
+test("正文状态按版本复用，栏目检查过期按当前时钟计算", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const { index, dir } = await fixture(t);
+  seedSoftware(index);
+  index.merge([{ source: "campus", status: "ok", notices: [wechat] }, courses], true);
+  const reader = new NoticeIndex(dir, { readOnly: true });
+  try {
+    assert.deepEqual(reader.status(), { partial: true, stale: false });
+    index.save("courses/3", "已收录", []);
+    assert.deepEqual(reader.status(), { partial: false, stale: false });
+    const version = reader.revision("state");
+    index.save("courses/3", "仅正文发生变化", []);
+    assert.equal(reader.revision("state"), version);
+    index.markStale("courses/3");
+    assert.equal(reader.status().stale, true);
+    index.save("courses/3", "恢复", []);
+    assert.equal(reader.status().stale, false);
+    t.mock.timers.tick(2 * pollInterval + 1);
+    assert.equal(reader.status().stale, true);
+  } finally {
+    reader.close();
+  }
+});
+
+test("旧版只读库无需迁移，后续可写启动补齐版本并保留正文", async t => {
+  const { index, dir, restart } = await fixture(t);
+  index.merge([courses], true);
+  index.save("courses/3", "初版", []);
+  const legacy = new DatabaseSync(join(dir, "notices.sqlite"));
+  legacy.exec(`DROP TRIGGER notice_revision_INSERT; DROP TRIGGER notice_revision_UPDATE;
+    DROP TRIGGER notice_revision_DELETE; DROP TABLE vector_changes; DROP TABLE notice_revision;`);
+  const reader = new NoticeIndex(dir, { readOnly: true });
+  const before = reader.revision("vectors");
+  assert.equal(legacy.prepare("SELECT 1 FROM sqlite_schema WHERE name='notice_revision'").get(), undefined);
+  legacy.close();
+  const writer = restart();
+  assert.equal(writer.read("courses/3")?.text, "初版");
+  writer.save("courses/3", "改版", []);
+  assert.notEqual(reader.revision("vectors"), before);
+  assert.equal(reader.read("courses/3")?.text, "改版");
+  assert.deepEqual(writer.vectorChanges(0), ["courses/3"]);
+  reader.close();
 });
 
 test("校园别名双向命中，扩展词遵循栏目与发布日限制，原始关键词排名不变", async t => {

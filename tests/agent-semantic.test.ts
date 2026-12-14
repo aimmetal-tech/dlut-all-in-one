@@ -54,6 +54,16 @@ test("语义路按每篇最高相似度保留原段，先过滤再截断，RRF �
   assert.equal(fuse(Array.from({ length: 20 }, (_, i) => keyword(i + 10)), hits, false, undefined).length, 20);
 });
 
+test("同篇多片只过滤一次，不复用上一轮的筛选结论", () => {
+  const a = article(1);
+  const passages = rows.slice(0, 2).map(p => ({ ...p, article: a }));
+  let checks = 0;
+  const filtered = nearest(passages, unit(1), { terms: ["通知"], accepts: () => ++checks === 1 });
+  assert.equal(checks, 1);
+  assert.equal(filtered[0].snippet, "最符合的原文段落");
+  assert.deepEqual(nearest(passages, unit(1), { terms: ["通知"], accepts: () => false }), []);
+});
+
 test("语义检索按软件学院或具体栏目过滤，其他来源不占候选位", () => {
   const entries = [...rows, ...(["ss-events", "ss-results"] as const).map(source => ({
     article: { ...article(5), source, key: source + "/5" }, text: "竞赛", vector: unit(0.8),

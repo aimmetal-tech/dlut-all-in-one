@@ -34,11 +34,30 @@ export function noticeVectors(index: Pick<NoticeIndex, "vectorSnapshot" | "revis
 // BGE-M3 在独立校准集上按 0.01 步长选择正负样本平衡准确率最高的阈值。
 export const similarityThreshold = 0.61;
 
+// 分片共用同一篇通知。仅在需要编号或人群过滤时准备文本，快照释放后不再持有正文。
+const normalizedArticles = new WeakMap<IndexedNotice, { compact: string; raw: string }>();
+function eligible(a: IndexedNotice, search: Search) {
+  if ((search.source && !matchesSource(a.source, search.source)) || (search.from && a.date < search.from)
+      || (search.to && a.date > search.to) || (search.scope?.strict && !search.scope.matches(a.title))) return false;
+  if (!search.accepts) return true;
+  let text = normalizedArticles.get(a);
+  if (!text) {
+    const raw = [a.title, a.text, ...a.attachments.map(f => f.name)].join("\n").normalize("NFKC").toLowerCase();
+    text = { compact: normalize(raw), raw };
+    normalizedArticles.set(a, text);
+  }
+  return search.accepts(a, text.compact, text.raw);
+}
+
 export function nearest(passages: Passage[], vector: Float32Array, search: Search, minScore = similarityThreshold) {
   const best = new Map<string, NoticeHit>();
+  let previous: IndexedNotice | undefined, include = false;
   for (const { article: a, text, vector: doc } of passages) {
-    if ((search.source && !matchesSource(a.source, search.source)) || (search.from && a.date < search.from)
-        || (search.to && a.date > search.to) || (search.scope?.strict && !search.scope.matches(a.title))) continue;
+    if (previous !== a) {
+      previous = a;
+      include = eligible(a, search);
+    }
+    if (!include) continue;
     let similarity = 0;
     for (let i = 0; i < dimensions; i++) similarity += vector[i] * doc[i];
     if (!(similarity >= minScore) || similarity <= (best.get(a.key)?.similarity ?? -1)) continue;
@@ -144,12 +163,7 @@ export function createHybridSearch(
       if (!passages?.length) throw new EmbeddingError("not-ready");
       // 云端编码期间可能发生改稿或撤稿，不把旧候选与新快照合并。
       if (revision !== backend.revision?.()) lexical = index.search(filtered);
-      const eligible = !filtered.accepts ? passages : passages.filter(({ article }) => {
-        const raw = [article.title, article.text, ...article.attachments.map(a => a.name)].join("\n")
-          .normalize("NFKC").toLowerCase();
-        return accepts(article, normalize(raw), raw);
-      });
-      const semantic = nearest(eligible, vector, filtered);
+      const semantic = nearest(passages, vector, filtered);
       return { results: fuse(lexical, semantic, latest, input.scope, input.terms.length > 1 ? topic : undefined),
         semantic: { status: semantic.length ? "ok" : "below-threshold", reused, ms: elapsed() } };
     } catch (error) {

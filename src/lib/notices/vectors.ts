@@ -109,17 +109,34 @@ export class VectorStore {
 
   // 只在通知、切分规则和模型版本均一致时使用整份向量索引。
   snapshot(index: Catalog, digest: string) {
-    const rows = this.db.prepare("SELECT * FROM chunks WHERE model_digest=?").all(digest) as Stored[];
-    const stored = new Map(rows.map(r => [`${r.notice_key}:${r.chunk_index}`, r]));
-    const result = [];
+    // 先按通知顺序确定位置。逐行复制 BLOB，避免整库二进制副本与新快照同时驻留。
+    const offsets = new Map<string, number>();
+    const expected: { article: IndexedNotice; hash: string; text: string }[] = [];
     for (const article of index.vectorDocuments()) {
+      offsets.set(article.key, expected.length);
       for (const c of chunks(article)) {
-        const row = stored.get(`${c.key}:${c.position}`);
-        if (!row || row.content_hash !== c.hash || row.vector.byteLength !== dimensions * 4) return;
-        result.push({ article, text: row.chunk_text, vector: new Float32Array(row.vector.slice().buffer) });
+        expected.push({ article, hash: c.hash, text: c.text });
       }
     }
-    return result;
+    const values = new Float32Array(expected.length * dimensions);
+    const bytes = new Uint8Array(values.buffer);
+    const stride = dimensions * Float32Array.BYTES_PER_ELEMENT;
+    let remaining = expected.length;
+    const rows = this.db.prepare("SELECT * FROM chunks WHERE model_digest=?").iterate(digest);
+    for (const row of rows as Iterable<Stored>) {
+      const start = offsets.get(row.notice_key);
+      if (start === undefined) continue;
+      const i = start + row.chunk_index;
+      const chunk = expected[i];
+      if (!chunk || chunk.article.key !== row.notice_key) continue;
+      if (row.content_hash !== chunk.hash || row.chunk_text !== chunk.text || row.vector.byteLength !== stride) return;
+      bytes.set(row.vector, i * stride);
+      remaining--;
+    }
+    if (remaining) return;
+    return expected.map(({ article, text }, i) => ({
+      article, text, vector: values.subarray(i * dimensions, (i + 1) * dimensions),
+    }));
   }
 }
 

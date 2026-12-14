@@ -86,7 +86,7 @@
 |       |   |-- assistant.ts     # 问答入口、Agentic 对照流程、同步状态及引用核对
 |       |   |-- rag.ts           # 传统 RAG 查询、原文组装、一次生成及无依据处理
 |       |   |-- retrieval.ts     # 共用检索入口、Agentic 工具、证据缺口及调试事件
-|       |   |-- semantic.ts      # 云端查询编码、本地相似度计算、RRF 融合和降级
+|       |   |-- semantic.ts      # 云端查询编码、按篇过滤、精确相似度、RRF 融合和降级
 |       |   `-- model.ts         # 服务端 Anthropic Messages 请求与流式解析
 |       |-- campus/              # 业务系统登录、开课和培养方案解析、学工公告及统计
 |       |   |-- client.ts        # 浏览器线路探测、校园查询与学工收藏请求
@@ -144,7 +144,7 @@
 |   |-- notices.test.ts          # 两站栏目映射、来源合并、分页地址与分栏缓存
 |   |-- notice-article.test.ts   # 正文解析、链接筛选与附件下载
 |   |-- notice-group-codes.test.ts # 合成群码、非群表单、图片去重与失败隔离
-|   |-- notice-index.test.ts     # BM25 排名、中文片段、标识、跨连接更新和同步恢复
+|   |-- notice-index.test.ts     # BM25 排名、跨连接更新、旧库迁移、状态缓存和同步恢复
 |   |-- notice-vectors.test.ts   # 分段、BGE-M3、续建、跨请求快照复用、并发失效和版本切换
 |   |-- agent-startup.test.ts    # 未运行启动钩子时首次问答触发通知同步
 |   |-- agent-conversation.test.ts # 账号隔离、重启恢复、重答和过期写入
@@ -205,6 +205,8 @@ TDesign 组件使用 `tdesign-react/lib`，React 19 适配在 `app-shell.tsx` �
 正文按自然段和表格行切分，目标 500 字、重叠约 60 字，附栏目、标题和附件名称。微信只编码标题。每批最多 8 段，按响应 index 还原顺序，校验模型、数量和维度，归一化为 1024 维 Float32 向量。每批单独提交到数据目录的 `notice-vectors-bge-m3.sqlite`。按编码版本、切分规则和内容哈希复用，下一次同步可续建并清理撤稿。托管服务不提供权重摘要，已知编码变化时更新 `embeddingVersion` 并复核阈值。保留旧 Qwen 的 `notice-vectors.sqlite`，两库互不读写。
 
 ## 智能助手
+
+向量快照以连续 Float32 缓冲区存储，分片共享通知及过滤文本。正文缺失与过期统计按收录状态版本缓存，每次读取栏目检查时间判断是否已超过 20 分钟。
 
 新回答和历史对话中的站内引用进入可视区时，通过 `GET /api/notices/[source]/[id]?groups=1` 按需提取群码。服务端只读取该篇正文中同源的图片，用 sharp 和 jsQR 在本地识别 QQ、飞书群邀请。结果与正文共用缓存生命周期。引用卡片直接显示原图及相邻群名，可点击放大。只提供群号时不生成图片。不访问二维码指向的地址，不把图片或解码内容发给模型，不在对话中持久化群码。
 
