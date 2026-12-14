@@ -17,6 +17,7 @@
 |   |-- PROJECT-STRUCTURE.md     # 重构后的页面、Hook、请求客户端和共享规则
 |   |-- AGENT-ACCURACY.md        # Agentic RAG 原始基线、固定问答集和计分口径
 |   |-- RAG-COMPARISON.md        # 传统与 Agentic RAG 配对评测及性能分析
+|   |-- RETRIEVAL-PERFORMANCE.md # 通知检索 V1 固定基线、离线容量与真实模型配对口径
 |   |-- DEPLOYMENT.md            # 服务器首次初始化、发布与回滚验收
 |   `-- RESOURCES.md             # 学校服务入口
 |-- scripts/
@@ -26,6 +27,9 @@
 |   |-- evaluate-semantic.mjs    # BGE-M3 阈值检查、混合检索对照和追问
 |   |-- answer-cases.mjs         # 60 道合成问题、原文依据、事实与附件评分规则
 |   |-- evaluate-answers.mjs     # 单独或交替回放两种流程，统计判分、首段与完成耗时
+|   |-- benchmark-samples.mjs    # 本机只读基线备份、双库摘要和学院补充题
+|   |-- benchmark-retrieval.mjs  # 隔离副本、扩容、配对运行及排名比对
+|   |-- benchmark-worker.mjs     # 按提交加载检索代码，统计资源、召回及回环 HTTP 延迟
 |   |-- replay-notices.mjs       # 真实模型回放、混合检索跟踪、调用次数及引用覆盖
 |   |-- setup-server.sh          # 管理员安装受限 SSH 入口与可信根
 |   |-- dispatch-deploy.sh       # GitHub Runner 通过固定主机密钥传送发布包
@@ -179,6 +183,8 @@ TDesign 组件使用 `tdesign-react/lib`，React 19 适配在 `app-shell.tsx` �
 `GET /api/notices/[source]/[id]` 按需获取公开正文，预览与详情共用 10 分钟缓存，最多保留 64 篇。只渲染允许的正文节点。下载时携带 `?file=附件编号`，只从本篇通知解析出的学校下载地址流式转发，不接受任意下载 URL，不缓存附件，不携带学校登录会话。若学校返回附件验证码页，下载接口只允许 303 到已核验的本附件地址，由用户在独立标签页完成验证。其他 HTML 错误页仍视为下载失败。
 
 ## 通知全文检索
+
+本机运行 `node scripts/benchmark-samples.mjs` 固定 V1 公开库，副本位于数据目录的 `benchmarks/baseline-v1/`。运行 `node scripts/benchmark-retrieval.mjs compare` 离线对照 V1 和当前代码。真实模型选项和样本校验见[性能评测](docs/RETRIEVAL-PERFORMANCE.md)。禁止在生产服务器回放或压测，不提交数据库和查询向量。
 
 配置 `LLM_API_KEY` 和 `LLM_BASE_URL` 后，Node 服务在后台同步上述八个公开栏目。数据目录下的 `notices.sqlite` 保存可重建的标题、发布日期、原文地址、正文纯文本及附件编号和名称。学院文章读取后以详情页完整标题建索引，后续列表同步保留完整标题。微信转发只收录标题、日期与链接。不读取大工会话，不索引附件内容。
 

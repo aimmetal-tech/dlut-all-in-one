@@ -86,6 +86,8 @@ course-search.tsx
 
 ## 验证入口
 
+- [检索性能评测](RETRIEVAL-PERFORMANCE.md) 固定公开 SQLite 双库，在本机隔离进程中对照指定提交与工作区代码。
+
 - [client-flows.test.ts](../tests/client-flows.test.ts) 覆盖聊天分片、冲突、断流和取消，认证阶段选择及门禁写入失败。
 - [campus.test.ts](../tests/campus.test.ts)、[affairs-apps.test.ts](../tests/affairs-apps.test.ts)、[timetable.test.ts](../tests/timetable.test.ts) 覆盖查询参数、刷新、学分、目录时段、收藏和排课状态。
 - [site-store.test.ts](../tests/site-store.test.ts) 和 [site-http.test.ts](../tests/site-http.test.ts) 覆盖注册边界、站点访问权限及邀请码核销。
