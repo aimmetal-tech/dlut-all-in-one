@@ -22,16 +22,28 @@ export async function processEvents(store: PushStore, index: NoticeIndex, model:
         const facts: Facts = event.facts ? JSON.parse(event.facts) : await extractFacts(notice, model);
         if (!event.facts) index.extracted(key, JSON.stringify(facts));
         const reviewed = new Map<string,boolean>();
+        let incomplete = false;
         for (const recipient of recipients) {
           const user = String(recipient.user);
           const ids = [];
           for (const follow of store.follows(user,now)) {
             if (follow.created > discovered) continue;
-            if (!reviewed.has(follow.text)) reviewed.set(follow.text, await followsNotice(follow,notice,facts,model));
+            if (!reviewed.has(follow.text)) {
+              try {
+                reviewed.set(follow.text, await followsNotice(follow,notice,facts,model));
+              } catch {
+                incomplete = true;
+                continue;
+              }
+            }
             if (reviewed.get(follow.text)) ids.push(follow.id);
           }
-          const personal = !!personalReason(store.profile(user),facts,now);
+          const personal = !key.startsWith("wechat/") && !!personalReason(store.profile(user),facts,now);
           if (personal || ids.length) jobs.push([user,key,discovered,JSON.stringify({ ids, personal, facts }),String(recipient.version)]);
+        }
+        if (incomplete) {
+          console.warn("关注语义复核未完成",key);
+          continue;
         }
       }
       done.push(key);

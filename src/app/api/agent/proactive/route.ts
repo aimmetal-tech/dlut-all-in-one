@@ -52,8 +52,9 @@ async function handle(req: Request) {
   const binding = store.binding(user);
   const pending = store.db.prepare("SELECT bot,qq,expires FROM codes WHERE user=? AND expires>?").get(user,now);
   const { level, major, preferences, year } = store.profile(user);
-  return Response.json({ configured:qqConfigured(), code, pending, qq:binding?.qq, bot:binding?.bot, enabled:!!binding?.enabled,
-    level,major,preferences,year, follows: store.follows(user) }, { headers });
+  const bot = binding?.bot ?? store.db.prepare("SELECT bot FROM robots ORDER BY seen DESC LIMIT 1").get()?.bot;
+  return Response.json({ configured:qqConfigured(), code, pending, qq:binding?.qq, bot, enabled:!!binding?.enabled,
+    level,major,preferences,year,today:beijing(now), follows: store.follows(user) }, { headers });
 }
 
 export { handle as GET, handle as POST };

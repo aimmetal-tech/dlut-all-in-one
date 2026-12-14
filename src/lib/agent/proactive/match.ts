@@ -18,7 +18,7 @@ export function personalReason(profile: Profile, facts: Facts, now: number) {
   const audience = facts.audience.join(" ");
   const years = Array.from(audience.matchAll(/((?:19|20)\d\d)\s*级/g), m => m[1]);
   if (years.length && !years.includes(profile.year ?? "")) return;
-  const levels = audience.match(/本科|研究生|硕士|博士/g);
+  const levels = audience.match(/本科|硕士(?:研究生)?|博士(?:研究生)?|研究生/g)?.map(l => l.replace(/^(硕士|博士)研究生$/, "$1"));
   const level = profile.level.replace(/(本科|硕士|博士)生$/, "$1");
   if (levels && !levels.some(l => l === level || (l === "研究生" && /硕士|博士/.test(level)))) return;
   const majors = facts.audience.filter(s => /专业|学院/.test(s));
@@ -30,7 +30,7 @@ export function personalReason(profile: Profile, facts: Facts, now: number) {
         facts.courses.some(c => term.courses.some(s => normalize(c) === normalize(s)))) return "匹配你的课程";
     return;
   }
-  if (/考试|考场|分周|附件/.test(facts.topic + facts.action)) return;
+  if (/考试|考场|分周/.test(facts.topic + facts.action)) return;
   if (!/选课|退课|补选|缴费|确认|申请|报到|提交|注册|报名/.test(facts.topic + facts.action)) return;
   if (years.length) return "面向你的年级";
   if (majors.length) return "面向你的专业";

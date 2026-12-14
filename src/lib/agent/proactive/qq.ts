@@ -27,7 +27,10 @@ export async function handleQQ(req: Request, action: string, db = pushStore, not
   if (!account(body?.bot)) return invalid();
   const { bot,qq,id,status,message } = body;
   const store = db();
-  if (action === "outbox") return response(claim(store,notices(),bot) ?? null);
+  if (action === "outbox") {
+    store.db.prepare("INSERT OR REPLACE INTO robots VALUES(?,?)").run(bot,Date.now());
+    return response(claim(store,notices(),bot) ?? null);
+  }
   if (action === "receipts") {
     if (typeof id !== "string" || !["sent","unknown","failed"].includes(status) ||
         (status === "sent" && !messageId(message))) return invalid();
@@ -47,7 +50,7 @@ export async function handleQQ(req: Request, action: string, db = pushStore, not
 }
 
 const followUp = /^(?:那|这|它|该|还有|怎样|如何|怎么|几号|哪天|在哪|什么时候|多久|多少钱|能不能|需要|可以|第\s*\d+\s*条)|报名费|缴费|帮忙付|附件|截止|撞课|我能参加|我符合|适合我|呢[？?]?$/;
-const newTopic = /换个?话题|另外|重新问|改问|我的?学号|我叫什么|我是谁|我的课表|我的年级/;
+const newTopic = /换个?话题|另外|重新问|改问|我的?学号|我叫什么|我是谁|我的年级/;
 
 async function privateChat(store: PushStore, bot: string, qq: string, message: string, reply: string | null,
   question: string, connect: () => Assistant | null, signal: AbortSignal) {
@@ -74,7 +77,8 @@ async function privateChat(store: PushStore, bot: string, qq: string, message: s
   let pinned: Reference | undefined;
   const topic = question.match(/CSP|四级|六级|选课|形策|考试周/i)?.[0].toLowerCase();
   const relevant = topic && !target && !reply ? references.filter(r => r.title.toLowerCase().includes(topic)) : references;
-  if (!newTopic.test(question) && relevant.length && (reply || target || followUp.test(question))) {
+  const timetable = /我的课表/.test(question) && !/冲突|撞课/.test(question);
+  if (!timetable && !newTopic.test(question) && relevant.length && (reply || target || followUp.test(question) || /冲突/.test(question))) {
     pinned = target ? relevant.find(r => r.number === target) : relevant.length === 1 ? relevant[0] : undefined;
     if (!pinned) return respond("请回复编号，例如“第 2 条怎么报名”。\n" +
       references.map(r => r.number + ". " + r.title).join("\n"),references);

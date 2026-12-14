@@ -214,6 +214,7 @@ Windows 使用 `%LOCALAPPDATA%\DLUT-DevZone-AIO`，其他环境使用 `~/.local/
 |   |-- app/                     # App Router 首页、全局布局、TDesign 样式与图标
 |   |   |-- sign-in/             # 第一层工具箱登录、邀请注册
 |   |   |-- account/             # 工具箱退出、大工登录入口和管理员邀请码管理
+|   |   |   `-- proactive-panel.tsx # QQ 私聊绑定确认、暂停与解绑、个人偏好和关注管理
 |   |   |-- agent/               # 恢复账号对话、流式回答、通知引用、群二维码和新对话确认
 |   |   |   |-- use-chat.ts      # 对话、草稿、重答、取消和冲突恢复
 |   |   |   `-- citation-preview.tsx # 本轮引用切换、正文预览和折叠附件区
@@ -241,7 +242,7 @@ Windows 使用 `%LOCALAPPDATA%\DLUT-DevZone-AIO`，其他环境使用 `~/.local/
 |   |       `-- campus/[view]/   # 校内服务查询、学生信息与学工应用收藏接口
 |   |-- components/              # 账号状态、WebVPN、首页服务卡片和通知筛选
 |   |   |-- app-shell.tsx        # TDesign 布局、侧边栏、移动导航抽屉和主题切换
-|   |   |-- account.tsx          # 侧栏账号入口、登录状态与学生信息共享
+|   |   |-- account.tsx          # 侧栏账号入口、登录状态与学生信息共享，主动助手开启时按登录状态同步快照
 |   |   |-- site-session.tsx     # 工具箱身份、退出及跨标签同步
 |   |   |-- notice-board.tsx     # 通知筛选、翻页、分栏预览与移动端列表切换
 |   |   |-- notice-content.tsx   # 首页与助手共用的正文请求、详情渲染及附件清单
@@ -330,7 +331,7 @@ Windows 使用 `%LOCALAPPDATA%\DLUT-DevZone-AIO`，其他环境使用 `~/.local/
 |   |-- agent-startup.test.ts    # 未运行启动钩子时首次问答触发通知同步
 |   |-- agent-conversation.test.ts # 账号隔离、重启恢复、重答和过期写入
 |   |-- agent-harness.test.ts    # 相对周与学期边界、追问继承、明确更正及引用定位
-|   |-- agent-student.test.ts    # 教务资料隔离、入学年份、课表追问、混合问答与会话失效
+|   |-- agent-student.test.ts    # 教务资料隔离、课表追问、混合问答、网页关注与退出清理
 |   |-- agent-rag.test.ts        # 单次生成、分周考试、附件拒答处理、历史引用和长文截取
 |   |-- agent-semantic.test.ts   # 语义融合、过滤、查询预算、降级与无证据保护
 |   |-- agent-accuracy.test.ts   # 题库一致性、日期时间、证据覆盖和无依据判分

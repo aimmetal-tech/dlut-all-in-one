@@ -57,7 +57,8 @@ export function deadlineAt(value: string, publication: string) {
   const match = value.match(/(?:(\d{4})[年./-])?(\d{1,2})[月./-](\d{1,2})[日号]?\s*(?:[（(][^）)]*[）)]\s*)?(?:(上午|下午|晚上)?(\d{1,2})[:：时点](\d{1,2})?)?/);
   if (!match) return;
   const [, year, month, day, period, hour, minute] = match;
-  const y = Number(year ?? publication.slice(0, 4));
+  const rollover = !year && publication.slice(5,7) === "12" && Number(month) === 1;
+  const y = Number(year ?? publication.slice(0, 4)) + Number(rollover);
   const h = hour ? Number(hour) + (period && period !== "上午" && Number(hour) < 12 ? 12 : 0) : 23;
   return Date.UTC(y, Number(month) - 1, Number(day), h - 8, Number(minute ?? (hour ? 0 : 59)), hour ? 0 : 59);
 }

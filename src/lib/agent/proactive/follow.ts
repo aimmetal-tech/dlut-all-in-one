@@ -34,12 +34,14 @@ export function validUntil(day: string, today: string) {
     new Date(day).toISOString().slice(0,10) === day);
 }
 
-export function manageFollow(store: PushStore, user: string, channel: "web"|"qq", question: string, now = Date.now()) {
+export function manageFollow(storage: PushStore | (() => PushStore), user: string, channel: "web"|"qq", question: string, now = Date.now()) {
   const q = question.trim().replace(/[。！!？?]$/, "");
   const confirm = /^(确认|确定|确认关注|确认取消|取消|算了)$/.test(q);
   const list = /^(?:查看|查询|列出)?(?:我的?)?(?:关注|订阅)(?:列表|了什么|了哪些|有哪些|项)?$/.test(q);
-  const remove = /^(?:请|帮我)?(?:取消关注|取消订阅|不再关注|取关)\s*/;
-  if (!confirm && !list && !remove.test(q) && !/^(?:请|帮我|麻烦|以后|今后|下次|下一次|持续|\s)*(?:关注|订阅)|(?:告诉我|提醒我|通知我|推送给我)$/.test(q)) return;
+  const remove = /^(?:请|帮我)*(?:取消关注|取消订阅|不再关注|取关)\s*/;
+  const add = /^(?:请|帮我|麻烦|以后|今后|下次|下一次|持续|\s)*(?:关注|订阅)|(?:有|发布|出来|下次|以后).*(?:告诉我|提醒我|通知我|推送给我)[啊吧]?$/.test(q);
+  if (!confirm && !list && !remove.test(q) && !add) return;
+  const store = typeof storage === "function" ? storage() : storage;
   return store.transaction(() => {
     const db = store.db;
     const old = db.prepare("DELETE FROM proposals WHERE user=? AND channel=? RETURNING *").get(user,channel);

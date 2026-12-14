@@ -99,11 +99,13 @@ test("聊天接口按工具箱用户读取教务数据，未登录不采信客�
   const { siteCookie } = await import("../src/lib/site/http.ts");
   const { SiteStore } = await import("../src/lib/site/store.ts");
   const { ConversationStore } = await import("../src/lib/agent/conversation.ts");
+  const { pushStore } = await import("../src/lib/agent/proactive/store.ts");
   const store = new SiteStore(dir);
   const db = new ConversationStore(dir);
   t.after(async () => {
     store.close();
     db.close();
+    pushStore().db.close();
     await rm(dir, { recursive: true, force: true });
   });
   const token = await store.register("student", "test-password", store.issue(null));
@@ -134,11 +136,18 @@ test("聊天接口按工具箱用户读取教务数据，未登录不采信客�
   assert.match(loggedOut, /登录大工/);
   assert.doesNotMatch(loggedOut, /示例甲|伪造/);
   assert.equal(reads, 1);
+  pushStore().snapshot(id,profile.studentNumber);
   const stale = await send(token, "看一下我的课表", 2);
   assert.match(stale, /"type":"error"/);
   assert.doesNotMatch(stale, /已退出的课表|"done"/);
   assert.equal(account.session.version, undefined);
+  assert.equal(pushStore().profile(id).year,undefined);
   assert.equal(db.read(id).revision, 2);
+  assert.match(await send(token,"以后有 CSP 报名通知告诉我",2),/确认/);
+  assert.equal(pushStore().follows(id).length,0);
+  assert.match(await send(token,"确认",3),/已关注/);
+  assert.equal(pushStore().follows(id)[0].text,"CSP 报名");
+  assert.equal(pushStore().follows(store.user(other)!.id).length,0);
 });
 
 test("个人课表绕过通知同步和检索，混合问题保留通知证据和引用校验", async () => {

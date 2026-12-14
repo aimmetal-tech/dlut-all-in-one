@@ -126,7 +126,7 @@ export async function handleChat(req: Request, store?: SiteStore, connect: () =>
           const next = db.save(userId, revision, { question, answer, sources: event.sources, warning: event.warning }, retry);
           send(next === null ? { type: "conflict", text: conflictMessage } : { ...event, revision: next });
         };
-        const managed = process.env.DLUT_QQ_TOKEN && !retry && manageFollow(pushStore(),userId,"web",question);
+        const managed = !retry && manageFollow(pushStore,userId,"web",question);
         if (managed) {
           emit({ type: "delta", text: managed });
           emit({ type: "done", sources: [] });

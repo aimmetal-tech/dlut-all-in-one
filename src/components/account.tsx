@@ -53,6 +53,10 @@ export function useWebVpn() {
   return useContext(AccountContext).webvpn;
 }
 
+export function useSchoolSignedIn() {
+  return useContext(AccountContext).status?.stage === "saved";
+}
+
 export function StudentIdentity() {
   const { profile, loading } = useContext(AccountContext);
   if (loading) return (

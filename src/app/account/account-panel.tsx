@@ -7,6 +7,7 @@ import {
   AddIcon, CheckIcon, ChevronRightIcon, CopyIcon, EducationIcon, RefreshIcon, UserIcon,
 } from "tdesign-icons-react";
 import { SiteLogout, useSiteUser } from "@/components/site-session";
+import ProactivePanel from "./proactive-panel";
 import { updateInvites, type Invite, type InviteAction } from "@/lib/site/client";
 
 const states = { active: "可使用", used: "已使用", expired: "已过期", revoked: "已撤销" };
@@ -145,6 +146,7 @@ export default function AccountPanel() {
           <ChevronRightIcon className="ml-auto text-muted" size={17} aria-hidden />
         </Link>
       </section>
+      <ProactivePanel />
       {admin && <InvitePanel />}
     </div>
   );

@@ -193,9 +193,39 @@ test("新鲜首页建立独立基线，归档、旧文修改、跨栏重复和�
   assert.deepEqual(await extractFacts(article, model), facts);
   await assert.rejects(extractFacts({ ...article, text: "" }, model), /原文/);
   assert.equal(deadlineAt(facts.deadline, article.date), Date.parse("2026-12-18T17:00+08:00"));
+  assert.equal(deadlineAt("1月3日 12:00", article.date), Date.parse("2027-01-03T12:00+08:00"));
   index.processed(article.key);
   index.merge([feed(4)], false);
   assert.equal(index.readyEvents(Date.now()).length, 0);
+});
+
+test("重启后复用提取结果，单条复杂关注复核失败不阻塞其他用户，已截止不发", async t => {
+  const {store,index,dir} = await fixture(t);
+  bind(store);
+  bind(store,"b","34567890");
+  store.change("a","",{text:"只看学院代缴的认证通知",once:false,until:""},now);
+  store.change("b","",{text:"CSP",once:false,until:""},now);
+  index.merge([feed(1,"静默")],false);
+  index.merge([feed(2)],false);
+  index.save("campus/2","12月14日 13:00",[]);
+  await processEvents(store,index,async args => {
+    if (args.tools[0].name === "matches") throw new Error("模拟失败");
+    return [{type:"tool_use",name:"notice_facts",id:"1",input:{...facts,deadline:"12月14日 13:00"}}];
+  });
+  const next = new PushStore(dir);
+  try {
+    assert.equal(claim(next,index,bot)?.qq,"34567890");
+    let calls = 0;
+    await processEvents(next,index,async args => {
+      assert.equal(args.tools[0].name,"matches");
+      calls++;
+      return [{type:"tool_use",name:"matches",id:"2",input:{match:true}}];
+    });
+    assert.equal(calls,1);
+    assert.equal(claim(next,index,bot,now+3600000),undefined);
+    assert.equal(next.db.prepare("SELECT state FROM queue WHERE user='a'").get()?.state,"cancelled");
+    assert.equal(next.db.prepare("SELECT state FROM queue WHERE user='b'").get()?.state,"unknown");
+  } finally { next.db.close(); }
 });
 
 test("截短标题按正文全名区分，微信链接不等正文", async t => {

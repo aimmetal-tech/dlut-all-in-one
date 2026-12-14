@@ -28,6 +28,7 @@ export class PushStore {
       CREATE TABLE IF NOT EXISTS codes (
         user TEXT PRIMARY KEY, digest TEXT UNIQUE, expires INTEGER, bot TEXT, qq TEXT
       );
+      CREATE TABLE IF NOT EXISTS robots (bot TEXT PRIMARY KEY, seen INTEGER);
       CREATE TABLE IF NOT EXISTS bindings (
         user TEXT PRIMARY KEY, bot TEXT, qq TEXT UNIQUE, version TEXT UNIQUE, enabled INTEGER, since INTEGER
       );
@@ -96,6 +97,7 @@ export class PushStore {
 
   unlink(user: string) {
     this.transaction(() => {
+      this.db.prepare("DELETE FROM incoming WHERE (bot,qq) IN (SELECT bot,qq FROM bindings WHERE user=?)").run(user);
       for (const table of ["bindings","codes","queue","messages"]) {
         this.db.prepare("DELETE FROM " + table + " WHERE user=?").run(user);
       }
@@ -131,6 +133,7 @@ export class PushStore {
   }
 
   change(user: string, remove: string, add?: Pick<Follow,"text"|"once"|"until">, now = Date.now()) {
+    if (remove && add && this.db.prepare("SELECT 1 FROM follows WHERE user=? AND text=? AND id<>?").get(user,add.text,remove)) return false;
     if (remove && !this.db.prepare("DELETE FROM follows WHERE id=? AND user=?").run(remove, user).changes) return false;
     if (add) this.db.prepare(`INSERT INTO follows VALUES(?,?,?,?,?,?)
       ON CONFLICT(user,text) DO UPDATE SET id=excluded.id,once_only=excluded.once_only,
