@@ -3,27 +3,34 @@ import { join } from "node:path";
 import { literal, normalize, type NoticeHit, type Search } from "../notices/bm25.ts";
 import { dimensions, EmbeddingError, type Embedder } from "../notices/embedding.ts";
 import type { IndexedNotice, NoticeIndex } from "../notices/index.ts";
-import { vectorFile } from "../notices/vectors.ts";
+import { candidates } from "../notices/hnsw.ts";
+import { vectorFile, type Passage, type PassageIndex } from "../notices/vectors.ts";
 import { matchesSource } from "../notices/feed.ts";
 import { dataDir } from "../site/paths.ts";
 import type { buildHarness } from "./harness.ts";
 
-type Passage = { article: IndexedNotice; text: string; vector: Float32Array };
+
 type Encoded = { digest: string; vector: Float32Array };
 export type SemanticBackend = {
   revision?: () => number;
   encode: (query: string, signal: AbortSignal) => Promise<Encoded>;
+  rank?: (digest: string, vector: Float32Array, search: Search) => NoticeHit[] | undefined;
   snapshot: (digest: string) => Passage[] | undefined;
 };
 export type SemanticStatus = { status: string; reused: boolean; ms: number };
 
-export function noticeVectors(index: Pick<NoticeIndex, "vectorSnapshot" | "revision">, client: Embedder, directory = dataDir): SemanticBackend {
+export function noticeVectors(index: Pick<NoticeIndex, "vectorSnapshot" | "revision" | "vectorIndex" | "rangeKeys">, client: Embedder, directory = dataDir): SemanticBackend {
   return {
     revision: () => index.revision("vectors"),
     async encode(query, signal) {
       if (!existsSync(join(directory, vectorFile))) throw new EmbeddingError("not-ready");
       const [vector] = await client.embed([query], signal);
       return { digest: client.version, vector };
+    },
+    rank(digest, vector, search) {
+      const data = index.vectorIndex(directory, digest);
+      if (!data?.count) return;
+      return ranked(data, vector, search, index).hits;
     },
     snapshot(digest) {
       return index.vectorSnapshot(directory, digest);
@@ -69,6 +76,29 @@ export function nearest(passages: Passage[], vector: Float32Array, search: Searc
   const other = (h: NoticeHit) => search.scope && !search.scope.matches(h.title) ? 1 : 0;
   return [...best.values()].sort((a, b) => other(a) - other(b) || b.similarity! - a.similarity!
     || b.date.localeCompare(a.date) || b.key.localeCompare(a.key)).slice(0, 10);
+}
+
+export function ranked(data: PassageIndex, vector: Float32Array, search: Search,
+  index: Pick<NoticeIndex, "rangeKeys">) {
+  const exact = (path: "exact" | "fallback") => {
+    const subset = search.source || search.from || search.to;
+    const rows = subset ? index.rangeKeys(search).flatMap(k => data.articles.get(k) ?? []) : data.all();
+    return { hits: nearest(rows, vector, search), path, scanned: rows.length };
+  };
+  if (data.count <= 512 || search.scope?.strict || search.accepts || search.source || search.from || search.to) {
+    return exact("exact");
+  }
+  for (const limit of [100, 400]) {
+    const keys = candidates(data, vector, limit);
+    if (!keys) break;
+    if (keys.size < 10) continue;
+    const rows = [...keys].flatMap(key => data.articles.get(key)!);
+    const hits = nearest(rows, vector, search);
+    // 软学期优先级高于相似度，不能让往期内容挤掉较远的本学期命中。
+    if (search.scope && hits.some(hit => !search.scope!.matches(hit.title))) continue;
+    return { hits, path: "hnsw" as const, scanned: rows.length };
+  }
+  return exact("fallback");
 }
 
 export function fuse(lexical: NoticeHit[], semantic: NoticeHit[], latest: boolean, scope: Search["scope"], topic?: string) {
@@ -159,11 +189,15 @@ export function createHybridSearch(
     try {
       const { digest, vector } = await pending;
       signal.throwIfAborted();
-      const passages = backend.snapshot(digest);
-      if (!passages?.length) throw new EmbeddingError("not-ready");
+      let semantic;
+      if (backend.rank) semantic = backend.rank(digest, vector, filtered);
+      else {
+        const passages = backend.snapshot(digest);
+        if (passages?.length) semantic = nearest(passages, vector, filtered);
+      }
+      if (!semantic) throw new EmbeddingError("not-ready");
       // 云端编码期间可能发生改稿或撤稿，不把旧候选与新快照合并。
       if (revision !== backend.revision?.()) lexical = index.search(filtered);
-      const semantic = nearest(passages, vector, filtered);
       return { results: fuse(lexical, semantic, latest, input.scope, input.terms.length > 1 ? topic : undefined),
         semantic: { status: semantic.length ? "ok" : "below-threshold", reused, ms: elapsed() } };
     } catch (error) {

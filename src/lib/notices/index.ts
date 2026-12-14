@@ -185,6 +185,14 @@ export class NoticeIndex {
     if (row) return { ...row, attachments: JSON.parse(row.attachments) };
   }
 
+  rangeKeys({ source, from, to }: Search) {
+    const column = source && source !== "software" ? "source=? AND " : "";
+    const sql = `SELECT key FROM notices WHERE ${column}date BETWEEN ? AND ?
+      ${source === "software" ? "AND source LIKE 'ss-%'" : ""}`;
+    return this.db.prepare(sql).all(...(column ? [source!] : []), from ?? "", to ?? "9999-12-31")
+      .map(row => String(row.key));
+  }
+
   vectorDocuments(keys?: string[]): IndexedNotice[] {
     const rows = this.db.prepare(`SELECT key, source, title, date, url, text, attachments FROM notices
       WHERE ((stale=0 AND fetched IS NOT NULL) OR key LIKE 'wechat/%')

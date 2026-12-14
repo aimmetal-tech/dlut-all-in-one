@@ -4,7 +4,8 @@ import { answerNotices } from "../src/lib/agent/assistant.ts";
 import type { AnswerEvent } from "../src/lib/agent/chat.ts";
 import { academicCalendar } from "../src/lib/agent/calendar.ts";
 import { buildHarness } from "../src/lib/agent/harness.ts";
-import { createHybridSearch, fuse, nearest, type SemanticBackend } from "../src/lib/agent/semantic.ts";
+import { createHybridSearch, fuse, nearest, ranked, type SemanticBackend } from "../src/lib/agent/semantic.ts";
+import { PassageIndex } from "../src/lib/notices/vectors.ts";
 import { dimensions, EmbeddingError } from "../src/lib/notices/embedding.ts";
 import type { IndexedNotice, NoticeHit } from "../src/lib/notices/index.ts";
 
@@ -170,4 +171,28 @@ test("只有向量候选，未读原文时不展示模型猜测或引用，调�
   assert.doesNotMatch(JSON.stringify(trace), /馆际互借|原文段落|错误回答|vector/);
   assert.doesNotMatch(JSON.stringify(events), /错误回答/);
   assert.deepEqual(events.at(-1), { type: "done", sources: [], warning: undefined });
+});
+
+test("大集合走近邻图，重排保留最佳分片，删除和替换同步，强筛选只读取目标范围", () => {
+  const data = new PassageIndex();
+  const pool = Array.from({ length: 650 }, (_, n) => {
+    const vector = new Float32Array(dimensions);
+    vector[n + 1] = 1;
+    return { article: article(n), vector, text: "段落" };
+  });
+  pool[4].vector = unit(1);
+  data.replace(pool);
+  const index = { rangeKeys: () => ["campus/4"] };
+  const search = () => ranked(data, unit(1), { terms: ["查询"] }, index);
+  const first = search();
+  assert.equal(first.path, "hnsw");
+  assert.ok(first.scanned < 650);
+  assert.equal(first.hits[0].key, "campus/4");
+  data.replace([{ ...pool[4], text: "已修改" }, { article: article(800), text: "新增", vector: unit(0.96) }], ["campus/4", "campus/800"]);
+  assert.deepEqual(search().hits.map(h => h.snippet), ["已修改", "新增"]);
+  assert.equal(ranked(data, unit(1), { terms: [], source: "campus" }, index).scanned, 1);
+  data.replace([], ["campus/4"]);
+  assert.deepEqual(search().hits.map(h => h.key), ["campus/800"]);
+  assert.equal(ranked(data, unit(1), { terms: [], accepts: () => true }, index).path, "exact");
+  assert.equal(ranked(data, unit(1), { terms: [], scope: { strict: false, matches: () => false } }, index).path, "fallback");
 });

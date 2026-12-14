@@ -25,7 +25,8 @@
     "sharp": "0.35.6",
     "tdesign-icons-react": "0.6.12",
     "tdesign-react": "1.19.0",
-    "tough-cookie": "^6.1.0"
+    "tough-cookie": "^6.1.0",
+    "usearch": "2.26.5"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.1.0",
