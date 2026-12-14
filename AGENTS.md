@@ -50,6 +50,8 @@ TDesign 组件使用 `tdesign-react/lib`，React 19 适配在 `app-shell.tsx` �
 
 ## 智能助手
 
+网页与已绑定好友私聊共用问答服务与关注列表，独立保存上下文。QQ 通过发送回执关联原文编号，引用旧消息优先，裸追问有多条候选时请用户选择。教务问答按当前有效的大工登录读取，解绑删除 QQ 会话。运行 `node scripts/smoke-qq.mjs <nl_robot仓库路径>` 使用该仓库的 .venv、回环 HTTP、临时数据库及模拟 OneBot、教务和模型联调。
+
 配置独立的 `DLUT_QQ_TOKEN` 后，`/api/agent/proactive` 管理好友私聊绑定、偏好与关注。用户私聊一次性绑定码后须在网页核对 QQ。通知同步结束后单独处理新通知，按工具箱用户在 `proactive.sqlite` 排队。机器人在北京时间 08–22 点领取同账号合并摘要，撤稿、过期、超过 24 小时或已取消的内容不发。明确失败最多尝试三次，未知不重发，收到有效消息编号后结束一次性关注。
 
 个人偏好、授权同步的入学年份和当学期课程、关注及两端待确认操作按用户保存到 `proactive.sqlite`。课程仅在教务学期起止日期内有效。自动匹配在本地进行，只有复杂的明确关注才将该条关注与公开通知事实交给模型。关注默认持续，“下次”仅一次，日期或学期限制在确认时展示。
@@ -189,6 +191,7 @@ Windows 使用 `%LOCALAPPDATA%\DLUT-DevZone-AIO`，其他环境使用 `~/.local/
 |   |-- DEPLOYMENT.md            # 服务器首次初始化、发布与回滚验收
 |   `-- RESOURCES.md             # 学校服务入口
 |-- scripts/
+|   |-- smoke-qq.mjs             # 两仓私聊绑定、通知、追问和取消的离线模拟
 |   |-- invite.mjs               # 仅空库签发首次管理员邀请码
 |   |-- notice-samples.mjs       # 三版共用的固定查询、相关通知和指标计算
 |   |-- evaluate-notices.mjs     # 只读对照固定标注集的 V2、BM25 排名和检索耗时
@@ -229,7 +232,7 @@ Windows 使用 `%LOCALAPPDATA%\DLUT-DevZone-AIO`，其他环境使用 `~/.local/
 |   |       |-- site/[action]/   # 工具箱登录、注册、会话与邀请码
 |   |       |-- agent/chat/      # 当前对话读取、通知和个人问答、清空
 |   |       |-- agent/proactive/ # 绑定、推送设置、偏好与关注列表
-|   |       |-- internal/qq/     # nl_robot 专用绑定、领取与回执接口
+|   |       |-- internal/qq/     # nl_robot 专用绑定、私聊问答、领取与回执接口
 |   |       |-- auth/            # 同源会话接口，含 captcha/ 图形验证码
 |   |       |-- network/         # 独立查询当前校内或 WebVPN 访问线路
 |   |       |-- doors/           # 本机同源门禁列表与用户确认操作

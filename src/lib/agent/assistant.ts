@@ -31,7 +31,7 @@ function citation(item: IndexedNotice, snippet: string, number: number): Citatio
 }
 
 export async function answerNotices(
-  { question, history }: ChatInput,
+  { question, history, pinned }: ChatInput,
   assistant: Assistant,
   signal: AbortSignal,
   emit: (event: AnswerEvent) => void,
@@ -44,7 +44,7 @@ export async function answerNotices(
   try {
     const now = new Date();
     const calendar = academicCalendar(now);
-    const harness = buildHarness({ question, history }, calendar, now);
+    const harness = buildHarness({ question, history, pinned }, calendar, now);
     let personalPrompt = "";
     if (harness.student && assistant.student) {
       const request = harness.student;

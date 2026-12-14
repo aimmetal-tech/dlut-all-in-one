@@ -47,6 +47,8 @@ export function manageFollow(store: PushStore, user: string, channel: "web"|"qq"
       if (!old || Number(old.expires) <= now) return "没有待确认的关注操作。";
       if (/^(取消|算了)$/.test(q)) return "已放弃本次操作。";
       const { remove, add } = JSON.parse(String(old.change)) as Change;
+      if ((q === "确认取消" && add) || (q === "确认关注" && !add)) return "确认内容不一致，请重新操作。";
+      if (add && !validUntil(add.until,beijing(now))) return "关注期限已过，请重新设置。";
       if (!store.change(user, remove, add, now)) return "关注列表已变化，请重新查看。";
       return add ? "已关注「" + add.text + "」。" : "已取消关注。";
     }

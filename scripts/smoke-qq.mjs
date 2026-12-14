@@ -1,0 +1,123 @@
+// 仅使用临时数据库、回环 HTTP 和模拟 OneBot。第二个参数指向 nl_robot 仓库。
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createServer } from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { promisify } from "node:util";
+import { mock } from "node:test";
+import { NoticeIndex } from "../src/lib/notices/index.ts";
+import { noticeRef } from "../src/lib/notices/feed.ts";
+import { PushStore } from "../src/lib/agent/proactive/store.ts";
+import { processEvents } from "../src/lib/agent/proactive/delivery.ts";
+import { handleQQ } from "../src/lib/agent/proactive/qq.ts";
+
+const root = resolve(process.argv[2]);
+const python = join(root, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+const dir = await mkdtemp(join(tmpdir(),"dlut-qq-"));
+const index = new NoticeIndex(dir);
+const store = new PushStore(dir);
+const now = Date.parse("2026-12-14T10:00+08:00");
+mock.timers.enable({ apis:["Date"], now });
+process.env.DLUT_QQ_TOKEN = crypto.randomUUID();
+const code = store.issue("sample",now);
+const title = "CSP 报名";
+const facts = { topic:"CSP", audience:[], courses:[], action:"网上报名", deadline:"12月18日", event:"", start:"", evidence:[title] };
+const model = async ({tools, messages, onText}) => {
+  if (tools.length) return [{type:"tool_use",id:"extract",name:"notice_facts",input:facts}];
+  const { question, sources } = JSON.parse(messages[0].content[0].text);
+  assert.deepEqual(sources.map(n => n.title),[title]);
+  const text = question.includes("缴费") ? "学院不代缴。[1]" : "网上报名。[1]";
+  onText(text);
+  return [{type:"text",text}];
+};
+const connect = () => ({ index, model, student: async () => ({profile:{name:"模拟用户",studentNumber:"20240000"}}) });
+const server = createServer(async (req,res) => {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const action = req.url.split("/").at(-1);
+  const request = new Request("http://127.0.0.1"+req.url,{ method:"POST",headers:req.headers,body:Buffer.concat(chunks) });
+  const result = await handleQQ(request,action,()=>store,()=>index,connect);
+  res.writeHead(result.status,{"content-type":"application/json"});
+  res.end(await result.text());
+});
+const setup = String.raw`
+import asyncio, os, sys, importlib.util
+from pathlib import Path
+from unittest.mock import Mock, AsyncMock
+path = Path("tests/test_dlut_assistant.py")
+sys.path.insert(0, str(Path.cwd()))
+spec = importlib.util.spec_from_file_location("fixtures",path)
+fixture = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fixture)
+fixture.setUpModule()
+p = fixture.plugin
+p.BASE = sys.argv[1]
+p.resolve = lambda key: os.environ["DLUT_QQ_TOKEN"]
+bot = Mock(self_id="12345678")
+sent = []
+offset = int(sys.argv[2])
+async def send_private_msg(user_id,message):
+    assert user_id == 23456789
+    sent.append(str(message))
+    return {"message_id":offset+len(sent)}
+bot.send_private_msg = send_private_msg
+matcher = Mock(send=AsyncMock())
+async def ask(text, mid, reply=None):
+    event = fixture.incoming(text)
+    event.message_id = mid
+    if reply:
+        event.reply = Mock(message_id=reply)
+    await p.handle(bot,event,matcher)
+`;
+try {
+  await new Promise(r => server.listen(0,"127.0.0.1",r));
+  let offset = 70;
+  const run = async source => {
+    const script = setup + "\nasync def main():\n" + source.trim().split("\n").map(l => "    "+l).join("\n") +
+      "\ntry: asyncio.run(main())\nfinally: fixture.tearDownModule()";
+    await promisify(execFile)(python,["-c",script,"http://127.0.0.1:"+server.address().port+"/api/internal/qq/",String(offset+=10)],
+      { cwd:root, env:{ ...process.env, PYTHONUTF8:"1", MOCK_CODE:code },timeout:30000 })
+      .catch(e => { throw new Error(e.stderr?.slice(0,1400) || e.code); });
+  };
+  await run("await ask(os.environ['MOCK_CODE'],1)\nmatcher.send.assert_awaited_once()");
+  assert.ok(store.confirm("sample","23456789",now));
+  await run(`
+await ask("以后有 CSP 报名通知告诉我",2)
+assert "确认" in sent[-1]
+await ask("确认",3)
+assert "已关注" in sent[-1]`);
+  assert.equal(store.follows("sample").length,1);
+  for (const id of [1,2]) {
+    index.merge([{source:"campus",status:"ok",notices:[{ source:"campus", title:id===2 ? title : "静默基线",
+      date:"2026-12-14",url:noticeRef("campus",String(id)).url }]}],false);
+    index.save("campus/"+id,"12月18日前网上报名，学院不代缴。",[]);
+  }
+  await processEvents(store,index,model);
+  await run(`
+job = await p.request(bot,"outbox")
+await p.send(bot,job)
+assert "CSP" in sent[-1]
+await ask("怎么报名",4)
+assert "网上报名" in sent[-1]
+await ask("学院能帮忙缴费吗",5)
+assert "学院不代缴" in sent[-1]
+await ask("我的学号",6)
+assert "20240000" in sent[-1]
+await ask("怎么报名",7,101)
+assert "网上报名" in sent[-1]
+await ask("取消关注 CSP",8)
+await ask("确认",9)
+assert "已取消" in sent[-1]
+await ask("确认",9)
+assert len(sent)==7`);
+  assert.equal(store.follows("sample").length,0);
+  console.log("QQ 跨仓模拟通过：绑定、关注、通知、连续追问、个人查询、引用回复、取消、去重");
+} finally {
+  server.close();
+  mock.timers.reset();
+  store.db.close();
+  index.close();
+  await rm(dir,{recursive:true,force:true});
+}

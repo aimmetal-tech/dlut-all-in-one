@@ -1,7 +1,11 @@
 import { timingSafeEqual } from "node:crypto";
 import { noticeIndex } from "../../notices/index.ts";
-import { claim, receipt } from "./delivery.ts";
-import { pushStore } from "./store.ts";
+import { claim, outgoing, receipt, reference } from "./delivery.ts";
+import { pushStore, type PushStore } from "./store.ts";
+import { historyLimit, questionLimit, type ChatInput, type Reference } from "../chat.ts";
+import { answerForUser, service } from "../http.ts";
+import { manageFollow } from "./follow.ts";
+import type { Assistant } from "../assistant.ts";
 
 const account = (v: unknown): v is string => typeof v === "string" && /^[1-9]\d{4,11}$/.test(v);
 const messageId = (v: unknown): v is string => typeof v === "string" && /^-?[1-9]\d{0,19}$/.test(v);
@@ -12,7 +16,8 @@ export function qqConfigured() {
   return !!token && token !== process.env.LLM_API_KEY && token !== process.env.EMBEDDING_API_KEY;
 }
 
-export async function handleQQ(req: Request, action: string, db = pushStore, notices = noticeIndex) {
+export async function handleQQ(req: Request, action: string, db = pushStore, notices = noticeIndex,
+  connect: () => Assistant | null = service) {
   const expected = Buffer.from("Bearer " + process.env.DLUT_QQ_TOKEN);
   const actual = Buffer.from(req.headers.get("authorization") ?? "");
   if (!qqConfigured() || actual.length !== expected.length || !timingSafeEqual(actual,expected)) return response(null,401);
@@ -30,8 +35,77 @@ export async function handleQQ(req: Request, action: string, db = pushStore, not
     return response(null);
   }
   if (!account(qq)) return invalid();
+  if (action === "chat") {
+    if (!messageId(message) || (body.reply != null && !messageId(body.reply)) ||
+      typeof body.text !== "string" || !body.text.trim() || body.text.length > questionLimit) return invalid();
+    return response(await privateChat(store, bot, qq, message, body.reply, body.text.trim(), connect, req.signal) ?? null);
+  }
   if (action === "bind" && typeof body.code === "string" && /^DLUT-[A-F0-9]{16}$/.test(body.code)) {
     return response({ ok: store.identify(bot,qq,body.code,Date.now()) });
   }
   return invalid();
+}
+
+const followUp = /^(?:那|这|它|该|还有|怎样|如何|怎么|几号|哪天|在哪|什么时候|多久|多少钱|能不能|需要|可以|第\s*\d+\s*条)|报名费|缴费|帮忙付|附件|截止|撞课|我能参加|我符合|适合我|呢[？?]?$/;
+const newTopic = /换个?话题|另外|重新问|改问|我的?学号|我叫什么|我是谁|我的课表|我的年级/;
+
+async function privateChat(store: PushStore, bot: string, qq: string, message: string, reply: string | null,
+  question: string, connect: () => Assistant | null, signal: AbortSignal) {
+  const { db } = store;
+  const binding = db.prepare("SELECT user,version FROM bindings WHERE bot=? AND qq=?").get(bot,qq);
+  if (!binding || !db.prepare("INSERT OR IGNORE INTO incoming VALUES (?,?,?)").run(bot,qq,message).changes) return;
+  const user = String(binding.user);
+  const active = () => store.binding(user)?.version === binding.version && !signal.aborted;
+  const respond = (text: string, refs: Reference[] = []) =>
+    active() ? outgoing(store,bot,qq,user,question,refs,text,Date.now()) : undefined;
+  const managed = manageFollow(store,user,"qq",question);
+  if (managed) return respond(managed);
+  const rows = db.prepare(`SELECT question,refs FROM messages WHERE user=? AND bot=? AND qq=? AND state='sent'
+    AND (? IS NULL OR message=?) ORDER BY stamp DESC,rowid DESC LIMIT ?`)
+    .all(user,bot,qq,reply ?? null,reply ?? null,historyLimit);
+  if (reply && !rows.length) return respond("找不到这条引用，请重新发送通知标题。");
+  const history: ChatInput["history"] = rows.reverse().map(r => ({
+    question: String(r.question), references: JSON.parse(String(r.refs)),
+  }));
+  const references = history.findLast(h => h.references.length)?.references ?? [];
+  const number = question.match(/第\s*([一二三四五六七八九十\d]+)\s*条|^(\d+)$/);
+  const raw = number?.[1] ?? number?.[2];
+  const target = raw && (Number(raw) || "一二三四五六七八九十".indexOf(raw)+1);
+  let pinned: Reference | undefined;
+  const topic = question.match(/CSP|四级|六级|选课|形策|考试周/i)?.[0].toLowerCase();
+  const relevant = topic && !target && !reply ? references.filter(r => r.title.toLowerCase().includes(topic)) : references;
+  if (!newTopic.test(question) && relevant.length && (reply || target || followUp.test(question))) {
+    pinned = target ? relevant.find(r => r.number === target) : relevant.length === 1 ? relevant[0] : undefined;
+    if (!pinned) return respond("请回复编号，例如“第 2 条怎么报名”。\n" +
+      references.map(r => r.number + ". " + r.title).join("\n"),references);
+    if (/^(?:第\s*)?[一二三四五六七八九十\d]+\s*条?$/.test(question)) {
+      const prior = history.at(-1)?.question;
+      question = prior && followUp.test(prior) ? prior : "这条通知的主要内容是什么？";
+    }
+  }
+  const assistant = connect();
+  if (!assistant) return respond("智能助手尚未配置。");
+  let text = "";
+  const refs: Reference[] = [];
+  const lines: string[] = [];
+  try {
+    await answerForUser(user,active,{ question,history,pinned },assistant,AbortSignal.any([signal,AbortSignal.timeout(90_000)]),
+      event => {
+        if (event.type === "delta") text += event.text;
+        if (event.type === "error") text = event.text;
+        if (event.type !== "done") return;
+        for (const source of event.sources) {
+          const key = source.href.startsWith("/notices/") ? source.href.slice(9) : "wechat/" + source.href.split("/").at(-1);
+          const item = assistant.index.read(key);
+          if (item) {
+            refs.push(reference(item,source.number));
+            lines.push("[" + source.number + "] " + item.title + "\n" + item.url);
+          }
+        }
+        if (event.warning) lines.push(event.warning);
+      });
+  } catch {
+    return respond("本次回答未完成，请重新提问。");
+  }
+  return respond([text,...lines].join("\n"),refs);
 }

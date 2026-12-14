@@ -1,6 +1,6 @@
 export type Exchange = { question: string; answer: string };
 export type Reference = { key: string; number: number; title: string; date: string; files: string[] };
-export type ChatInput = { question: string; history: { question: string; references: Reference[] }[] };
+export type ChatInput = { question: string; history: { question: string; references: Reference[] }[]; pinned?: Reference };
 export type SavedTurn = Exchange & { sources: Citation[]; warning?: string };
 export type Conversation = { revision: number; turns: SavedTurn[] };
 

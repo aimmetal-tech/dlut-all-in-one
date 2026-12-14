@@ -40,7 +40,7 @@ function ordinal(value: string | undefined) {
 }
 
 // 只沿明确追问回溯，旧回答的事实和编号永远不作为本轮证据。
-export function buildHarness({ question, history }: ChatInput, calendar: Calendar, now: Date) {
+export function buildHarness({ question, history, pinned }: ChatInput, calendar: Calendar, now: Date) {
   const current = fields(question, calendar);
   const number = ordinal(question.match(/第([一二三四五\d]+)[条篇]/)?.[1]);
   const file = ordinal(question.match(/第([一二三四五六七八九十\d]+)[个份]?附件/)?.[1]);
@@ -52,7 +52,7 @@ export function buildHarness({ question, history }: ChatInput, calendar: Calenda
   let references: Reference[] = [];
   const paymentFollowUp = /学院帮忙|统一缴费|个人缴费|自己付/.test(question) && /CSP/i.test(history.at(-1)?.question ?? "");
   const personalFollowUp = /^那?(?:[和跟与对]我|适合我|适用于我|我能参加|我可以参加|我符合|我呢|会撞课|有冲突|这[条场次])/.test(question);
-  if (!reset.test(question) && (follow.test(question.trim()) || file || paymentFollowUp || personalFollowUp)) {
+  if (!reset.test(question) && (pinned || follow.test(question.trim()) || file || paymentFollowUp || personalFollowUp)) {
     for (const prior of history.slice(-historyLimit).reverse()) {
       const known = fields(prior.question, calendar);
       const relevant = number ? prior.references.filter(r => r.number === number) : prior.references;
@@ -90,9 +90,10 @@ export function buildHarness({ question, history }: ChatInput, calendar: Calenda
   }
   if (week) origins.week = "calendar";
   const identifiers = question.normalize("NFKC").match(/[A-Za-z]{2,}[-_]?\d+[A-Za-z\d]*|第\d+次|第\d+周|\d{4}[-./年]\d{1,2}[-./月]\d{1,2}日?|\b(?:CSP|CET)\b/gi) ?? [];
+  if (pinned) references = [pinned];
   const student = studentRequest(question, previous, current.topic, !!references.length || !!context.topic);
   const related = student && !student.personal && !current.topic && personalFollowUp;
-  const reference = (number || file || related) && references.length === 1 ? references[0] : undefined;
+  const reference = pinned ?? ((number || file || related) && references.length === 1 ? references[0] : undefined);
   if (period) origins.period = period.startsWith("第") ? "question" : "calendar";
   if (identifiers.length) origins.identifiers = "question";
   if (references.length) origins.references = "citation";

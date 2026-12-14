@@ -11,6 +11,7 @@ import { PushStore } from "../src/lib/agent/proactive/store.ts";
 import { personalReason, followsNotice } from "../src/lib/agent/proactive/match.ts";
 import { manageFollow } from "../src/lib/agent/proactive/follow.ts";
 import { claim, processEvents, receipt } from "../src/lib/agent/proactive/delivery.ts";
+import { handleQQ } from "../src/lib/agent/proactive/qq.ts";
 
 async function fixture(t: TestContext) {
   t.mock.timers.enable({ apis:["Date"], now });
@@ -31,6 +32,43 @@ const model: Model = async () => [{ type: "tool_use", name: "notice_facts", id: 
 
 const now = Date.parse("2026-12-14T12:00+08:00");
 const bot = "12345678", qq = "23456789";
+test("QQ 独立鉴权、编号追问、引用旧推送、重复投递与解绑", async t => {
+  const {store,index} = await fixture(t);
+  const previous = process.env.DLUT_QQ_TOKEN;
+  process.env.DLUT_QQ_TOKEN = crypto.randomUUID();
+  t.after(() => {
+    if (previous === undefined) delete process.env.DLUT_QQ_TOKEN;
+    else process.env.DLUT_QQ_TOKEN = previous;
+  });
+  bind(store);
+  store.change("a","",{text:"CSP",once:false,until:""},now);
+  index.merge([feed(1,"静默")],false);
+  index.merge([feed(2),feed(3,"CSP 报名第二轮")],false);
+  for (const id of [2,3]) index.save("campus/"+id,facts.deadline,[]);
+  await processEvents(store,index,model);
+  const job = claim(store,index,bot)!;
+  receipt(store,bot,job.id,"sent","100");
+  const chat = (text:string, message:string, reply?:string, token=process.env.DLUT_QQ_TOKEN) =>
+    handleQQ(new Request("http://localhost/api/internal/qq/chat",{
+      method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+token},
+      body: JSON.stringify({text,message,reply,bot,qq}),
+    }),"chat",()=>store,()=>index,()=>({index,model:async ({onText,messages})=>{
+      const answer = JSON.stringify(messages).includes("第二轮") ? "第二轮[1]" : "第一轮[1]";
+      onText(answer);
+      return [{type:"text",text:answer}];
+    }}));
+  assert.equal((await chat("怎么报名","1",undefined,"invalid")).status,401);
+  const first = await (await chat("怎么报名","1")).json();
+  assert.match(first.text,/请回复编号/);
+  assert.equal(await (await chat("怎么报名","1")).json(),null);
+  receipt(store,bot,first.id,"sent","101");
+  const second = await (await chat("第 2 条怎么报名","2")).json();
+  assert.match(second.text,/第二轮/);
+  receipt(store,bot,second.id,"sent","102");
+  assert.match((await (await chat("第1条怎么报名","3","100")).json()).text,/第一轮/);
+  store.unlink("a");
+  assert.equal(await (await chat("我的学号","4")).json(),null);
+});
 function bind(store: PushStore, user = "a", number = qq) {
   const code = store.issue(user,now);
   assert.ok(store.identify(bot,number,code,now));

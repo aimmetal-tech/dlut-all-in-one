@@ -12,7 +12,9 @@ import { startNoticeSync } from "../notices/sync.ts";
 import { siteAccess, siteUnauthorized } from "../site/http.ts";
 import type { SiteStore } from "../site/store.ts";
 import { answerNotices, type Assistant } from "./assistant.ts";
-import { conflictMessage, questionLimit, type ChatEvent } from "./chat.ts";
+import { conflictMessage, questionLimit, type ChatEvent, type ChatInput, type AnswerEvent } from "./chat.ts";
+import { manageFollow } from "./proactive/follow.ts";
+import { pushStore } from "./proactive/store.ts";
 import { conversationStore, type ConversationStore } from "./conversation.ts";
 import { createModel, modelConfig } from "./model.ts";
 import { workerRetrieval } from "./worker-client.ts";
@@ -60,11 +62,27 @@ async function readStudent(userId: string, request: StudentRequest, active: () =
   }
 }
 
-function service() {
+export function service() {
   const config = modelConfig();
   if (!config) return null;
   const index = noticeIndex();
   return { model: createModel(config), sync: startNoticeSync(), ...workerRetrieval(index, bgeM3()) };
+}
+
+export async function answerForUser(user: string, active: () => boolean, input: ChatInput, assistant: Assistant,
+  signal: AbortSignal, emit: (event: AnswerEvent) => void) {
+  let current: StudentData["active"];
+  const student = async (request: StudentRequest) => {
+    const data = assistant.student ? await assistant.student(request)
+      : await readStudent(user, request, () => !signal.aborted && active());
+    current = data.active;
+    return data;
+  };
+  await answerNotices(input, { ...assistant, student }, signal, event => {
+    signal.throwIfAborted();
+    if (!active() || (current && !current())) throw new Error("会话已失效");
+    emit(event);
+  });
 }
 
 export async function handleChat(req: Request, store?: SiteStore, connect: () => Assistant | null = service,
@@ -102,20 +120,19 @@ export async function handleChat(req: Request, store?: SiteStore, connect: () =>
       const send = (event: ChatEvent) => controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
       try {
         let answer = "";
-        let current: StudentData["active"];
-        const student = async (request: StudentRequest) => {
-          const data = await readStudent(userId, request, () => !signal.aborted && access.active());
-          current = data.active;
-          return data;
-        };
-        await answerNotices({ question, history }, { ...assistant, student }, signal, event => {
-          signal.throwIfAborted();
-          if (!access.active() || (current && !current())) throw new Error("会话已失效");
+        const emit = (event: AnswerEvent) => {
           if (event.type === "delta") answer += event.text;
           if (event.type !== "done") return send(event);
           const next = db.save(userId, revision, { question, answer, sources: event.sources, warning: event.warning }, retry);
           send(next === null ? { type: "conflict", text: conflictMessage } : { ...event, revision: next });
-        });
+        };
+        const managed = process.env.DLUT_QQ_TOKEN && !retry && manageFollow(pushStore(),userId,"web",question);
+        if (managed) {
+          emit({ type: "delta", text: managed });
+          emit({ type: "done", sources: [] });
+        } else {
+          await answerForUser(userId,access.active,{ question,history },assistant,signal,emit);
+        }
       } catch {
         if (!stop.signal.aborted && !req.signal.aborted) {
           const text = !access.active() ? "登录状态已变化，请刷新页面。"
