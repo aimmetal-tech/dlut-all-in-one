@@ -10,7 +10,7 @@
 |-- .dockerignore                # 镜像构建上下文白名单
 |-- .env.example                 # 本机智能助手、语义检索和大工自动登录的可选配置模板
 |-- .gitattributes               # 部署文件统一 LF 换行
-|-- Dockerfile                   # Node 24 构建和非 root Standalone 运行镜像
+|-- Dockerfile                   # Node 24 构建、非 root Standalone 镜像和首码脚本依赖
 |-- README.md                    # 项目简介、运行环境、首次注册与可选配置
 |-- docs/
 |   |-- UI-COUPLING.md           # 重构前的九处 UI 耦合及行为验收标准
@@ -158,6 +158,8 @@
 使用 Node.js 24 和 pnpm 12.6.0。运行 `pnpm install --frozen-lockfile` 后，使用 `pnpm dev` 启动本机开发服务。提交前运行 `pnpm test`、`pnpm lint`、`pnpm build`。构建产物位于 `.next/`，生产模式使用 `pnpm start`。两种模式均只监听 `127.0.0.1`。
 
 服务器使用独立的 Rootless Docker，发布前阅读 [部署说明](docs/DEPLOYMENT.md)。镜像构建时才启用 `DLUT_STANDALONE=1`，宿主机仅发布 `127.0.0.1:3000`。工作流只允许手动运行，禁止提交密钥、会话和环境文件。服务器的受限入口由管理员安装，修改 `scripts/deploy.sh` 后也需要管理员更新已安装的副本。
+
+容器中的 `scripts/invite.mjs` 直接由 Node 运行。变更 `site/store.ts` 的本地依赖时，同步核对 Dockerfile 运行阶段的文件清单，确保首码脚本能独立启动。
 
 部署相关修改还需检查 `actionlint .github/workflows/deploy.yml`、`shellcheck -x scripts/*.sh tests/*.sh`、`bash tests/deploy.sh`，并用 `bash tests/image.sh <镜像>` 验收生产镜像。部署模拟和本地验收不触发真实发布。
 
