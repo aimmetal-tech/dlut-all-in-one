@@ -18,5 +18,6 @@ type Done = { type: "done"; sources: Citation[]; warning?: string };
 export type AnswerEvent = MessageEvent | Done;
 export type ChatEvent = MessageEvent | (Done & { revision: number }) | { type: "conflict"; text: string };
 
+export const conflictMessage = "对话已在其他页面更新，本次操作未生效。";
 export const questionLimit = 1000;
 export const historyLimit = 6;

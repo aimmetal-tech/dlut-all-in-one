@@ -1,16 +1,10 @@
 "use client";
 
-import { siteFetch } from "@/lib/site/navigation";
-import { readSchool } from "@/lib/auth/account";
-import { useEffect, useRef, useState } from "react";
 import { Button, Dialog, Empty, Loading, Radio, Tag } from "tdesign-react/lib";
 import { RefreshIcon, StarFilledIcon, StarIcon } from "tdesign-icons-react";
 import { WebVpnActions } from "@/components/webvpn-link";
-import type { DoorDevice } from "@/lib/doors/types";
+import { useDoors, type Filter } from "./use-doors";
 
-type DeviceRow = DoorDevice & { result?: { message: string; failed: boolean } };
-type ListState = { devices: DeviceRow[] } | { error: string; signIn: boolean };
-type Filter = "pinned" | "all";
 const dialogA11y = {
   role: "alertdialog",
   "aria-modal": true,
@@ -19,88 +13,8 @@ const dialogA11y = {
 };
 
 export default function DoorList() {
-  const [list, setList] = useState<ListState>();
-  const [filter, setFilter] = useState<Filter>();
-  const [selected, setSelected] = useState<DoorDevice>();
-  const [sending, setSending] = useState<string>();
-  const [revision, setRevision] = useState(0);
-  const submitting = useRef(false);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    async function load() {
-      try {
-        const response = await readSchool(siteFetch, "/api/doors", signal);
-        const data = await response.json();
-        if (!signal.aborted) {
-          setList(response.ok ? { devices: data.devices } : { error: data.error, signIn: response.status === 401 });
-          if (response.ok) setFilter(current => current ?? (data.devices.some((d: DoorDevice) => d.pinned) ? "pinned" : "all"));
-        }
-      } catch {
-        if (!signal.aborted) setList({ error: "无法读取门禁设备，请刷新重试。", signIn: false });
-      }
-    }
-    function onVisibilityChange() {
-      if (document.hidden) {
-        controller.abort();
-        setSelected(undefined);
-        setFilter(undefined);
-        setList(undefined);
-      } else {
-        setRevision(n => n + 1);
-      }
-    }
-    queueMicrotask(() => {
-      if (!signal.aborted && !document.hidden) void load();
-    });
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      controller.abort();
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, [revision]);
-
-  async function submit(device: DoorDevice, action: "open" | "pin") {
-    if (submitting.current || document.hidden) return;
-    const { id, pinned } = device;
-    const opening = action === "open";
-    submitting.current = true;
-    setSending(id);
-    const withResult = (message: string, failed: boolean) => ({
-      devices: devices.map(row => row.id === id ? { ...row, result: { message, failed } } : row),
-    });
-    let next: ListState;
-    try {
-      const response = await siteFetch("/api/doors", {
-        method: opening ? "POST" : "PATCH",
-        cache: "no-store",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(opening ? { id, confirm: true } : { id, pinned: !pinned }),
-      });
-      const data = await response.json();
-      if (response.status === 401) {
-        next = { error: data.error, signIn: true };
-      } else if (response.ok && !opening) {
-        next = { devices: data.devices };
-      } else {
-        next = withResult(response.ok ? data.message : data.error, !response.ok);
-      }
-    } catch {
-      const message = opening ? "开门结果未知，请先核实现场情况。" : "置顶状态未知，请刷新设备。";
-      next = withResult(message, true);
-    } finally {
-      setSending(undefined);
-      setSelected(undefined);
-      submitting.current = false;
-    }
-    // 切换标签时列表会被清空，旧请求不能回填已失效的设备引用。
-    setList(current => current === list ? next : current);
-  }
-
-  const devices = list && "devices" in list ? list.devices : [];
-  const pinned = devices.filter(device => device.pinned);
-  const visible = filter === "pinned" ? pinned : devices;
+  const { list, filter, setFilter, selected, sending, devices, pinned, visible, refresh,
+    select, cancel, confirm, togglePin } = useDoors();
 
   return (
     <>
@@ -108,7 +22,7 @@ export default function DoorList() {
         <h1 className="section-title">我可通行的设备</h1>
         <Button tag="button" theme="default" variant="outline" shape="square" aria-label="刷新设备" title="刷新设备"
           disabled={!list || !!sending || !!selected} icon={<RefreshIcon size={16} />}
-          onClick={() => { setList(undefined); setRevision(n => n + 1); }} />
+          onClick={refresh} />
       </div>
       <div className="surface" aria-busy={!list}>
         {devices.length > 0 && (
@@ -144,7 +58,7 @@ export default function DoorList() {
                     aria-label={`${device.pinned ? "取消置顶" : "置顶"} · ${device.name}`}
                     icon={device.pinned ? <StarFilledIcon size={19} className="text-amber-500" /> : <StarIcon size={19} className="text-muted" />}
                     disabled={!!sending || !!selected || !!device.result} loading={!selected && sending === device.id}
-                    onClick={() => void submit(device, "pin")} />
+                    onClick={() => void togglePin(device)} />
                 )}
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -162,7 +76,7 @@ export default function DoorList() {
                 </div>
                 <Button tag="button" theme="primary" className="ml-auto shrink-0" aria-label={`开门 · ${device.name}`}
                   disabled={!!sending || !!device.result || !device.online || !device.canOpen}
-                  onClick={() => setSelected(device)}>开门</Button>
+                  onClick={() => select(device)}>开门</Button>
               </li>
             ))}
           </ul>
@@ -174,8 +88,8 @@ export default function DoorList() {
         confirmOnEnter={false} confirmLoading={!!sending}
         confirmBtn={{ content: "确认开门", theme: "primary", tag: "button", disabled: !!sending }}
         cancelBtn={{ content: "取消", tag: "button", disabled: !!sending }}
-        onClose={() => { if (!submitting.current) setSelected(undefined); }}
-        onConfirm={() => { if (selected) void submit(selected, "open"); }}>
+        onClose={cancel}
+        onConfirm={confirm}>
         <p id="door-confirm-detail" className="wrap-anywhere">
           确认后将向「<strong className="font-semibold text-ink">{selected?.name}</strong>」发送实际开门指令，现场人员可能进入。
         </p>

@@ -4,14 +4,12 @@ import { startNoticeSync } from "../notices/sync.ts";
 import { siteAccess, siteUnauthorized } from "../site/http.ts";
 import type { SiteStore } from "../site/store.ts";
 import { answerNotices, type Assistant } from "./assistant.ts";
-import { questionLimit, type ChatEvent } from "./chat.ts";
+import { conflictMessage, questionLimit, type ChatEvent } from "./chat.ts";
 import { conversationStore, type ConversationStore } from "./conversation.ts";
 import { createModel, modelConfig } from "./model.ts";
 import { noticeVectors } from "./semantic.ts";
 
 const headers = { "Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin" };
-
-const conflict = "对话已在其他页面更新，本次操作未生效。";
 
 function service() {
   const config = modelConfig();
@@ -39,12 +37,12 @@ export async function handleChat(req: Request, store?: SiteStore, connect: () =>
   const { question, revision, retry = false } = input;
   if (req.method === "DELETE") {
     const next = db.reset(userId, revision);
-    return next === null ? error(conflict, 409) : Response.json({ revision: next, turns: [] }, { headers });
+    return next === null ? error(conflictMessage, 409) : Response.json({ revision: next, turns: [] }, { headers });
   }
   if (typeof question !== "string" || !question.trim() || question.length > questionLimit
       || typeof retry !== "boolean" || "history" in input) return error("请检查问题和对话记录。", 400);
   const history = db.context(userId, revision, retry);
-  if (!history) return error(conflict, 409);
+  if (!history) return error(conflictMessage, 409);
   const assistant = connect();
   if (!assistant) return error("智能助手尚未配置。", 503);
 
@@ -63,7 +61,7 @@ export async function handleChat(req: Request, store?: SiteStore, connect: () =>
           if (event.type === "delta") answer += event.text;
           if (event.type !== "done") return send(event);
           const next = db.save(userId, revision, { question, answer, sources: event.sources, warning: event.warning }, retry);
-          send(next === null ? { type: "conflict", text: conflict } : { ...event, revision: next });
+          send(next === null ? { type: "conflict", text: conflictMessage } : { ...event, revision: next });
         });
       } catch {
         if (!stop.signal.aborted && !req.signal.aborted) {

@@ -1,12 +1,10 @@
 "use client";
 
-import { siteFetch } from "@/lib/site/navigation";
 import Image from "next/image";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState } from "react";
 import { Button, Checkbox, Dialog, Input, Tooltip, type InputRef } from "tdesign-react/lib";
 import { BrowseIcon, BrowseOffIcon, InfoCircleIcon, LockOnIcon, UserIcon } from "tdesign-icons-react";
-import type { AuthAction, AuthStatus } from "@/lib/auth/types";
-import { accountChannel } from "@/lib/auth/account";
+import { useAuthFlow } from "./use-auth-flow";
 import { StudentIdentity } from "@/components/account";
 
 const rememberDialog = {
@@ -15,18 +13,6 @@ const rememberDialog = {
   "aria-labelledby": "remember-title",
   "aria-describedby": "remember-detail",
 };
-
-async function requestAuth(action?: AuthAction | "logout"): Promise<AuthStatus> {
-  const post = action && action !== "logout";
-  const response = await siteFetch("/api/auth", {
-    method: post ? "POST" : action === "logout" ? "DELETE" : "GET",
-    headers: post ? { "Content-Type": "application/json" } : undefined,
-    body: post ? JSON.stringify(action) : undefined,
-    cache: "no-store",
-  });
-  if (response.status === 403) throw new Error("请从本机工具箱进入登录页面。");
-  return response.json();
-}
 
 // TDesign 将额外属性传给外层容器，标签关联和原生校验需要设置在输入框上。
 function nativeField(id: "username" | "password" | "captcha" | "sms") {
@@ -94,97 +80,27 @@ function SmsFields({ resendAt, busy, send, sms, setSms }: {
 }
 
 export default function LoginForm({ home }: { home: string }) {
-  const [status, setStatus] = useState<AuthStatus>({ stage: "idle" });
-  const [busy, setBusy] = useState(true);
+  const flow = useAuthFlow(home);
+  return <LoginFields key={flow.formKey} {...flow} />;
+}
+
+function LoginFields({ status, busy, signIn, sendSms, cancelOrLogout }: ReturnType<typeof useAuthFlow>) {
   const [visible, setVisible] = useState(false);
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState<"off" | "confirming" | "confirmed">("off");
   const [sms, setSms] = useState("");
-  const changes = useRef<BroadcastChannel | null>(null);
-  const { stage, error } = status;
 
-  useEffect(() => {
-    const channel = new BroadcastChannel(accountChannel);
-    changes.current = channel;
-    let revision = 0;
-    async function initialize(start: boolean) {
-      const current = ++revision;
-      try {
-        const initial = await requestAuth();
-        if (current !== revision) return;
-        if (!start || initial.error || ["saved", "sms", "device"].includes(initial.stage)) {
-          setStatus(initial);
-          return;
-        }
-        const next = await requestAuth({ action: initial.autoLogin === "on" ? "restore" : "start" });
-        if (current !== revision) return;
-        if (next.stage === "saved") channel.postMessage(null);
-        if (initial.stage === "expired" && next.stage === "credentials") {
-          next.error = "上次会话已过期，请重新登录。";
-        }
-        setStatus(next);
-      } catch {
-        if (current === revision) setStatus({ stage: "idle", error: "无法连接本机登录服务。" });
-      } finally {
-        if (current === revision) setBusy(false);
-      }
-    }
-    channel.onmessage = () => {
-      setPassword("");
-      setRemember("off");
-      setSms("");
-      setVisible(false);
-      setBusy(true);
-      void initialize(false);
-    };
-    void initialize(true);
-    return () => {
-      revision++;
-      channel.close();
-      changes.current = null;
-    };
-  }, []);
-
-  async function submit(action: AuthAction | "logout") {
-    setBusy(true);
-    try {
-      const result = await requestAuth(action);
-      const done = !result.error && (result.stage === "saved" || action === "logout" || action.action === "cancel");
-      if (done || (stage === "saved" && result.stage !== "saved")) {
-        changes.current?.postMessage(null);
-      }
-      if (done) {
-        window.location.replace(home);
-        return;
-      }
-      setStatus(result);
-    } catch {
-      setStatus({ ...status, error: "请求失败，请检查本机服务。" });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function onSubmit(event: FormEvent<HTMLFormElement>) {
+  function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || remember === "confirming") return;
-    const data = new FormData(event.currentTarget);
-    if (stage === "credentials") {
-      void submit({ action: "credentials", username: String(data.get("username")), password: String(data.get("password")),
-        remember: remember === "confirmed" });
-      setRemember("off");
-      setPassword("");
-      setVisible(false);
-    } else if (stage === "sms") {
-      void submit({ action: "sms", code: String(data.get("sms")) });
-      setSms("");
-    } else if (stage === "device") {
-      void submit({ action: "device", trust: data.has("trust") });
-    } else {
-      void submit({ action: "start" });
-    }
+    void signIn(new FormData(event.currentTarget), remember === "confirmed");
+    setRemember("off");
+    setPassword("");
+    setVisible(false);
+    setSms("");
   }
 
+  const { stage, error } = status;
   const title = { idle: "大工统一登录", credentials: "大工统一登录", sms: "短信验证", device: "设备确认", saved: <StudentIdentity />, expired: "会话已失效" }[stage];
   const action = { idle: "重新连接", credentials: "登录", sms: "验证", device: "确认登录", saved: "验证会话", expired: "重新登录" }[stage];
   return (
@@ -239,7 +155,7 @@ export default function LoginForm({ home }: { home: string }) {
           <p role="status" className="text-sm text-muted">自动登录已暂停，请重新登录并选择是否保存密码。</p>}
         {stage === "sms" && (
           <SmsFields resendAt={status.resendAt ?? 0} busy={busy} sms={sms} setSms={setSms}
-            send={code => void submit({ action: "sendSMS", code })} />
+            send={sendSms} />
         )}
         {stage === "device" && <Checkbox name="trust" disabled={busy}>信任此设备</Checkbox>}
         {error && <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-sm text-danger dark:bg-red-400/10">{error}</p>}
@@ -249,7 +165,7 @@ export default function LoginForm({ home }: { home: string }) {
           </Button>
           {(stage === "saved" || stage === "sms" || stage === "device" || (stage === "idle" && error)) && (
             <Button tag="button" block type="button" variant="text" theme={stage === "saved" ? "danger" : "default"}
-              disabled={busy} onClick={() => void submit(stage === "sms" || stage === "device" ? { action: "cancel" } : "logout")}>
+              disabled={busy} onClick={cancelOrLogout}>
               {stage === "saved" ? "退出大工账号" : stage === "idle" ? "清除学校会话和已存凭据" : "取消本次验证"}
             </Button>
           )}
