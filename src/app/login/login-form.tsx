@@ -3,11 +3,18 @@
 import { siteFetch } from "@/lib/site/navigation";
 import Image from "next/image";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Button, Checkbox, Input, Tooltip, type InputRef } from "tdesign-react/lib";
+import { Button, Checkbox, Dialog, Input, Tooltip, type InputRef } from "tdesign-react/lib";
 import { BrowseIcon, BrowseOffIcon, InfoCircleIcon, LockOnIcon, UserIcon } from "tdesign-icons-react";
 import type { AuthAction, AuthStatus } from "@/lib/auth/types";
 import { accountChannel } from "@/lib/auth/account";
 import { StudentIdentity } from "@/components/account";
+
+const rememberDialog = {
+  role: "alertdialog",
+  "aria-modal": true,
+  "aria-labelledby": "remember-title",
+  "aria-describedby": "remember-detail",
+};
 
 async function requestAuth(action?: AuthAction | "logout"): Promise<AuthStatus> {
   const post = action && action !== "logout";
@@ -91,6 +98,7 @@ export default function LoginForm({ home }: { home: string }) {
   const [busy, setBusy] = useState(true);
   const [visible, setVisible] = useState(false);
   const [password, setPassword] = useState("");
+  const [remember, setRemember] = useState<"off" | "confirming" | "confirmed">("off");
   const [sms, setSms] = useState("");
   const changes = useRef<BroadcastChannel | null>(null);
   const { stage, error } = status;
@@ -123,6 +131,7 @@ export default function LoginForm({ home }: { home: string }) {
     }
     channel.onmessage = () => {
       setPassword("");
+      setRemember("off");
       setSms("");
       setVisible(false);
       setBusy(true);
@@ -158,11 +167,12 @@ export default function LoginForm({ home }: { home: string }) {
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || remember === "confirming") return;
     const data = new FormData(event.currentTarget);
     if (stage === "credentials") {
       void submit({ action: "credentials", username: String(data.get("username")), password: String(data.get("password")),
-        remember: data.has("remember") });
+        remember: remember === "confirmed" });
+      setRemember("off");
       setPassword("");
       setVisible(false);
     } else if (stage === "sms") {
@@ -213,8 +223,11 @@ export default function LoginForm({ home }: { home: string }) {
         )}
         {stage === "credentials" && status.autoLogin && status.autoLogin !== "unavailable" && (
           <div className="flex items-center gap-1">
-            <Checkbox name="remember" disabled={busy}>保存账号密码并自动登录</Checkbox>
-            <Tooltip trigger="click" content="工具箱服务器会加密保存大工账号和密码，登录时可解密使用。退出工具箱后仍保留，可在账号管理中删除。">
+            <Checkbox name="remember" disabled={busy} checked={remember === "confirmed"}
+              onChange={checked => setRemember(checked ? "confirming" : "off")}>
+              保存账号密码并自动登录
+            </Checkbox>
+            <Tooltip trigger="click" content="登录成功后，工具箱服务器会加密保存大工账号和密码，需要重新登录时可解密使用。">
               <button type="button" className="p-1 text-muted" aria-label="了解服务器如何保存和使用密码">
                 <InfoCircleIcon size={16} aria-hidden />
               </button>
@@ -242,6 +255,18 @@ export default function LoginForm({ home }: { home: string }) {
           )}
         </div>
       </form>
+      <Dialog {...rememberDialog} visible={remember === "confirming"} theme="warning" placement="center"
+        width="min(460px, calc(100vw - 32px))" header={<span id="remember-title">开启大工自动登录？</span>}
+        focusable={{ defaultFocus: "cancel-button", focusTrap: true, focusTriggerAfterClose: true }}
+        confirmOnEnter={false} cancelBtn={{ content: "取消", tag: "button" }}
+        confirmBtn={{ content: "保存并开启", theme: "primary", tag: "button" }}
+        onClose={() => setRemember("off")} onConfirm={() => setRemember("confirmed")}>
+        <div id="remember-detail" className="space-y-3 text-sm leading-6">
+          <p>本次登录成功后，工具箱服务器会加密保存你的大工账号和密码。学校登录失效时，服务器可解密密码并代你登录。</p>
+          <p className="text-ink">他人若能登录你的工具箱账号，就可能以你的身份使用校内服务。若加密数据和密钥同时泄露，他人可还原你的大工密码。</p>
+          <p><strong className="font-semibold text-ink">退出工具箱不会删除密码。</strong>可在「工具箱账号」中选择「删除已存凭据」，或退出大工账号。</p>
+        </div>
+      </Dialog>
     </div>
   );
 }
