@@ -98,6 +98,41 @@
 .source:hover { background: var(--color-hover); color: var(--color-brand); }
 .source[aria-expanded="true"] { background: var(--color-accent-soft); color: var(--color-brand); }
 .source > svg { grid-area: 1 / 3 / 3 / 4; align-self: center; color: var(--color-muted); }
+.groupCodes:not(:empty) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 0 16px 16px 46px;
+}
+.groupCodes a {
+  display: grid;
+  gap: 6px;
+  width: min(100%, 208px);
+  align-content: start;
+  font-weight: 500;
+  line-height: 1.5;
+  cursor: zoom-in;
+}
+.groupCodes img {
+  width: 100%;
+  height: auto;
+  padding: 6px;
+  background: white;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+}
+.groupCodes a:hover img { border-color: var(--color-brand); }
+@container (min-width: 680px) {
+  .sources li:has(.groupCodes > a:only-child) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 220px;
+    align-items: center;
+  }
+  .sources .groupCodes:has(> a:only-child) {
+    padding: 14px 16px 14px 0;
+    text-align: center;
+  }
+}
 .meta { grid-column: 2; flex-wrap: wrap; gap: 4px 14px; color: var(--color-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .meta span { gap: 4px; color: var(--color-brand); }
 .number {
@@ -161,6 +196,7 @@ button.number:hover, button.number[aria-expanded="true"], .source[aria-expanded=
   .panel { position: absolute; inset: 0; width: 100%; border: 0; }
 }
 @container agent (max-width: 480px) {
+  .groupCodes:not(:empty) { justify-content: center; padding: 0 12px 12px; text-align: center; }
   .panel { --gutter: 16px; }
   .panelTools { gap: 6px; min-height: 54px; }
   .switcher button { width: 26px; }

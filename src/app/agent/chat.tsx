@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { createElement, useEffect, useRef, useState } from "react";
 import { Dialog, Loading } from "tdesign-react/lib";
 import { ArrowUpIcon, AttachIcon, ChatAddIcon, ChevronRightIcon, RefreshIcon, StopIcon } from "tdesign-icons-react";
 import { siteFetch } from "@/lib/site/navigation";
+import type { GroupCode } from "@/lib/notices/group-codes";
+import { noticeFromPath } from "@/lib/notices/feed";
 import { questionLimit, type ChatEvent, type Citation, type Conversation, type SavedTurn } from "@/lib/agent/chat";
 import CitationPreview from "./citation-preview";
 import styles from "./chat.module.css";
@@ -17,6 +19,44 @@ function Mark() {
       <path d="M17 4C20 15 22 17 33 20 22 23 20 25 17 36 14 25 12 23 1 20 12 17 14 15 17 4Z" />
       <path opacity=".65" d="M32 0Q33 7 40 8 33 9 32 16 31 9 24 8 31 7 32 0Z" />
     </svg>
+  );
+}
+
+function GroupCodes({ path }: { path: string }) {
+  const container = useRef<HTMLDivElement>(null);
+  const [codes, setCodes] = useState<GroupCode[]>([]);
+
+  useEffect(() => {
+    // 历史对话可能很长，仅在引用接近可视区时读取当前原文里的群码。
+    const controller = new AbortController();
+    const { signal } = controller;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      observer.disconnect();
+      siteFetch(`/api${path}?groups=1`, { signal })
+        .then(response => response.ok ? response.json() : [])
+        .then(items => { if (!signal.aborted) setCodes(items); })
+        .catch(() => { if (!signal.aborted) setCodes([]); });
+    }, { rootMargin: "200px" });
+    observer.observe(container.current!);
+    return () => {
+      observer.disconnect();
+      controller.abort();
+    };
+  }, [path]);
+
+  return (
+    <div ref={container} className={styles.groupCodes}>
+      {codes.map(({ src, label }) => (
+        <a key={src} href={src} target="_blank" rel="noopener noreferrer" aria-label={`查看大图，${label}`}>
+          <span>{label}</span>
+          {createElement("img", {
+            src, alt: `${label}扫码入群`, referrerPolicy: "no-referrer",
+            onError: () => setCodes(items => items.filter(item => item.src !== src)),
+          })}
+        </a>
+      ))}
+    </div>
   );
 }
 
@@ -60,6 +100,7 @@ function Answer({ turn, selected, open }: {
                   </span>
                   <ChevronRightIcon size={17} aria-hidden />
                 </button>
+                {noticeFromPath(source.href) && <GroupCodes key={source.href} path={source.href} />}
               </li>
             ))}
           </ol>
@@ -82,6 +123,7 @@ export default function Chat({ available }: { available: boolean }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const hasTurns = !!(conversation?.turns.length || draft);
 
   useEffect(() => {
     let active = true;
@@ -94,10 +136,17 @@ export default function Chat({ available }: { available: boolean }) {
   }, []);
   useEffect(() => {
     const el = log.current;
-    if (!follow.current || !el) return;
-    const latest = el.lastElementChild as HTMLElement;
-    el.scrollTop = Math.min(el.scrollHeight, latest.offsetTop - 10);
-  }, [conversation, draft]);
+    if (!el) return;
+    const content = el.firstElementChild!;
+    // 流式回答和异步群码都会改变记录高度。用户上翻后不抢回滚动位置。
+    const observer = new ResizeObserver(() => {
+      if (!follow.current) return;
+      const latest = content.lastElementChild as HTMLElement;
+      el.scrollTop = Math.min(el.scrollHeight, latest.offsetTop - 10);
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [hasTurns]);
 
   function finish(controller: AbortController) {
     if (current.current === controller) {
@@ -285,17 +334,19 @@ export default function Chat({ available }: { available: boolean }) {
               const el = e.currentTarget;
               follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
             }}>
-            {turns.map((turn, i) => (
-              <div key={i} className={styles.turn}>
-                <p className={styles.question}>{turn.question}</p>
-                <Answer turn={turn} selected={selected} open={preview} />
-                {available && !busy && i === turns.length - 1 && (
-                  <button type="button" className={styles.retry} onClick={() => submit(turn.question, true)}>
-                    <RefreshIcon aria-hidden size={15} />{turn.error ? "重试" : "重新回答"}
-                  </button>
-                )}
-              </div>
-            ))}
+            <div>
+              {turns.map((turn, i) => (
+                <div key={i} className={styles.turn}>
+                  <p className={styles.question}>{turn.question}</p>
+                  <Answer turn={turn} selected={selected} open={preview} />
+                  {available && !busy && i === turns.length - 1 && (
+                    <button type="button" className={styles.retry} onClick={() => submit(turn.question, true)}>
+                      <RefreshIcon aria-hidden size={15} />{turn.error ? "重试" : "重新回答"}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
         )}
         {notice && <p className="text-center text-sm text-secondary" role="alert">{notice}</p>}
