@@ -13,6 +13,7 @@
 |-- Dockerfile                   # Node 24 构建和非 root Standalone 运行镜像
 |-- README.md                    # 项目简介、运行环境、首次注册与可选配置
 |-- docs/
+|   |-- UI-COUPLING.md           # 重构前的九处 UI 耦合及行为验收标准
 |   |-- AGENT-ACCURACY.md        # Agentic RAG 原始基线、固定问答集和计分口径
 |   |-- RAG-COMPARISON.md        # 传统与 Agentic RAG 配对评测及性能分析
 |   |-- DEPLOYMENT.md            # 服务器首次初始化、发布与回滚验收
