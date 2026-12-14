@@ -5,7 +5,8 @@ import { Button, Empty, Input, InputNumber, Select, Tag } from "tdesign-react/li
 import { ChevronDownIcon, ChevronUpIcon, LocationIcon, SearchIcon, TimeIcon } from "tdesign-icons-react";
 import { filters, type CoursePage, type FilterName, type Offering } from "@/lib/campus/types";
 import { useCampusUrl } from "@/components/webvpn-link";
-import { PageHeading, Pager, updateQuery, useCampusData } from "../shared";
+import { CampusState, PageHeading, Pager, updateQuery, RefreshButton } from "../shared";
+import { useCampusData } from "../use-campus-data";
 
 const textFields = {
   name: "课程名称", code: "课程代码", classCode: "教学班代码", className: "教学班名称", room: "教室",
@@ -160,16 +161,16 @@ function CourseRow({ item }: { item: Offering }) {
 
 export default function CourseSearch() {
   const campusUrl = useCampusUrl();
-  const { data, params, state, updating, refreshButton } = useCampusData<CoursePage>();
+  const { data, params, state, updating, refresh } = useCampusData<CoursePage>();
   const formKey = new URLSearchParams(params);
   formKey.delete("page");
   return (
     <>
       <PageHeading title="全校开课查询">
-        {refreshButton}
+        {data && <RefreshButton updating={updating} onClick={refresh} />}
         <a href={campusUrl("http://jxgl.dlut.edu.cn/student/for-std/course-select")} target="_blank" rel="noopener noreferrer" className="hover:underline">学生选课 ↗</a>
       </PageHeading>
-      {state}
+      <CampusState state={state} />
       {data && (
         <div className="campus-results space-y-5" aria-busy={updating} inert={updating}>
           <Search result={data} params={params} key={formKey.toString()} />

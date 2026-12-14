@@ -6,32 +6,24 @@ import { Button, Input, Progress, Radio, Tag } from "tdesign-react/lib";
 import {
   ArrowRightIcon, ChevronRightIcon, SearchIcon, UnfoldLessIcon, UnfoldMoreIcon,
 } from "tdesign-icons-react";
+import { creditProgress, selectModules, type ProgramFilter } from "@/lib/campus/program-progress";
 import { statusLabels, type Module, type PlanCourse, type Program } from "@/lib/campus/types";
-import { PageHeading, useCampusData } from "../shared";
+import { CampusState, PageHeading, RefreshButton } from "../shared";
+import { useCampusData } from "../use-campus-data";
 
-const modes = ["全部", "未修必修课", "在读", "不通过", "计划外归入"] as const;
-type Mode = typeof modes[number];
+const modes: { value: ProgramFilter; label: string }[] = [
+  { value: "all", label: "全部" },
+  { value: "missingRequired", label: "未修必修课" },
+  { value: "TAKING", label: statusLabels.TAKING },
+  { value: "FAILED", label: statusLabels.FAILED },
+  { value: "outside", label: "计划外归入" },
+];
 const statusThemes = {
   PASSED: "success",
   UNREPAIRED: "default",
   TAKING: "primary",
   FAILED: "danger",
 } as const;
-
-function matches(course: PlanCourse, mode: Mode) {
-  if (mode === "计划外归入") return course.outsidePlan === true;
-  if (mode === "未修必修课") return course.required && course.state === "UNREPAIRED";
-  return mode === "全部" || statusLabels[course.state] === mode;
-}
-
-function selectModules(modules: Module[], mode: Mode, query: string): Module[] {
-  return modules.flatMap(module => {
-    const text = module.name.toLowerCase().includes(query) ? "" : query;
-    const courses = module.courses.filter(c => matches(c, mode) && (c.code + c.name).toLowerCase().includes(text));
-    const children = selectModules(module.children, mode, text);
-    return courses.length || children.length || (mode === "全部" && !text) ? [{ ...module, courses, children }] : [];
-  });
-}
 
 function Course({ course }: { course: PlanCourse }) {
   return (
@@ -61,7 +53,7 @@ function Course({ course }: { course: PlanCourse }) {
 
 function ModuleList({ modules, open, root = false }: { modules: Module[]; open: boolean; root?: boolean }) {
   return modules.map((item, index) => {
-    const earned = item.earned + (item.outsideEarned ?? 0);
+    const { earned } = creditProgress(item);
     return (
       <details key={index} open={open} className="border-t border-line open:[&>summary>svg]:rotate-90">
         <summary className="flex cursor-pointer list-none items-center gap-2 py-4 hover:text-brand [&::-webkit-details-marker]:hidden">
@@ -89,8 +81,7 @@ function ModuleList({ modules, open, root = false }: { modules: Module[]; open: 
 }
 
 function CreditProgress({ data }: { data: Program }) {
-  const earned = data.earned + (data.outsideEarned ?? 0);
-  const percent = data.required ? Math.min(100, earned / data.required * 100) : 0;
+  const { earned, percent } = creditProgress(data);
   return (
     <section className="surface flex flex-wrap items-center justify-between gap-5 p-5 sm:px-7 sm:py-6">
       <div className="flex items-center gap-4 sm:gap-6">
@@ -117,27 +108,27 @@ function CreditProgress({ data }: { data: Program }) {
 }
 
 export default function ProgramProgress() {
-  const { data, state, updating, refreshButton } = useCampusData<Program>();
-  const [mode, setMode] = useState<Mode>("全部");
+  const { data, state, updating, refresh } = useCampusData<Program>();
+  const [mode, setMode] = useState<ProgramFilter>("all");
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState(false);
-  const modules = data && selectModules(data.modules, mode, query.trim().toLowerCase());
-  const hasOutside = data && selectModules(data.modules, "计划外归入", "").length > 0;
-  const filtered = mode !== "全部" || !!query.trim();
+  const modules = data && selectModules(data.modules, mode, query);
+  const hasOutside = data && selectModules(data.modules, "outside", "").length > 0;
+  const filtered = mode !== "all" || !!query.trim();
   return (
     <>
       <PageHeading title="培养方案完成情况">
-        {refreshButton}
+        {data && <RefreshButton updating={updating} onClick={refresh} />}
       </PageHeading>
-      {state}
+      <CampusState state={state} />
       {data && modules && (
         <div className="campus-results space-y-4 sm:space-y-5" aria-busy={updating} inert={updating}>
           <CreditProgress data={data} />
           <section aria-label="课程模块" className="surface px-4 sm:px-6">
             <div className="flex flex-wrap items-center justify-between gap-3 py-5">
               <div role="group" aria-label="课程完成情况" className="max-w-full overflow-x-auto max-[480px]:[&_.t-radio-button]:px-1! max-[480px]:[&_.t-radio-button]:text-xs!">
-                <Radio.Group<Mode> theme="button" variant="default-filled" value={mode} onChange={setMode}
-                  options={modes.filter(m => m !== "计划外归入" || hasOutside)} />
+                <Radio.Group<ProgramFilter> theme="button" variant="default-filled" value={mode} onChange={setMode}
+                  options={modes.filter(m => m.value !== "outside" || hasOutside)} />
               </div>
               <div className="flex min-w-0 items-center gap-2 max-sm:w-full">
                 <label className="min-w-0 flex-1 sm:w-56">

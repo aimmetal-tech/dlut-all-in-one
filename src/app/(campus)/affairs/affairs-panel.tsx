@@ -6,7 +6,8 @@ import { ChevronDownIcon, FileEditIcon, MailIcon, TaskIcon, TaskTimeIcon, ViewMo
 import type { getAffairs } from "@/lib/campus/affairs";
 import { portalHome, services } from "@/components/service-links";
 import { useCampusUrl } from "@/components/webvpn-link";
-import { PageHeading, Pager, useCampusData } from "../shared";
+import { CampusState, PageHeading, Pager, RefreshButton } from "../shared";
+import { useCampusData } from "../use-campus-data";
 
 const indicators = [
   { icon: TaskTimeIcon, color: "bg-accent-soft text-brand" },
@@ -17,17 +18,17 @@ const indicators = [
 
 export default function AffairsPanel() {
   const campusUrl = useCampusUrl();
-  const { data, params, state, updating, refreshButton } = useCampusData<Awaited<ReturnType<typeof getAffairs>>>();
+  const { data, params, state, updating, refresh } = useCampusData<Awaited<ReturnType<typeof getAffairs>>>();
   return (
     <>
       <PageHeading title="智慧学工">
-        {refreshButton}
+        {data && <RefreshButton updating={updating} onClick={refresh} />}
         <Link className="inline-flex items-center gap-1 font-medium hover:underline" href={services.affairsApps.url}>
           <ViewModuleIcon aria-hidden size={17} />{services.affairsApps.name}
         </Link>
         <a className="hover:underline" href={campusUrl(portalHome)} target="_blank" rel="noopener noreferrer">校园门户 ↗</a>
       </PageHeading>
-      {state}
+      <CampusState state={state} />
       {data && (
         <div className="campus-results space-y-4 sm:space-y-5" aria-busy={updating} inert={updating}>
           <dl className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-4">

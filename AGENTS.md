@@ -42,7 +42,10 @@
 |   |   |   |-- use-chat.ts      # 对话、草稿、重答、取消和冲突恢复
 |   |   |   `-- citation-preview.tsx # 本轮引用切换、正文预览和折叠附件区
 |   |   |-- (campus)/            # 我的课表、开课查询、培养方案、智慧学工及门禁
+|   |   |   |-- use-campus-data.ts # 校园数据加载、刷新、翻页和过期响应隔离
+|   |   |   |-- shared.tsx       # 页头、刷新按钮、加载与错误状态、分页
 |   |   |   |-- affairs-apps/    # 学工应用目录、分类搜索与收藏
+|   |   |   |   `-- use-app-catalog.ts # 开放时段更新、收藏提交和回读
 |   |   |   |-- course-table/    # 桌面周课表、手机日程、学期课程及课次详情
 |   |   |   `-- doors/           # 个人可通行设备、置顶筛选与开门确认
 |   |   |       `-- use-doors.ts # 设备选择、可见性失效、提交互斥与列表更新
@@ -81,6 +84,9 @@
 |       |   |-- semantic.ts      # 云端查询编码、本地相似度计算、RRF 融合和降级
 |       |   `-- model.ts         # 服务端 Anthropic Messages 请求与流式解析
 |       |-- campus/              # 业务系统登录、开课和培养方案解析、学工公告及统计
+|       |   |-- client.ts        # 浏览器校园查询与学工收藏请求
+|       |   |-- app-catalog.ts   # 学工入口开放区间、分类和收藏筛选
+|       |   |-- program-progress.ts # 培养方案筛选、归入后学分与进度
 |       |   |-- network.ts       # 服务端探测校园网，短期复用探测结果
 |       |   |-- webvpn.ts        # 校方 WebVPN 固定站点地址转换与还原
 |       |   |-- affairs-apps.ts  # 学生角色权限、应用开放时段与校方收藏同步
@@ -121,7 +127,8 @@
 |   |-- image.sh                 # 临时容器健康、权限、无模型启动与卷持久化验证
 |   |-- auth.test.ts             # 模拟 CAS、凭据加密、二次验证、重启恢复和撤销
 |   |-- account.test.ts          # 切回窗口、临时断网、换号、过期和只读重试
-|   |-- affairs-apps.test.ts     # 学工目录权限、图标缓存和收藏写入校验
+|   |-- affairs-apps.test.ts     # 学工目录权限、时段边界、筛选、图标缓存和收藏写入
+|   |-- campus.test.ts           # 校园查询和刷新、培养方案筛选、学分与业务数据解析
 |   |-- software-feeds.ts        # 既有校区与选课测试共用的学院归档样本
 |   |-- notices.test.ts          # 两站栏目映射、来源合并、分页地址与分栏缓存
 |   |-- notice-article.test.ts   # 正文解析、链接筛选与附件下载

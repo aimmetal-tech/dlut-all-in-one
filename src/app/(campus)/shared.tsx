@@ -1,9 +1,8 @@
 "use client";
 
-import { siteFetch } from "@/lib/site/navigation";
-import { readSchool } from "@/lib/auth/account";
+import type { useCampusData } from "./use-campus-data";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Button, Loading } from "tdesign-react/lib";
 import { ChevronLeftIcon, ChevronRightIcon, RefreshIcon } from "tdesign-icons-react";
 import { campusOriginals } from "@/components/service-links";
@@ -23,64 +22,36 @@ export function PageHeading({ title, children }: { title: string; children?: Rea
   );
 }
 
-type Result<T> = { url: string; revision: number; data?: T; error?: string; status?: number };
-
-export function useCampusData<T>() {
-  const path = usePathname();
-  const params = useSearchParams();
-  const url = path + (params.size ? `?${params}` : "");
-  const [result, setResult] = useState<Result<T>>();
-  const [revision, setRevision] = useState(0);
-  const sentRevision = useRef(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    async function load() {
-      const refresh = sentRevision.current !== revision;
-      sentRevision.current = revision;
-      const res = await readSchool(siteFetch, `/api/campus${url}`, controller.signal,
-        refresh ? { "X-Campus-Refresh": "1" } : undefined);
-      const payload = await res.json();
-      if (!controller.signal.aborted) {
-        setResult(res.ok ? { url, revision, data: payload } : { url, revision, error: payload.error, status: res.status });
-      }
-    }
-    queueMicrotask(() => {
-      if (!controller.signal.aborted) void load().catch(() => {
-        if (!controller.signal.aborted) setResult({ url, revision, error: "连接工具箱失败，请重新加载。" });
-      });
-    });
-    return () => controller.abort();
-  }, [url, revision]);
-
-  const current = result?.url === url && result.revision === revision ? result : undefined;
-  const updating = !current && !!result?.data;
-  const refreshButton = result?.data && (
-    <Button tag="button" aria-label="刷新数据" title="从学校重新获取数据" disabled={updating}
-      theme="default" variant="outline" shape="square" onClick={() => setRevision(n => n + 1)}
+export function RefreshButton({ updating, onClick, disabled }: {
+  updating: boolean; onClick: () => void; disabled?: boolean;
+}) {
+  return (
+    <Button tag="button" aria-label="刷新数据" title="从学校重新获取数据" disabled={updating || disabled}
+      theme="default" variant="outline" shape="square" onClick={onClick}
       icon={<RefreshIcon size={16} className={updating ? "motion-safe:animate-spin" : ""} />} />
   );
-  const showVpn = !current?.status || current.status === 502 || current.status === 504;
-  const state = current?.error ? (
-    <div className="surface px-5 py-16 text-center">
-      <p role="alert" className="font-medium">{current.error}</p>
-      <div className="mt-5 flex flex-wrap items-center justify-center gap-4">
-        {current.status === 401 && <Button href={`/login?back=${encodeURIComponent(url)}`} theme="primary">统一登录</Button>}
-        {showVpn && <WebVpnActions />}
-        {current.status !== 401 && params.size > 0 && <Button theme="default" variant="outline" onClick={() => updateQuery(new URLSearchParams())}>清空筛选</Button>}
-        <Button theme="primary" variant="text" onClick={() => window.location.reload()}>重新加载</Button>
-      </div>
-    </div>
-  ) : !current && !updating ? (
+}
+
+export function CampusState({ state }: { state: ReturnType<typeof useCampusData>["state"] }) {
+  if (!state) return null;
+  if (state === "loading") return (
     <div role="status" className="surface flex items-center justify-center py-20">
       <Loading size="small" text="正在读取学校数据…" />
     </div>
-  ) : null;
-  // 翻页时沿用上一屏的参数和内容，等新结果到达后一起替换。
-  const shownParams = updating ? new URLSearchParams(result.url.split("?")[1]) : params;
-  function replaceData(data: T) {
-    setResult(previous => previous === current ? { url, revision, data } : previous);
-  }
-  return { data: result?.data, params: shownParams, state, updating, refreshButton, replaceData };
+  );
+  const { error, status, url, hasQuery } = state;
+  const showVpn = !status || status === 502 || status === 504;
+  return (
+    <div className="surface px-5 py-16 text-center">
+      <p role="alert" className="font-medium">{error}</p>
+      <div className="mt-5 flex flex-wrap items-center justify-center gap-4">
+        {status === 401 && <Button href={`/login?back=${encodeURIComponent(url)}`} theme="primary">统一登录</Button>}
+        {showVpn && <WebVpnActions />}
+        {status !== 401 && hasQuery && <Button theme="default" variant="outline" onClick={() => updateQuery(new URLSearchParams())}>清空筛选</Button>}
+        <Button theme="primary" variant="text" onClick={() => window.location.reload()}>重新加载</Button>
+      </div>
+    </div>
+  );
 }
 
 export function updateQuery(params: URLSearchParams) {

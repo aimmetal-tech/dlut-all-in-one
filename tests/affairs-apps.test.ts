@@ -4,6 +4,8 @@ import { CookieJar } from "tough-cookie";
 import { login } from "../src/lib/auth/cas.ts";
 import { affairs, affairsLogin, CampusError, SchoolConnection } from "../src/lib/campus/connection.ts";
 import { getAffairsApps, getAffairsIcon, setAffairsFavorite } from "../src/lib/campus/affairs-apps.ts";
+import { appAccess, filterApps } from "../src/lib/campus/app-catalog.ts";
+import { toggleFavorite } from "../src/lib/campus/client.ts";
 
 const url = affairs + "/#/processRun?processId=example";
 const app = {
@@ -73,6 +75,42 @@ test("学工应用仅展示学生角色可见的项目，保留空分类、站�
     ] },
     { id: "g2", name: "管理", apps: [] },
   ] });
+});
+
+test("学工入口包含开始与结束时刻，按下一变更时间更新，缺失地址不生成链接", async () => {
+  const { groups } = await getAffairsApps(school().client);
+  const [app, missing] = groups[0].apps;
+  const start = Date.parse("2026-10-31T16:00:00Z");
+  const end = Date.parse("2026-12-21T16:00:00Z");
+  assert.deepEqual(appAccess(app, start - 1), { state: "early", url: null, next: start });
+  for (const now of [start, end]) assert.deepEqual(appAccess(app, now), { state: "open", url, next: end + 1 });
+  assert.deepEqual(appAccess(app, end + 1), { state: "late", url: null, next: null });
+  assert.equal(appAccess(missing, start).url, null);
+  assert.equal(appAccess({ ...app, window: null }, end + 1).url, url);
+});
+
+test("收藏筛选使用回读目录，全局计数不受分类和关键词影响，拒绝写入时不重试", async () => {
+  const { groups } = await getAffairsApps(school().client);
+  const app = groups[0].apps[0];
+  const saved = { ...app, favorite: true };
+  const directory = { groups: [{ ...groups[0], apps: [saved, groups[0].apps[1]] }, groups[1]] };
+  assert.deepEqual(await toggleFavorite(app, async (path, init) => {
+    assert.equal(path, "/api/campus/affairs-apps");
+    assert.equal(init?.method, "PATCH");
+    assert.deepEqual(JSON.parse(String(init?.body)), { id: app.id, favorite: true });
+    return Response.json(directory);
+  }), directory);
+  assert.deepEqual(filterApps(directory.groups, "favorites", "g1", " 成长 "), {
+    total: 2, favorites: 1, visible: [{ ...groups[0], apps: [saved] }],
+  });
+  assert.deepEqual(filterApps(directory.groups, "all", "g2", ""), { total: 2, favorites: 1, visible: [] });
+  let writes = 0;
+  const result = await toggleFavorite(saved, async () => {
+    writes++;
+    return Response.json({ error: "请登录" }, { status: 401, headers: { "X-School-Recover": "missing" } });
+  });
+  assert.deepEqual(result, { error: "请登录" });
+  assert.equal(writes, 1);
 });
 
 test("上传图标只能按可见应用读取，复用同一图片，拒绝登录页和外部地址", async () => {

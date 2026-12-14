@@ -6,7 +6,8 @@ import { Button, Dialog, Empty, Select, Tag } from "tdesign-react/lib";
 import { ArrowRightIcon, ChevronLeftIcon, ChevronRightIcon, ChevronDownIcon, LocationIcon, UserIcon } from "tdesign-icons-react";
 import type { Timetable, TimetableCourse } from "@/lib/campus/types";
 import { groupOverlaps, slotsFor, weekDates, weekLabel, weekdays, type Slot } from "@/lib/campus/week";
-import { PageHeading, updateQuery, useCampusData } from "../shared";
+import { CampusState, PageHeading, updateQuery, RefreshButton } from "../shared";
+import { useCampusData } from "../use-campus-data";
 import styles from "./timetable.module.css";
 
 const palette = [
@@ -188,13 +189,13 @@ function Schedule({ data }: { data: Timetable }) {
 }
 
 export default function CourseTable() {
-  const { data, state, updating, refreshButton } = useCampusData<Timetable>();
+  const { data, state, updating, refresh } = useCampusData<Timetable>();
   return (
     <>
       <PageHeading title="我的课表">
-        {refreshButton}
+        {data && <RefreshButton updating={updating} onClick={refresh} />}
       </PageHeading>
-      {state}
+      <CampusState state={state} />
       {data && (
         <div className="campus-results" aria-busy={updating} inert={updating}>
           <Schedule data={data} key={data.semester} />

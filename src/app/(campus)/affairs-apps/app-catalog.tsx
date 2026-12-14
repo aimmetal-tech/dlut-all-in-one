@@ -1,33 +1,23 @@
 "use client";
 
-import { siteFetch } from "@/lib/site/navigation";
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Button, Empty, Input, Radio, Select, Tooltip } from "tdesign-react/lib";
 import {
   HeartFilledIcon, HeartIcon, SearchIcon, TimeIcon, TrendingUpIcon,
 } from "tdesign-icons-react";
 import { services } from "@/components/service-links";
 import { useCampusUrl } from "@/components/webvpn-link";
-import type { AffairsApp, AffairsApps } from "@/lib/campus/affairs-apps";
-import { PageHeading, useCampusData } from "../shared";
+import type { AffairsApp } from "@/lib/campus/affairs-apps";
+import { filterApps } from "@/lib/campus/app-catalog";
+import { CampusState, PageHeading, RefreshButton } from "../shared";
+import { useAppAccess, useAppCatalog } from "./use-app-catalog";
 
 function AppLink({ app }: { app: AffairsApp }) {
   const campusUrl = useCampusUrl();
-  const [now, setNow] = useState(Date.now);
-  const start = app.window && Date.parse(app.window.start);
-  const end = app.window && Date.parse(app.window.end);
-  const early = start !== null && now < start;
-  const late = end !== null && now > end;
-  const next = early ? start : end !== null && !late ? end + 1 : null;
-  useEffect(() => {
-    if (next === null) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.min(next - Date.now(), 2_147_483_647));
-    return () => clearTimeout(timer);
-  }, [next, now]);
-
-  const href = early || late || !app.url ? undefined : campusUrl(app.url);
+  const { state, url } = useAppAccess(app);
+  const href = url ? campusUrl(url) : undefined;
   const period = app.window && [app.window.start, app.window.end].map(date => date.slice(0, 19).replace("T", " ")).join(" 至 ");
   return (
     <div className="min-w-0 flex-1">
@@ -45,7 +35,7 @@ function AppLink({ app }: { app: AffairsApp }) {
           <Tooltip trigger="click" content={`北京时间 ${period}`}>
             <button type="button" aria-label={`${app.name} 开放时段 北京时间 ${period}`}
               className="relative inline-flex items-center gap-0.5 rounded bg-[#fff3e3] px-1.5 py-0.5 text-[#a45100] dark:bg-amber-400/15 dark:text-amber-300">
-              <TimeIcon size={13} aria-hidden="true" />{early ? "未开始" : late ? "已结束" : "限时"}
+              <TimeIcon size={13} aria-hidden="true" />{state === "early" ? "未开始" : state === "late" ? "已结束" : "限时"}
             </button>
           </Tooltip>
         )}
@@ -56,57 +46,29 @@ function AppLink({ app }: { app: AffairsApp }) {
 }
 
 export default function AppCatalog() {
-  const { data, state, updating, refreshButton, replaceData } = useCampusData<AffairsApps>();
+  const { data, state, updating, refresh, saving, error, toggle } = useAppCatalog();
   const [scope, setScope] = useState<"all" | "favorites">("all");
   const [category, setCategory] = useState("");
   const [query, setQuery] = useState("");
-  const [saving, setSaving] = useState<string>();
-  const [error, setError] = useState<{ id: string; message: string }>();
-
-  async function toggle({ id, favorite }: AffairsApp) {
-    if (saving || updating) return;
-    setSaving(id);
-    setError(undefined);
-    try {
-      const response = await siteFetch("/api/campus/affairs-apps", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id, favorite: !favorite }),
-      });
-      const result = await response.json();
-      if (response.ok) replaceData(result);
-      else setError({ id, message: result.error });
-    } catch {
-      setError({ id, message: "收藏状态未知，请刷新应用。" });
-    } finally {
-      setSaving(undefined);
-    }
-  }
-
   const groups = data?.groups ?? [];
-  const apps = groups.flatMap(group => group.apps);
-  const favorites = apps.filter(app => app.favorite);
+  const { total, favorites, visible } = filterApps(groups, scope, category, query);
   const categories = [{ value: "", label: "全部分类" }, ...groups.map(group => ({ value: group.id, label: group.name }))];
-  const search = query.trim().toLowerCase();
-  const visible = groups.filter(group => !category || group.id === category).map(group => ({
-    ...group,
-    apps: group.apps.filter(app => (scope === "all" || app.favorite) && app.name.toLowerCase().includes(search)),
-  })).filter(group => group.apps.length);
+  const search = query.trim();
 
   return (
     <>
       <PageHeading title={services.affairsApps.name}>
-        {refreshButton && <span className="flex" inert={!!saving} onClick={() => setError(undefined)}>{refreshButton}</span>}
+        {data && <RefreshButton updating={updating} onClick={refresh} disabled={!!saving} />}
         <Link href={services.affairs.url} className="hover:underline">{services.affairs.name}</Link>
       </PageHeading>
-      {state}
+      <CampusState state={state} />
       {data && (
         <div className="surface campus-results @container p-4 sm:p-6" aria-busy={updating} inert={updating}>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <Radio.Group<typeof scope> theme="button" variant="default-filled" value={scope} onChange={setScope}
               aria-label="应用范围" options={[
-                { value: "all", label: `全部应用 (${apps.length})` },
-                { value: "favorites", label: `我的收藏 (${favorites.length})` },
+                { value: "all", label: `全部应用 (${total})` },
+                { value: "favorites", label: `我的收藏 (${favorites})` },
               ]} />
             <div className="flex min-w-0 gap-2 max-sm:w-full">
               <label className="w-30 shrink-0 sm:hidden">

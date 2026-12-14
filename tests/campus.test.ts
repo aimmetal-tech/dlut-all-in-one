@@ -6,6 +6,8 @@ import { affairs, affairsLogin, SchoolConnection, teaching, teachingLogin } from
 import { cachedRead } from "../src/lib/campus/cache.ts";
 import { parseCatalog, queryParameters, parseLessons, searchCourses } from "../src/lib/campus/courses.ts";
 import { getProgram, parseProgram } from "../src/lib/campus/program.ts";
+import { creditProgress, selectModules } from "../src/lib/campus/program-progress.ts";
+import { loadCampus } from "../src/lib/campus/client.ts";
 import { getStudentProfile, peekStudentProfile } from "../src/lib/campus/profile.ts";
 import { getAffairs, parseCounters } from "../src/lib/campus/affairs.ts";
 
@@ -18,6 +20,19 @@ const form = `
   <select id="campusAssoc"><option value="">...</option><option value="4">开发区校区</option></select>
   <select id="compulsorys"><option value="ELECTIVE">选修</option></select>`;
 const departments = [{ id: 15, code: "A", nameZh: "示例学院" }];
+
+test("校园查询保留筛选和页码，仅主动刷新携带刷新头，错误保留状态码", async () => {
+  const { signal } = new AbortController();
+  const request: typeof fetch = async (url, init) => {
+    assert.equal(url, "/api/campus/courses?code=C100&page=2");
+    assert.equal(init?.signal, signal);
+    return new Headers(init?.headers).get("X-Campus-Refresh") === "1"
+      ? Response.json({ error: "请登录" }, { status: 401 }) : Response.json({ page: 2 });
+  };
+  const path = "/courses?code=C100&page=2";
+  assert.deepEqual(await loadCampus(path, false, signal, request), { data: { page: 2 } });
+  assert.deepEqual(await loadCampus(path, true, signal, request), { error: "请登录", status: 401 });
+});
 
 test("使用教务默认学期，筛选项映射并限制外部输入", () => {
   const catalog = parseCatalog(form, departments);
@@ -275,12 +290,27 @@ function programWith(outerCourseList: object[], coreCourses: object[] = [], core
   return parseProgram(`var model = ${JSON.stringify({ ...summary, moduleList, outerCourseList })};`);
 }
 
+test("培养方案按模块名或课程代码筛选，未修必修课排除选修，归入课程保留层级", () => {
+  const missing = { ...economics, code: "CS1", compulsory: true, finalResultType: { $name: "UNREPAIRED" } };
+  const { modules } = programWith([art], [missing, { ...missing, code: "CS2", compulsory: false }]);
+  const required = selectModules(modules, "missingRequired", "通识课程");
+  assert.equal(required.length, 1);
+  assert.deepEqual(required[0].children[0].courses.map(c => c.code), ["CS1"]);
+  const byCode = selectModules(modules, "all", " cs2 ");
+  assert.deepEqual(byCode[0].children[0].courses.map(c => c.code), ["CS2"]);
+  assert.deepEqual(selectModules(modules, "outside", ""), [modules[1]]);
+  assert.equal(modules[0].children[0].courses.length, 2);
+});
+
 test("两门计划外课程按代码归入指定层级，补计学分去重并保留教务原值", () => {
   const plan = programWith([art, economics, economics]);
   const [general, quality] = plan.modules;
   const core = general.children[0];
   const basic = quality.children[0];
   const comprehensive = basic.children[0];
+  assert.deepEqual(creditProgress(plan), { earned: 7.5, percent: 100 });
+  assert.deepEqual(creditProgress(general), { earned: 6, percent: 100 });
+  assert.deepEqual(creditProgress({ ...general, required: 0 }), { earned: 6, percent: 0 });
   assert.deepEqual(core.courses.map(c => [c.code, c.outsidePlan]), [[economics.code, true]]);
   assert.deepEqual(comprehensive.courses.map(c => [c.code, c.outsidePlan]), [[art.code, true]]);
   assert.deepEqual([plan, general, core, quality, basic, comprehensive].map(m => m.outsideEarned),
