@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { literal, normalize, type NoticeHit, type Search } from "../notices/bm25.ts";
 import { dimensions, EmbeddingError, type Embedder } from "../notices/embedding.ts";
 import type { IndexedNotice, NoticeIndex } from "../notices/index.ts";
-import { vectorFile, VectorStore } from "../notices/vectors.ts";
+import { vectorFile } from "../notices/vectors.ts";
 import { matchesSource } from "../notices/feed.ts";
 import { dataDir } from "../site/paths.ts";
 import type { buildHarness } from "./harness.ts";
@@ -16,7 +16,7 @@ export type SemanticBackend = {
 };
 export type SemanticStatus = { status: string; reused: boolean; ms: number };
 
-export function noticeVectors(index: Pick<NoticeIndex, "vectorDocuments">, client: Embedder, directory = dataDir): SemanticBackend {
+export function noticeVectors(index: Pick<NoticeIndex, "vectorSnapshot">, client: Embedder, directory = dataDir): SemanticBackend {
   return {
     async encode(query, signal) {
       if (!existsSync(join(directory, vectorFile))) throw new EmbeddingError("not-ready");
@@ -24,12 +24,7 @@ export function noticeVectors(index: Pick<NoticeIndex, "vectorDocuments">, clien
       return { digest: client.version, vector };
     },
     snapshot(digest) {
-      const store = new VectorStore(directory, true);
-      try {
-        return store.snapshot(index, digest);
-      } finally {
-        store.close();
-      }
+      return index.vectorSnapshot(directory, digest);
     },
   };
 }

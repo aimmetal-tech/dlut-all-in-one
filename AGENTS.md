@@ -107,7 +107,7 @@
 |       |   |-- client.ts        # 浏览器历史通知、正文和引用群码请求
 |       |   |-- feed.ts          # 校区与软件学院栏目、站内路由、来源分组和合并筛选
 |       |   |-- server.ts        # 两站列表解析、首页与历史页缓存、并发合并
-|       |   |-- index.ts         # SQLite 通知存取、收录状态和内存索引失效
+|       |   |-- index.ts         # SQLite 通知存取、收录状态、FTS5 和只读向量快照生命周期
 |       |   |-- bm25.ts          # 内存 FTS5、短语匹配、三路检索和结果合并
 |       |   |-- embedding.ts     # 硅基流动 BGE-M3 批量编码、顺序与向量校验
 |       |   |-- vectors.ts       # 分段、向量持久化、断点续建与版本校验
@@ -145,7 +145,7 @@
 |   |-- notice-article.test.ts   # 正文解析、链接筛选与附件下载
 |   |-- notice-group-codes.test.ts # 合成群码、非群表单、图片去重与失败隔离
 |   |-- notice-index.test.ts     # BM25 排名、中文片段、标识、跨连接更新和同步恢复
-|   |-- notice-vectors.test.ts   # 分段、BGE-M3 响应、密钥隔离、续建、撤稿和版本切换
+|   |-- notice-vectors.test.ts   # 分段、BGE-M3、续建、跨请求快照复用、并发失效和版本切换
 |   |-- agent-startup.test.ts    # 未运行启动钩子时首次问答触发通知同步
 |   |-- agent-conversation.test.ts # 账号隔离、重启恢复、重答和过期写入
 |   |-- agent-harness.test.ts    # 相对周与学期边界、追问继承、明确更正及引用定位

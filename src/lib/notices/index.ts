@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { dataDir } from "../site/paths.ts";
 import { noticePath, sources, type Feed, type Notice } from "./feed.ts";
 import { normalize, NoticeSearch, type Search } from "./bm25.ts";
+import { VectorStore } from "./vectors.ts";
 
 export type { NoticeHit } from "./bm25.ts";
 export type IndexedNotice = Notice & {
@@ -19,6 +20,11 @@ export const pollInterval = 600_000;
 export class NoticeIndex {
   private db: DatabaseSync;
   private cache?: { version: number; engine: NoticeSearch };
+  private vectors?: {
+    directory: string;
+    reader: VectorStore;
+    snapshot?: { notices: number; vectors: number; digest: string; passages: ReturnType<VectorStore["snapshot"]> };
+  };
 
   constructor(directory: string, { readOnly = false } = {}) {
     if (!readOnly) mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -41,7 +47,34 @@ export class NoticeIndex {
 
   close() {
     this.cache?.engine.close();
+    this.cache = undefined;
+    this.vectors?.reader.close();
+    this.vectors = undefined;
     this.db.close();
+  }
+
+  private vectorRevision() {
+    return Number(this.db.prepare("SELECT total_changes() + data_version AS version FROM pragma_data_version").get()!.version);
+  }
+
+  // 同一索引下的请求共享只读连接。data_version 只能在同一连接的不同时刻比较。
+  vectorSnapshot(directory: string, digest: string) {
+    const notices = this.vectorRevision();
+    if (this.vectors?.directory !== directory) {
+      this.vectors?.reader.close();
+      this.vectors = undefined;
+      this.vectors = { directory, reader: new VectorStore(directory, true) };
+    }
+    const { reader, snapshot } = this.vectors;
+    const vectors = reader.dataVersion();
+    if (snapshot && snapshot.notices === notices && snapshot.vectors === vectors && snapshot.digest === digest) {
+      return snapshot.passages;
+    }
+    this.vectors.snapshot = undefined;
+    const passages = reader.snapshot(this, digest);
+    if (notices !== this.vectorRevision() || vectors !== reader.dataVersion()) return;
+    this.vectors.snapshot = { notices, vectors, digest, passages };
+    return passages;
   }
 
   search(query: Search) {

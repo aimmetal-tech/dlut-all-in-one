@@ -142,6 +142,50 @@ test("按 8 段提交，失败后重开续建，更新和撤稿不留旧结果�
   assert.equal(reopen(true).snapshot(index, "v1")!.length, 8);
 });
 
+test("100 个独立后端复用同一快照，跨连接修改、同步中断和撤稿不会返回旧内容", async t => {
+  const { index, dir, store, write } = await fixture(t);
+  const client = { version: "v1", async embed(batch: string[]) { return batch.map(() => unit()); } };
+  write([notice(1), notice(2)]);
+  await store.sync(index, client);
+  const reader = new NoticeIndex(dir, { readOnly: true });
+  const snapshot = () => noticeVectors(reader, client, dir).snapshot(client.version);
+  const load = t.mock.method(reader, "vectorDocuments");
+  const first = snapshot();
+  assert.equal(first?.length, 2);
+  for (let i = 0; i < 100; i++) assert.equal(snapshot(), first);
+  assert.equal(load.mock.callCount(), 1);
+  index.save("campus/1", "变更", []);
+  assert.equal(snapshot(), undefined);
+  await store.sync(index, client);
+  assert.equal(snapshot()?.find(p => p.article.key === "campus/1")?.text, "变更");
+  write([notice(2)]);
+  assert.deepEqual(snapshot()?.map(p => p.article.key), ["campus/2"]);
+  await store.sync(index, { ...client, version: "v2" });
+  assert.equal(snapshot(), undefined);
+  assert.equal(noticeVectors(reader, client, dir).snapshot("v2")?.length, 1);
+  reader.close();
+  assert.throws(snapshot);
+});
+
+test("构建中途收到其他连接的提交时丢弃快照", async t => {
+  const { index, dir, store, write } = await fixture(t);
+  const client = { version: "v1", async embed() { return [unit()]; } };
+  write([notice(1)]);
+  await store.sync(index, client);
+  const reader = new NoticeIndex(dir, { readOnly: true });
+  const original = reader.vectorDocuments.bind(reader);
+  t.mock.method(reader, "vectorDocuments", () => {
+    const rows = original();
+    index.save("campus/1", "已经更新", []);
+    return rows;
+  }, { times: 1 });
+  assert.equal(reader.vectorSnapshot(dir, client.version), undefined);
+  assert.equal(reader.vectorSnapshot(dir, client.version), undefined);
+  await store.sync(index, client);
+  assert.equal(reader.vectorSnapshot(dir, client.version)?.[0].text, "已经更新");
+  reader.close();
+});
+
 test("编码版本变化时拒用旧向量，重建后才可读取", async t => {
   const { index, store, write } = await fixture(t);
   write([notice(1)]);

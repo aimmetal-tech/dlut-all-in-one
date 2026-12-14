@@ -55,6 +55,10 @@ export class VectorStore {
 
   close() { this.db.close(); }
 
+  dataVersion() {
+    return Number(this.db.prepare("PRAGMA data_version").get()!.data_version);
+  }
+
   async sync(index: Catalog, client: Embedder, signal = new AbortController().signal) {
     signal.throwIfAborted();
     const all = index.vectorDocuments().flatMap(chunks);
