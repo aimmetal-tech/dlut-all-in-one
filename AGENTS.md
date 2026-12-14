@@ -8,6 +8,7 @@
 .
 |-- .github/workflows/deploy.yml # 仅手动发布 main，隔离预检、构建、签名与传输
 |-- .dockerignore                # 镜像构建上下文白名单
+|-- .env.example                 # 本机智能助手、语义检索和大工自动登录的可选配置模板
 |-- .gitattributes               # 部署文件统一 LF 换行
 |-- Dockerfile                   # Node 24 构建和非 root Standalone 运行镜像
 |-- README.md                    # 项目简介、运行环境、首次注册与可选配置

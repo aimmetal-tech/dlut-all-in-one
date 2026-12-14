@@ -6,4 +6,5 @@ next-env.d.ts
 *.tsbuildinfo
 *.log
 .env*
+!/.env.example
 .session_cookies*
