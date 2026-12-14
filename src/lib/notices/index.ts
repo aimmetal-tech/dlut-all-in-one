@@ -5,6 +5,7 @@ import { dataDir } from "../site/paths.ts";
 import { noticePath, sources, type Feed, type Notice } from "./feed.ts";
 import { normalize, NoticeSearch, type Search } from "./bm25.ts";
 import { VectorStore } from "./vectors.ts";
+import type { Embedder } from "./embedding.ts";
 
 export type { NoticeHit } from "./bm25.ts";
 export type IndexedNotice = Notice & {
@@ -17,8 +18,29 @@ type Row = Omit<IndexedNotice, "attachments"> & { attachments: string };
 const day = 86_400_000;
 export const pollInterval = 600_000;
 
+// 栏目轮询和正文抓取时间不影响内容版本。每个键只保留最后的变化，撤稿也能增量清理。
+const changedText = `OLD.title IS NOT NEW.title OR OLD.source IS NOT NEW.source OR
+  OLD.date IS NOT NEW.date OR OLD.url IS NOT NEW.url OR OLD.text IS NOT NEW.text OR
+  OLD.attachments IS NOT NEW.attachments`;
+const changedState = "OLD.stale != NEW.stale OR (OLD.fetched IS NULL) != (NEW.fetched IS NULL)";
+const triggers = ["INSERT", "DELETE", "UPDATE"].map(event => {
+  const key = event === "DELETE" ? "OLD.key" : "NEW.key";
+  const update = event === "UPDATE";
+  return `CREATE TRIGGER IF NOT EXISTS notice_revision_${event} AFTER ${event} ON notices
+    ${update ? "WHEN " + changedText + " OR " + changedState : ""}
+    BEGIN
+      UPDATE notice_revision SET vectors=vectors+1,
+        lexical=lexical+(${update ? changedText : 1}), state=state+(${update ? changedState : 1});
+      INSERT INTO vector_changes(key, revision) VALUES (${key}, (SELECT vectors FROM notice_revision))
+        ON CONFLICT(key) DO UPDATE SET revision=excluded.revision;
+    END;`;
+}).join("\n");
+
 export class NoticeIndex {
   private db: DatabaseSync;
+  private readonly directory: string;
+  private readonly versioned: boolean;
+  private writer?: VectorStore;
   private cache?: { version: number; engine: NoticeSearch };
   private vectors?: {
     directory: string;
@@ -27,12 +49,18 @@ export class NoticeIndex {
   };
 
   constructor(directory: string, { readOnly = false } = {}) {
+    this.directory = directory;
     if (!readOnly) mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(join(directory, "notices.sqlite"), { readOnly });
-    if (readOnly) return;
+    if (readOnly) {
+      this.versioned = !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='notice_revision'").get();
+      return;
+    }
+    this.versioned = true;
     this.db.exec(`
       PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
+      BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS feeds (
         source TEXT PRIMARY KEY, checked INTEGER NOT NULL, archived INTEGER,
         partial INTEGER NOT NULL, stale INTEGER NOT NULL
@@ -42,6 +70,14 @@ export class NoticeIndex {
         url TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', attachments TEXT NOT NULL DEFAULT '[]',
         heading TEXT NOT NULL, content TEXT NOT NULL DEFAULT '', fetched INTEGER, stale INTEGER NOT NULL DEFAULT 0
       );
+      CREATE TABLE IF NOT EXISTS notice_revision (
+        id INTEGER PRIMARY KEY CHECK(id=1), lexical INTEGER NOT NULL, vectors INTEGER NOT NULL, state INTEGER NOT NULL
+      );
+      INSERT OR IGNORE INTO notice_revision VALUES (1,0,0,0);
+      CREATE TABLE IF NOT EXISTS vector_changes (key TEXT PRIMARY KEY, revision INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS vector_changes_revision ON vector_changes(revision);
+      ${triggers}
+      COMMIT;
     `);
   }
 
@@ -50,16 +86,29 @@ export class NoticeIndex {
     this.cache = undefined;
     this.vectors?.reader.close();
     this.vectors = undefined;
+    this.writer?.close();
+    this.writer = undefined;
     this.db.close();
   }
 
-  private vectorRevision() {
-    return Number(this.db.prepare("SELECT total_changes() + data_version AS version FROM pragma_data_version").get()!.version);
+  revision(field: "lexical" | "vectors" | "state") {
+    if (!this.versioned) return Number(this.db.prepare("PRAGMA data_version").get()!.data_version);
+    return Number(this.db.prepare("SELECT lexical,vectors,state FROM notice_revision").get()![field]);
+  }
+
+  vectorChanges(since: number) {
+    if (!this.versioned) return;
+    return this.db.prepare("SELECT key FROM vector_changes WHERE revision>?").all(since).map(row => String(row.key));
+  }
+
+  syncVectors(client: Embedder) {
+    this.writer ??= new VectorStore(this.directory);
+    return this.writer.sync(this, client);
   }
 
   // 同一索引下的请求共享只读连接。data_version 只能在同一连接的不同时刻比较。
   vectorSnapshot(directory: string, digest: string) {
-    const notices = this.vectorRevision();
+    const notices = this.revision("vectors");
     if (this.vectors?.directory !== directory) {
       this.vectors?.reader.close();
       this.vectors = undefined;
@@ -72,14 +121,13 @@ export class NoticeIndex {
     }
     this.vectors.snapshot = undefined;
     const passages = reader.snapshot(this, digest);
-    if (notices !== this.vectorRevision() || vectors !== reader.dataVersion()) return;
+    if (notices !== this.revision("vectors") || vectors !== reader.dataVersion()) return;
     this.vectors.snapshot = { notices, vectors, digest, passages };
     return passages;
   }
 
   search(query: Search) {
-    // data_version 只反映其他连接提交的更改，本连接在成功写入后主动失效。
-    const version = Number(this.db.prepare("PRAGMA data_version").get()!.data_version);
+    const version = this.revision("lexical");
     if (this.cache?.version !== version) {
       const engine = new NoticeSearch(this.db);
       this.cache?.engine.close();
@@ -96,9 +144,11 @@ export class NoticeIndex {
     if (row) return { ...row, attachments: JSON.parse(row.attachments) };
   }
 
-  vectorDocuments(): IndexedNotice[] {
+  vectorDocuments(keys?: string[]): IndexedNotice[] {
     const rows = this.db.prepare(`SELECT key, source, title, date, url, text, attachments FROM notices
-      WHERE (stale=0 AND fetched IS NOT NULL) OR key LIKE 'wechat/%' ORDER BY date DESC, key DESC`).all() as Row[];
+      WHERE ((stale=0 AND fetched IS NOT NULL) OR key LIKE 'wechat/%')
+      ${keys ? "AND key IN (SELECT value FROM json_each(?))" : ""} ORDER BY date DESC, key DESC`)
+      .all(...(keys ? [JSON.stringify(keys)] : [])) as Row[];
     return rows.map(row => ({ ...row, attachments: JSON.parse(row.attachments) }));
   }
 
@@ -136,25 +186,23 @@ export class NoticeIndex {
         stale=excluded.stale, archived=CASE WHEN ? THEN excluded.archived ELSE archived END`);
     const prune = this.db.prepare("DELETE FROM notices WHERE source=? AND key NOT IN (SELECT value FROM json_each(?))");
     const seen = new Set<string>();
-    let changed = 0;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const now = Date.now();
       for (const feed of feeds) {
         const keys = feed.notices.map(({ source, title, date, url }) => {
           const key = noticePath(url)?.slice("/notices/".length) ?? `wechat/${url.split("/").at(-1)}`;
-          changed += Number(upsert.run(key, source, title, date, url, normalize(title)).changes);
+          upsert.run(key, source, title, date, url, normalize(title));
           seen.add(key);
           return key;
         });
         // 只用完整且新鲜的整栏快照判定撤稿，首页滚动和缺页都不能删掉历史数据。
         const complete = archive && feed.status === "ok" && !feed.partial && keys.length > 0;
-        if (complete) changed += Number(prune.run(feed.source, JSON.stringify(keys)).changes);
+        if (complete) prune.run(feed.source, JSON.stringify(keys));
         record.run(feed.source, now, complete ? now : null,
           Number(!!feed.partial || !keys.length), Number(feed.status !== "ok"), Number(archive));
       }
       this.db.exec("COMMIT");
-      if (changed && this.cache) this.cache.version = -1;
       return seen;
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -173,7 +221,6 @@ export class NoticeIndex {
     this.db.prepare(`UPDATE notices SET text=?, attachments=?, content=?, fetched=?, stale=0,
       title=coalesce(?,title), heading=coalesce(?,heading) WHERE key=?`)
       .run(text, JSON.stringify(attachments), content, Date.now(), fullTitle ?? null, fullTitle ? normalize(fullTitle) : null, key);
-    if (this.cache) this.cache.version = -1;
   }
 
   markStale(key: string) {

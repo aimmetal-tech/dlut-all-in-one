@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { dataDir } from "../site/paths.ts";
 import { bgeM3, dimensions, embeddingModel, EmbeddingError, type Embedder } from "./embedding.ts";
 import { sourceLabel } from "./feed.ts";
 import type { IndexedNotice, NoticeIndex } from "./index.ts";
@@ -9,7 +8,7 @@ import type { IndexedNotice, NoticeIndex } from "./index.ts";
 export const vectorFile = "notice-vectors-bge-m3.sqlite";
 const chunkSize = 500, overlap = 60, batchSize = 8;
 const format = [embeddingModel, dimensions, chunkSize, overlap, "notice-v1"].join(":");
-type Catalog = Pick<NoticeIndex, "vectorDocuments">;
+type Catalog = Pick<NoticeIndex, "vectorDocuments" | "revision" | "vectorChanges">;
 type Chunk = { key: string; position: number; hash: string; text: string; input: string };
 type Stored = { notice_key: string; chunk_index: number; content_hash: string; model_digest: string;
   chunk_text: string; vector: Uint8Array };
@@ -39,6 +38,7 @@ export function chunks(article: IndexedNotice): Chunk[] {
 
 export class VectorStore {
   private db: DatabaseSync;
+  private complete?: { index: Catalog; digest: string; notices: number; vectors: number; count: number };
 
   constructor(directory: string, readOnly = false) {
     this.db = new DatabaseSync(join(directory, vectorFile), { readOnly });
@@ -53,7 +53,10 @@ export class VectorStore {
     `);
   }
 
-  close() { this.db.close(); }
+  close() {
+    this.complete = undefined;
+    this.db.close();
+  }
 
   dataVersion() {
     return Number(this.db.prepare("PRAGMA data_version").get()!.data_version);
@@ -61,31 +64,47 @@ export class VectorStore {
 
   async sync(index: Catalog, client: Embedder, signal = new AbortController().signal) {
     signal.throwIfAborted();
-    const all = index.vectorDocuments().flatMap(chunks);
-    this.db.prepare(`DELETE FROM chunks WHERE content_hash NOT IN (SELECT value FROM json_each(?))`)
-      .run(JSON.stringify(all.map(c => c.hash)));
     const digest = client.version;
+    const notices = index.revision("vectors"), vectors = this.dataVersion();
+    const prev = this.complete;
+    let keys: string[] | undefined;
+    if (prev?.index === index && prev.digest === digest && prev.vectors === vectors) {
+      if (prev.notices === notices) return { chunks: prev.count, embedded: 0 };
+      keys = index.vectorChanges(prev.notices);
+    }
+    // 中途失败、重启或其他连接修改向量库后，下一轮完整核对已提交的批次。
+    this.complete = undefined;
+    const all = index.vectorDocuments(keys).flatMap(chunks);
+    const scope = keys ? "notice_key IN (SELECT value FROM json_each(?)) AND " : "";
+    const args = keys ? [JSON.stringify(keys)] : [];
     const old = this.db.prepare(`SELECT notice_key, chunk_index, content_hash FROM chunks
-      WHERE model_digest=? AND length(vector)=?`).all(digest, dimensions * 4);
+      WHERE ${scope}model_digest=? AND length(vector)=?`).all(...args, digest, dimensions * 4);
+    this.db.prepare(`DELETE FROM chunks WHERE ${scope}content_hash NOT IN (SELECT value FROM json_each(?))`)
+      .run(...args, JSON.stringify(all.map(c => c.hash)));
     const hashes = new Map(old.map(r => [`${r.notice_key}:${r.chunk_index}`, r.content_hash]));
     const pending = all.filter(c => hashes.get(`${c.key}:${c.position}`) !== c.hash);
     const put = this.db.prepare(`INSERT OR REPLACE INTO chunks
       (notice_key, chunk_index, content_hash, model_digest, chunk_text, vector) VALUES (?, ?, ?, ?, ?, ?)`);
     for (let offset = 0; offset < pending.length; offset += batchSize) {
       const batch = pending.slice(offset, offset + batchSize);
-      const vectors = await client.embed(batch.map(c => c.input), AbortSignal.any([signal, AbortSignal.timeout(120_000)]));
+      const encoded = await client.embed(batch.map(c => c.input), AbortSignal.any([signal, AbortSignal.timeout(120_000)]));
       signal.throwIfAborted();
+      if (notices !== index.revision("vectors")) throw new EmbeddingError("catalog-changed");
       // 每批单独提交，重启后按内容哈希从未完成的片段继续。
       this.db.exec("BEGIN IMMEDIATE");
       try {
-        batch.forEach((c, i) => put.run(c.key, c.position, c.hash, digest, c.text, new Uint8Array(vectors[i].buffer)));
+        batch.forEach((c, i) => put.run(c.key, c.position, c.hash, digest, c.text, new Uint8Array(encoded[i].buffer)));
         this.db.exec("COMMIT");
       } catch (error) {
         this.db.exec("ROLLBACK");
         throw error;
       }
     }
-    return { chunks: all.length, embedded: pending.length };
+    const count = keys ? prev!.count - old.length + all.length : all.length;
+    if (notices === index.revision("vectors") && vectors === this.dataVersion()) {
+      this.complete = { index, notices, vectors, digest, count };
+    }
+    return { chunks: count, embedded: pending.length };
   }
 
   // 只在通知、切分规则和模型版本均一致时使用整份向量索引。
@@ -105,23 +124,27 @@ export class VectorStore {
 }
 
 let building: Promise<void> | undefined;
-async function refresh(index: Catalog) {
+let queued: NoticeIndex | undefined;
+async function refresh(index: NoticeIndex) {
   const client = bgeM3();
   if (!client) return;
-  const store = new VectorStore(dataDir);
-  try {
-    await store.sync(index, client);
-  } finally {
-    store.close();
-  }
+  await index.syncVectors(client);
 }
 
-export function updateVectors(index: Catalog) {
-  if (building) return building;
-  building = refresh(index).catch(error => {
-    console.warn("BGE-M3 通知向量同步未完成", error instanceof EmbeddingError ? error.message : error.name);
-  }).finally(() => {
+export function updateVectors(index: NoticeIndex) {
+  queued = index;
+  building ??= (async () => {
+    while (queued) {
+      const next = queued;
+      queued = undefined;
+      try {
+        await refresh(next);
+      } catch (error) {
+        console.warn("BGE-M3 通知向量同步未完成", error instanceof EmbeddingError ? error.message
+          : error instanceof Error ? error.name : typeof error);
+      }
+    }
     building = undefined;
-  });
+  })();
   return building;
 }

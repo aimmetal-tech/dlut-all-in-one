@@ -11,13 +11,15 @@ import type { buildHarness } from "./harness.ts";
 type Passage = { article: IndexedNotice; text: string; vector: Float32Array };
 type Encoded = { digest: string; vector: Float32Array };
 export type SemanticBackend = {
+  revision?: () => number;
   encode: (query: string, signal: AbortSignal) => Promise<Encoded>;
   snapshot: (digest: string) => Passage[] | undefined;
 };
 export type SemanticStatus = { status: string; reused: boolean; ms: number };
 
-export function noticeVectors(index: Pick<NoticeIndex, "vectorSnapshot">, client: Embedder, directory = dataDir): SemanticBackend {
+export function noticeVectors(index: Pick<NoticeIndex, "vectorSnapshot" | "revision">, client: Embedder, directory = dataDir): SemanticBackend {
   return {
+    revision: () => index.revision("vectors"),
     async encode(query, signal) {
       if (!existsSync(join(directory, vectorFile))) throw new EmbeddingError("not-ready");
       const [vector] = await client.embed([query], signal);
@@ -132,13 +134,16 @@ export function createHybridSearch(
       cache.set(query, pending);
     }
     // 查询向量只在本轮复用。等待云端编码时先完成本地关键词检索。
-    const lexical = index.search(filtered);
+    const revision = backend.revision?.();
+    let lexical = index.search(filtered);
     const elapsed = () => Math.round((performance.now() - start) * 100) / 100;
     try {
       const { digest, vector } = await pending;
       signal.throwIfAborted();
       const passages = backend.snapshot(digest);
       if (!passages?.length) throw new EmbeddingError("not-ready");
+      // 云端编码期间可能发生改稿或撤稿，不把旧候选与新快照合并。
+      if (revision !== backend.revision?.()) lexical = index.search(filtered);
       const eligible = !filtered.accepts ? passages : passages.filter(({ article }) => {
         const raw = [article.title, article.text, ...article.attachments.map(a => a.name)].join("\n")
           .normalize("NFKC").toLowerCase();
@@ -153,7 +158,7 @@ export function createHybridSearch(
       else if (error instanceof Error && error.name === "TimeoutError") unavailable = "timeout";
       else if (error instanceof Error && "code" in error && error.code === "ERR_SQLITE_ERROR") unavailable = "index-error";
       else throw error;
-      return { results: filtered === fallback ? lexical : index.search(fallback),
+      return { results: filtered === fallback && revision === backend.revision?.() ? lexical : index.search(fallback),
         semantic: { status: unavailable, reused, ms: elapsed() } };
     }
   };

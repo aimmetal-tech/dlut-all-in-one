@@ -83,6 +83,19 @@ test("向量请求与关键词检索重叠；单轮查询复用并最多生成�
   assert.equal(count, 2);
 });
 
+test("等待查询编码期间撤稿，成功和降级都丢弃旧候选", async () => {
+  for (const ready of [true, false]) {
+    let revision = 1;
+    const index = { search: () => revision === 1 ? [keyword(9)] : [] };
+    const search = createHybridSearch(index, context("报名"), {
+      ...online, revision: () => revision, snapshot: () => ready ? rows : undefined,
+    }, signal);
+    const pending = search({ terms: ["报名"] }, []);
+    revision++;
+    assert.ok(!(await pending).results.some(hit => hit.key === "campus/9"));
+  }
+});
+
 test("模型不在线、超时或版本不一致时保留原排序，用户取消必须继续传播", async () => {
   const lexical = [keyword(1), keyword(2)];
   const index = { search: (input: { accepts?: unknown }) => input.accepts ? [] : lexical };

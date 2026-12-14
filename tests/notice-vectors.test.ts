@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { noticeVectors } from "../src/lib/agent/semantic.ts";
 import { bgeM3, dimensions, embeddingModel, embeddingVersion, type Embedder } from "../src/lib/notices/embedding.ts";
 import { NoticeIndex, type IndexedNotice } from "../src/lib/notices/index.ts";
-import { chunks, VectorStore } from "../src/lib/notices/vectors.ts";
+import { chunks, vectorFile, VectorStore } from "../src/lib/notices/vectors.ts";
 
 function notice(id: number, text = "选课时间") : IndexedNotice {
   return { key: "campus/" + id, source: "campus", date: "2026-12-01", title: "课程" + id,
@@ -184,6 +185,57 @@ test("构建中途收到其他连接的提交时丢弃快照", async t => {
   await store.sync(index, client);
   assert.equal(reader.vectorSnapshot(dir, client.version)?.[0].text, "已经更新");
   reader.close();
+});
+
+test("同内容轮询不重建，增量同步只读变化的通知，撤稿和正文缩短清理多余分片", async t => {
+  const { index, dir, write } = await fixture(t);
+  const docs = [notice(1, "报".repeat(530)), notice(2)];
+  write(docs);
+  const client = { version: "v1", async embed(batch: string[]) { return batch.map(() => unit()); } };
+  const read = t.mock.method(index, "vectorDocuments");
+  assert.deepEqual(await index.syncVectors(client), { chunks: 3, embedded: 3 });
+  const reader = new NoticeIndex(dir, { readOnly: true });
+  const snapshot = reader.vectorSnapshot(dir, "v1");
+  reader.search({ terms: ["选课"] });
+  const engine = reader.searchStats;
+  write(docs);
+  assert.deepEqual(await index.syncVectors(client), { chunks: 3, embedded: 0 });
+  assert.equal(read.mock.callCount(), 1);
+  reader.search({ terms: ["选课"] });
+  assert.equal(reader.searchStats, engine);
+  assert.equal(reader.vectorSnapshot(dir, "v1"), snapshot);
+  index.save("campus/1", "新", []);
+  assert.deepEqual(await index.syncVectors(client), { chunks: 2, embedded: 1 });
+  assert.deepEqual(read.mock.calls.at(-1)?.arguments, [["campus/1"]]);
+  write([docs[1]]);
+  assert.deepEqual(await index.syncVectors(client), { chunks: 1, embedded: 0 });
+  const db = new DatabaseSync(join(dir, vectorFile));
+  assert.equal(db.prepare("SELECT count(*) n FROM chunks").get()?.n, 1);
+  db.exec("DELETE FROM chunks");
+  db.close();
+  assert.equal(reader.vectorSnapshot(dir, "v1"), undefined);
+  assert.deepEqual(await index.syncVectors(client), { chunks: 1, embedded: 1 });
+  assert.equal(read.mock.calls.at(-1)?.arguments[0], undefined);
+  reader.close();
+});
+
+test("向量编码期间正文变化时不发布迟到结果，后续校验可恢复", async t => {
+  const { index, dir, write, store } = await fixture(t);
+  const pending = Promise.withResolvers<Float32Array[]>();
+  const client = { version: "v1", embed: () => pending.promise };
+  write([notice(1)]);
+  const task = store.sync(index, client);
+  index.save("campus/1", "更新", []);
+  assert.equal(index.vectorSnapshot(dir, "v1"), undefined);
+  pending.resolve([unit()]);
+  await assert.rejects(task, /catalog-changed/);
+  assert.equal(index.vectorSnapshot(dir, "v1"), undefined);
+  assert.equal((await store.sync(index, client)).embedded, 1);
+  assert.equal(index.vectorSnapshot(dir, "v1")?.[0].text, "更新");
+  index.markStale("campus/1");
+  assert.deepEqual(index.vectorSnapshot(dir, "v1"), []);
+  index.save("campus/1", "更新", []);
+  assert.equal(index.vectorSnapshot(dir, "v1")?.length, 1);
 });
 
 test("编码版本变化时拒用旧向量，重建后才可读取", async t => {
