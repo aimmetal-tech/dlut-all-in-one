@@ -74,6 +74,12 @@ export class NoticeIndex {
       );
       CREATE INDEX IF NOT EXISTS notices_date ON notices(date DESC, key DESC);
       CREATE INDEX IF NOT EXISTS notices_source_date ON notices(source, date DESC, key DESC);
+      CREATE TABLE IF NOT EXISTS notice_baselines (source TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS notice_events (
+        key TEXT PRIMARY KEY, discovered INTEGER NOT NULL, state TEXT NOT NULL, facts TEXT
+      );
+      CREATE INDEX IF NOT EXISTS notice_events_pending ON notice_events(state, discovered);
+      CREATE TABLE IF NOT EXISTS notice_seen (identity TEXT PRIMARY KEY, key TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS notice_revision (
         id INTEGER PRIMARY KEY CHECK(id=1), lexical INTEGER NOT NULL, vectors INTEGER NOT NULL, state INTEGER NOT NULL
       );
@@ -225,7 +231,18 @@ export class NoticeIndex {
     return row.fresh !== Object.keys(sources).length;
   }
 
+  private duplicateTitle(key: string, date: string, title: string) {
+    if (title.endsWith("...")) return false;
+    const identity = date + title;
+    return !this.db.prepare("INSERT OR IGNORE INTO notice_seen VALUES (?,?)").run(identity, key).changes &&
+      this.db.prepare("SELECT key FROM notice_seen WHERE identity=?").get(identity)!.key !== key;
+  }
+
   merge(feeds: Feed[], archive: boolean) {
+    const baseline = this.db.prepare("INSERT OR IGNORE INTO notice_baselines VALUES (?)");
+    const exists = this.db.prepare("SELECT 1 FROM notices WHERE key=?");
+    const remember = this.db.prepare("INSERT OR IGNORE INTO notice_seen VALUES (?,?)");
+    const event = this.db.prepare("INSERT OR IGNORE INTO notice_events VALUES (?,?,'pending',NULL)");
     const upsert = this.db.prepare(`
       INSERT INTO notices (key, source, title, date, url, heading) VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(key) DO UPDATE SET source=excluded.source, title=excluded.title, date=excluded.date,
@@ -243,8 +260,13 @@ export class NoticeIndex {
     try {
       const now = Date.now();
       for (const feed of feeds) {
+        const fresh = !archive && feed.status === "ok" && !feed.partial && feed.notices.length > 0;
+        const notify = fresh && !baseline.run(feed.source).changes;
         const keys = feed.notices.map(({ source, title, date, url }) => {
           const key = noticePath(url)?.slice("/notices/".length) ?? `wechat/${url.split("/").at(-1)}`;
+          const first = remember.run(url, key).changes;
+          const duplicate = this.duplicateTitle(key, date, title);
+          if (notify && first && !duplicate && !exists.get(key)) event.run(key, now);
           upsert.run(key, source, title, date, url, normalize(title));
           seen.add(key);
           return key;
@@ -270,6 +292,12 @@ export class NoticeIndex {
   }
 
   save(key: string, text: string, attachments: IndexedNotice["attachments"], fullTitle?: string) {
+    if (fullTitle) {
+      const row = this.db.prepare("SELECT date FROM notices WHERE key=?").get(key);
+      if (row && this.duplicateTitle(key, String(row.date), fullTitle)) {
+        this.db.prepare("DELETE FROM notice_events WHERE key=? AND state='pending'").run(key);
+      }
+    }
     const content = [text, ...attachments.map(file => file.name)].map(normalize).join("\n");
     this.db.prepare(`UPDATE notices SET text=?, attachments=?, content=?, fetched=?, stale=0,
       title=coalesce(?,title), heading=coalesce(?,heading) WHERE key=?`)
@@ -278,6 +306,21 @@ export class NoticeIndex {
 
   markStale(key: string) {
     this.db.prepare("UPDATE notices SET stale=1 WHERE key=?").run(key);
+  }
+
+  readyEvents(now: number) {
+    this.db.prepare("UPDATE notice_events SET state='expired' WHERE state='pending' AND discovered<=?").run(now - day);
+    return this.db.prepare(`SELECT e.key,e.discovered,e.facts FROM notice_events e JOIN notices n USING(key)
+      WHERE e.state='pending' AND ((n.fetched IS NOT NULL AND n.stale=0) OR n.key LIKE 'wechat/%')
+      ORDER BY e.discovered,e.rowid`).all() as { key: string; discovered: number; facts: string | null }[];
+  }
+
+  extracted(key: string, facts: string) {
+    this.db.prepare("UPDATE notice_events SET facts=? WHERE key=?").run(facts, key);
+  }
+
+  processed(key: string) {
+    this.db.prepare("UPDATE notice_events SET state='done' WHERE key=?").run(key);
   }
 }
 
