@@ -84,7 +84,7 @@ function SmsFields({ resendAt, busy, send, sms, setSms }: {
           placeholder="输入短信验证码" value={sms} onChange={setSms} disabled={busy}
           suffix={
             <Button tag="button" type="button" size="small" variant="text" theme="primary" disabled={busy || !!delay || !code.trim()}
-              onClick={() => { send(code); setCode(""); }}>
+              onClick={() => send(code)}>
               {delay ? `${delay}s 后重发` : resendAt ? "重新发送" : "获取验证码"}
             </Button>
           } />
