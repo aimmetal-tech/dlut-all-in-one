@@ -15,7 +15,7 @@ export type NoticeHit = Notice & {
   rrf?: number;
 };
 export type Search = {
-  terms: string[]; source?: Exclude<Filter, "all">; from?: string; to?: string;
+  terms: string[]; key?: string; source?: Exclude<Filter, "all">; from?: string; to?: string;
   scope?: { strict: boolean; matches: (title: string) => boolean };
   accepts?: (notice: Notice & { key: string }, compact: string, spaced: string) => boolean;
 };
@@ -79,6 +79,39 @@ function snippet(text: string, terms: string[]) {
   return (start ? "…" : "") + content.slice(start, start + 160) + (start + 160 < content.length ? "…" : "");
 }
 
+function document({ text, attachments, ...notice }: Row) {
+  const files = (JSON.parse(attachments) as { name: string }[]).map(f => f.name);
+  const heading = normalize(notice.title), body = normalize(text), names = files.map(normalize).join("\n");
+  const spaced = [notice.title, text, ...files].map(field => field.normalize("NFKC").toLowerCase()
+    .replace(/\s+/g, " ").replace(/(?<![a-z0-9]) | (?![a-z0-9])/g, "")).join("\n");
+  return { notice, heading, body, names, compact: [heading, body, names].join("\n"), spaced, excerpt: [text, ...files].join("\n") };
+}
+
+// 浏览按日期索引逐条取，编号追问直接走主键。过滤通过十篇后停止读取。
+export function browse(db: DatabaseSync, { key, source, from, to, scope, accepts }: Search) {
+  const conditions: string[] = [], values: string[] = [];
+  if (key) { conditions.push("key=?"); values.push(key); }
+  if (source && source !== "software") { conditions.push("source=?"); values.push(source); }
+  if (from) { conditions.push("date>=?"); values.push(from); }
+  if (to) { conditions.push("date<=?"); values.push(to); }
+  const where = conditions.length ? "WHERE " + conditions.join(" AND ") : "";
+  const rows = db.prepare(`SELECT key, source, title, date, url, text, attachments FROM notices
+    ${where} ORDER BY date DESC, key DESC`).iterate(...values);
+  const hits: NoticeHit[] = [];
+  for (const row of rows as Iterable<Row>) {
+    if (source && !matchesSource(row.source, source)) continue;
+    if (scope?.strict && !scope.matches(row.title)) continue;
+    const { notice, compact, spaced, excerpt } = document(row);
+    if (accepts && !accepts(notice, compact, spaced)) continue;
+    const rank = hits.length + 1;
+    hits.push({ ...notice, snippet: snippet(excerpt, []), matchedTerms: [], bm25: null, matchType: "latest",
+      ranks: rank <= 5 ? { relevance: rank, latest: rank } : { relevance: rank } });
+    if (rank === 10) break;
+  }
+  if (scope && !scope.strict) hits.sort((a, b) => Number(scope.matches(b.title)) - Number(scope.matches(a.title)));
+  return hits;
+}
+
 export class NoticeSearch {
   private db = new DatabaseSync(":memory:");
   private docs;
@@ -91,13 +124,10 @@ export class NoticeSearch {
     const rows = source.prepare("SELECT key, source, title, date, url, text, attachments FROM notices ORDER BY date DESC, key DESC")
       .all() as Row[];
     this.db.exec("BEGIN");
-    this.docs = rows.map(({ text, attachments, ...notice }, i) => {
-      const files = (JSON.parse(attachments) as { name: string }[]).map(f => f.name);
-      const heading = normalize(notice.title), body = normalize(text), names = files.map(normalize).join("\n");
-      insert.run(i + 1, tokens(heading), tokens(names), tokens(body));
-      const spaced = [notice.title, text, ...files].map(field => field.normalize("NFKC").toLowerCase()
-        .replace(/\s+/g, " ").replace(/(?<![a-z0-9]) | (?![a-z0-9])/g, "")).join("\n");
-      return { notice, heading, compact: [heading, body, names].join("\n"), spaced, excerpt: [text, ...files].join("\n") };
+    this.docs = rows.map((row, i) => {
+      const doc = document(row);
+      insert.run(i + 1, tokens(doc.heading), tokens(doc.names), tokens(doc.body));
+      return doc;
     });
     this.db.exec("COMMIT");
     const size = this.db.prepare("SELECT page_count * page_size AS bytes FROM pragma_page_count(), pragma_page_size()").get()!;
@@ -121,12 +151,21 @@ export class NoticeSearch {
       for (const row of rows) scores.set(row.rowid, row.score);
     }
 
-    const candidates = this.docs.flatMap(({ notice, heading, compact, spaced, excerpt }, i) => {
+    // 别名只扩大候选集，不能改变原始查询的 BM25 分数。
+    const ids = new Set(scores.keys());
+    if (aliasesUsed.length) {
+      const match = aliasesUsed.map(p => `"${tokens(p)}"`).join(" OR ");
+      for (const row of this.db.prepare("SELECT rowid FROM corpus WHERE corpus MATCH ?").iterate(match)) {
+        ids.add(Number(row.rowid));
+      }
+    }
+    const candidates = [...ids].sort((a, b) => a - b).flatMap(id => {
+      const { notice, heading, compact, spaced, excerpt } = this.docs[id - 1];
       if ((source && !matchesSource(notice.source, source)) || (from && notice.date < from) || (to && notice.date > to)) return [];
       if (accepts && !accepts(notice, compact, spaced)) return [];
       const has = (term: string) => checks.get(term)!(compact, spaced);
       const aliases = aliasesUsed.filter(has);
-      const score = scores.get(i + 1);
+      const score = scores.get(id);
       if (words.length && score === undefined && !aliases.length) return [];
       const other = scope && !scope.matches(notice.title) ? 1 : 0;
       if (other && scope?.strict) return [];

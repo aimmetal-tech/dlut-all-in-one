@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { dataDir } from "../site/paths.ts";
 import { noticePath, sources, type Feed, type Notice } from "./feed.ts";
-import { normalize, NoticeSearch, type Search } from "./bm25.ts";
+import { browse, normalize, NoticeSearch, type Search } from "./bm25.ts";
 import { VectorStore } from "./vectors.ts";
 import type { Embedder } from "./embedding.ts";
 
@@ -71,6 +71,8 @@ export class NoticeIndex {
         url TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', attachments TEXT NOT NULL DEFAULT '[]',
         heading TEXT NOT NULL, content TEXT NOT NULL DEFAULT '', fetched INTEGER, stale INTEGER NOT NULL DEFAULT 0
       );
+      CREATE INDEX IF NOT EXISTS notices_date ON notices(date DESC, key DESC);
+      CREATE INDEX IF NOT EXISTS notices_source_date ON notices(source, date DESC, key DESC);
       CREATE TABLE IF NOT EXISTS notice_revision (
         id INTEGER PRIMARY KEY CHECK(id=1), lexical INTEGER NOT NULL, vectors INTEGER NOT NULL, state INTEGER NOT NULL
       );
@@ -128,6 +130,7 @@ export class NoticeIndex {
   }
 
   search(query: Search) {
+    if (query.key || !query.terms.some(t => normalize(t))) return browse(this.db, query);
     const version = this.revision("lexical");
     if (this.cache?.version !== version) {
       const engine = new NoticeSearch(this.db);

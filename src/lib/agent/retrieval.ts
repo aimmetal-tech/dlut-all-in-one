@@ -94,7 +94,7 @@ export function createRetrieval(
     const query: Search = { terms, source, from, to, scope: searchScope };
     // 按上一轮的真实编号定位，避免同名标题、标题修订或候选截断指向其他通知。
     const { results, semantic } = reference || (harness.data.followUp && harness.data.number)
-      ? { results: reference ? index.search({ ...query, terms: [], accepts: n => n.key === reference.key }) : [],
+      ? { results: reference ? index.search({ ...query, terms: [], key: reference.key }) : [],
         semantic: undefined }
       : await hybrid(query, gaps());
     searched = true;

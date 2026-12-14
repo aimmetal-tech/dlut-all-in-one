@@ -72,10 +72,8 @@ test("编号来自结构化历史，检索时绑定本轮重新查到的通知�
   assert.equal(harness.reference?.key, second.key);
   assert.equal(ask("第二个附件是什么？").reference?.key, first.key);
   assert.match(ask("第二个附件是什么？").query(["附件"]), /指南.pdf/);
-  const tools = createRetrieval({ search: ({ accepts }) => {
-    const current = { ...second, title: "已修订标题", source: "campus" as const, url: "" };
-    assert.ok(accepts!(current, "", ""));
-    assert.ok(!accepts!({ ...current, key: first.key }, "", ""));
+  const tools = createRetrieval({ search: ({ key }) => {
+    assert.equal(key, second.key);
     return [];
   }, read: () => assert.fail("未检索到时不能直接读取") }, harness, new AbortController().signal);
   await tools.run({ type: "tool_use", name: "search_notices", id: "lookup", input: { terms: ["附件"] } }, 1);

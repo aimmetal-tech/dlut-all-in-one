@@ -388,3 +388,28 @@ test("首页检查新增，历史缺页和失效不清空；过期正文失败�
   assert.equal(index.read("campus/1"), undefined);
   assert.equal(index.read("campus/2")?.text, "第二版");
 });
+
+test("稀疏查询只访问倒排候选，编号追问和日期浏览不构建全文索引", async t => {
+  const { index, dir } = await fixture(t);
+  index.merge([{ source: "campus", status: "ok", notices: Array.from({ length: 24 },
+    (_, i) => notice(i + 1, i ? "普通" : "形势与政策")) }], true);
+  let visits = 0;
+  const accepts = () => { visits++; return true; };
+  assert.equal(index.search({ terms: [], key: "campus/1", accepts }).length, 1);
+  assert.equal(visits, 1);
+  assert.equal(index.search({ terms: [], source: "campus" }).length, 10);
+  assert.equal(index.searchStats, undefined);
+  for (const term of ["不存在", "形策", "政策"]) {
+    visits = 0;
+    const hits = index.search({ terms: [term], accepts });
+    assert.equal(hits.length, term === "不存在" ? 0 : 1);
+    assert.equal(visits, hits.length);
+  }
+  const db = new DatabaseSync(join(dir, "notices.sqlite"), { readOnly: true });
+  for (const [where, name] of [["", "notices_date"], ["WHERE source='campus'", "notices_source_date"]]) {
+    const plan = db.prepare(`EXPLAIN QUERY PLAN SELECT * FROM notices ${where} ORDER BY date DESC, key DESC`).all();
+    assert.ok(plan.some(row => String(row.detail).includes(name)));
+    assert.ok(plan.every(row => !String(row.detail).includes("TEMP B-TREE")));
+  }
+  db.close();
+});
