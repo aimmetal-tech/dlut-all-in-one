@@ -10,6 +10,7 @@
 |-- .dockerignore                # 镜像构建上下文白名单
 |-- .gitattributes               # 部署文件统一 LF 换行
 |-- Dockerfile                   # Node 24 构建和非 root Standalone 运行镜像
+|-- README.md                    # 项目简介、运行环境、首次注册与可选配置
 |-- docs/
 |   |-- AGENT-ACCURACY.md        # Agentic RAG 原始基线、固定问答集和计分口径
 |   |-- RAG-COMPARISON.md        # 传统与 Agentic RAG 配对评测及性能分析
