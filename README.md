@@ -40,4 +40,6 @@ pnpm dev
 
 ## 开发与部署
 
+开发时可按[项目结构与 UI 数据流](docs/PROJECT-STRUCTURE.md)定位页面、请求和业务规则。重构前的问题及验收标准见 [UI 耦合清单](docs/UI-COUPLING.md)。
+
 运行 `pnpm test` 执行离线测试，运行 `pnpm lint` 检查代码。服务器部署及回滚见[部署说明](docs/DEPLOYMENT.md)，学校网站和各通知栏目见[服务入口](docs/RESOURCES.md)。
