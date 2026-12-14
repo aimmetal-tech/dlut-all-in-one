@@ -1,7 +1,13 @@
-import type { ClassSession, Timetable } from "./types.ts";
+import type { ClassSession, Timetable, TimetableCourse } from "./types.ts";
 
 export const weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 const dayMs = 86_400_000;
+
+export function courseStatus(course: TimetableCourse) {
+  if (!course.needsSchedule) return "无需排课";
+  if (!course.published) return "排课未发布";
+  if (course.exempt) return "免听";
+}
 
 function weekday(date: string) {
   return (new Date(date).getUTCDay() + 6) % 7;

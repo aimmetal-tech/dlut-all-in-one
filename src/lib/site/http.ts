@@ -1,4 +1,5 @@
 import { permitted } from "../auth/http.ts";
+import { hasInvite, inviteRequired } from "./credentials.ts";
 import { lifetime, SiteError, siteStore, type SiteStore } from "./store.ts";
 
 // 浏览器按主机共享 Cookie，本地开发端口和 SSH 转发端口需要独立的登录状态。
@@ -54,7 +55,7 @@ export async function handleSite(req: Request, action: string, store: SiteStore 
       const { username, password, invite } = await input(req);
       if (typeof username !== "string" || typeof password !== "string") throw new SiteError("请输入用户名和密码。");
       if (action === "login") return setSession(req, await store.login(username.trim(), password));
-      if (typeof invite !== "string" || !invite.trim()) throw new SiteError("请输入邀请码。");
+      if (!hasInvite(invite)) throw new SiteError(inviteRequired);
       return setSession(req, await store.register(username.trim(), password, invite.trim()), 201);
     }
     const access = siteAccess(req, store);

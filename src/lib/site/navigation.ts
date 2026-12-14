@@ -1,6 +1,5 @@
 import { noticeFromPath } from "../notices/feed.ts";
 
-export const usernamePattern = /^[\p{Script=Han}a-zA-Z0-9_-]{3,32}$/u;
 // 同一标签页复用频道，避免退出消息触发当前页的第二次跳转。
 let channel: BroadcastChannel | undefined;
 export function siteChannel() {

@@ -5,7 +5,9 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { Button, Input, Radio, type InputRef } from "tdesign-react/lib";
 import { BrowseIcon, BrowseOffIcon, LockOnIcon, TicketIcon, UserIcon } from "tdesign-icons-react";
-import { notifySiteChange, safeReturnPath, siteChannel, usernamePattern } from "@/lib/site/navigation";
+import { signIn } from "@/lib/site/client";
+import { passwordHint } from "@/lib/site/credentials";
+import { notifySiteChange, safeReturnPath, siteChannel } from "@/lib/site/navigation";
 import styles from "./sign-in.module.css";
 
 function field(name: string) {
@@ -28,7 +30,7 @@ function PasswordField({ confirm = false, register, busy }: { confirm?: boolean;
       <label htmlFor={name} className="mb-2 block text-sm font-medium">{label}</label>
       <Input ref={field(name)} name={name} size="large" disabled={busy}
         type={visible ? "text" : "password"} autocomplete={register ? "new-password" : "current-password"}
-        placeholder={confirm ? "再次输入密码" : register ? "10–128 个字符" : "输入工具箱密码"}
+        placeholder={confirm ? "再次输入密码" : register ? passwordHint : "输入工具箱密码"}
         prefixIcon={<LockOnIcon aria-hidden />} suffixIcon={
           <Button tag="button" type="button" variant="text" theme="default" shape="square" size="small"
             aria-label={(visible ? "隐藏" : "显示") + label} disabled={busy}
@@ -56,26 +58,12 @@ export default function SignInForm() {
     event.preventDefault();
     if (busy) return;
     const form = new FormData(event.currentTarget);
-    const username = String(form.get("username")).trim();
-    const password = String(form.get("password"));
-    const invite = String(form.get("invite") ?? "").trim();
-    if (!usernamePattern.test(username)) return setError("用户名需为 3–32 位，可用中文、英文字母、数字、下划线或连字符。");
-    if (register) {
-      if (!invite) return setError("请输入邀请码。");
-      if (password.length < 10 || password.length > 128) return setError("密码需为 10–128 个字符。");
-      if (form.get("confirm") !== password) return setError("两次输入的密码不一致。");
-    }
     setError("");
     setBusy(true);
     try {
-      const response = await fetch(`/api/site/${mode}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(register ? { username, password, invite } : { username, password }),
-      });
-      const result = await response.json();
-      if (!response.ok || !result.ok) {
-        setError(result.error || "操作失败，请重试。");
+      const issue = await signIn(mode, form);
+      if (issue) {
+        setError(issue);
         setBusy(false);
         return;
       }

@@ -4,7 +4,7 @@ import { CookieJar } from "tough-cookie";
 import { login } from "../src/lib/auth/cas.ts";
 import { SchoolConnection, teaching, teachingLogin } from "../src/lib/campus/connection.ts";
 import { getTimetable } from "../src/lib/campus/timetable.ts";
-import { groupOverlaps, slotsFor, weekDates, weekLabel } from "../src/lib/campus/week.ts";
+import { courseStatus, groupOverlaps, slotsFor, weekDates, weekLabel } from "../src/lib/campus/week.ts";
 
 const entry = "/student/for-std/course-table";
 const html = `<select name="allSemesters">
@@ -66,6 +66,15 @@ function mockTeaching(page = html) {
   });
   return { calls, read: (params = "", refresh = false) => getTimetable(client, new URLSearchParams(params), refresh) };
 }
+
+test("课表状态优先显示无需排课，其次未发布，最后免听", async () => {
+  const { courses } = await mockTeaching().read();
+  const course = courses.find(item => item.code === "C1")!;
+  assert.equal(courseStatus(course), undefined);
+  assert.equal(courseStatus({ ...course, exempt: true }), "免听");
+  assert.equal(courseStatus({ ...course, exempt: true, published: false }), "排课未发布");
+  assert.equal(courseStatus({ ...course, exempt: true, published: false, needsSchedule: false }), "无需排课");
+});
 
 test("按教务当前身份查整学期，合并同节多教师，保留冲突教学班并过滤未发布排课", async () => {
   const { read } = mockTeaching();

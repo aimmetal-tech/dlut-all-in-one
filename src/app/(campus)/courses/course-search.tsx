@@ -3,16 +3,13 @@
 import { useState } from "react";
 import { Button, Empty, Input, InputNumber, Select, Tag } from "tdesign-react/lib";
 import { ChevronDownIcon, ChevronUpIcon, LocationIcon, SearchIcon, TimeIcon } from "tdesign-icons-react";
+import { courseQuery, invalidCreditRange, keywordLimit, textFields } from "@/lib/campus/course-query";
 import { filters, type CoursePage, type FilterName, type Offering } from "@/lib/campus/types";
 import { useCampusUrl } from "@/components/webvpn-link";
 import { CampusState, PageHeading, Pager, updateQuery, RefreshButton } from "../shared";
 import { useCampusData } from "../use-campus-data";
 
-const textFields = {
-  name: "课程名称", code: "课程代码", classCode: "教学班代码", className: "教学班名称", room: "教室",
-};
 const advanced: FilterName[] = ["department", "type", "nature", "weekday", "period", "language", "exam", "grade"];
-const queryKeys = [...Object.keys(filters), ...Object.keys(textFields), "minCredits", "maxCredits"];
 const fieldClass = "flex min-w-0 flex-col gap-1.5 text-sm text-ink";
 
 function Search({ result, params }: { result: CoursePage; params: URLSearchParams }) {
@@ -20,7 +17,7 @@ function Search({ result, params }: { result: CoursePage; params: URLSearchParam
   const [values, setValues] = useState<Record<string, string>>(() => ({ ...Object.fromEntries(params), semester, level }));
   const [extra, setExtra] = useState(() =>
     [...advanced, "classCode", "className", "room", "minCredits", "maxCredits"].some(key => params.has(key)));
-  const invalidRange = !!values.minCredits && !!values.maxCredits && Number(values.minCredits) > Number(values.maxCredits);
+  const invalidRange = invalidCreditRange(values.minCredits, values.maxCredits);
 
   function change(name: string, value: string) {
     setValues(current => ({ ...current, [name]: value }));
@@ -49,7 +46,7 @@ function Search({ result, params }: { result: CoursePage; params: URLSearchParam
   const text = (name: keyof typeof textFields) => (
     <label className={fieldClass}>
       {textFields[name]}
-      <Input name={name} value={values[name] ?? ""} clearable maxlength={120}
+      <Input name={name} value={values[name] ?? ""} clearable maxlength={keywordLimit}
         placeholder={`输入${textFields[name]}`} onChange={value => change(name, String(value))} />
     </label>
   );
@@ -67,12 +64,7 @@ function Search({ result, params }: { result: CoursePage; params: URLSearchParam
     <form className="surface p-4 sm:p-6" aria-label="筛选教学班" onSubmit={event => {
       event.preventDefault();
       if (invalidRange) return;
-      const query = new URLSearchParams();
-      for (const name of queryKeys) {
-        const value = values[name]?.trim();
-        if (value) query.set(name, value);
-      }
-      updateQuery(query);
+      updateQuery(courseQuery(values));
     }}>
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-6 xl:grid-cols-[1.6fr_1fr_1.1fr_1.35fr_1.2fr] sm:[&>label]:col-span-2 sm:max-xl:[&>label:nth-last-child(-n+2)]:col-span-3 xl:[&>label]:col-span-1">
         <div className="col-span-2 min-w-0 xl:col-span-1">{select("semester")}</div>

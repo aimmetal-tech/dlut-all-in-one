@@ -5,6 +5,7 @@ import { login } from "../src/lib/auth/cas.ts";
 import { affairs, affairsLogin, SchoolConnection, teaching, teachingLogin } from "../src/lib/campus/connection.ts";
 import { cachedRead } from "../src/lib/campus/cache.ts";
 import { parseCatalog, queryParameters, parseLessons, searchCourses } from "../src/lib/campus/courses.ts";
+import { courseQuery, invalidCreditRange, keywordLimit } from "../src/lib/campus/course-query.ts";
 import { getProgram, parseProgram } from "../src/lib/campus/program.ts";
 import { creditProgress, selectModules } from "../src/lib/campus/program-progress.ts";
 import { loadCampus } from "../src/lib/campus/client.ts";
@@ -32,6 +33,26 @@ test("校园查询保留筛选和页码，仅主动刷新携带刷新头，错�
   const path = "/courses?code=C100&page=2";
   assert.deepEqual(await loadCampus(path, false, signal, request), { data: { page: 2 } });
   assert.deepEqual(await loadCampus(path, true, signal, request), { error: "请登录", status: 401 });
+});
+
+test("开课表单剔除未知字段、旧页码和空值，学分和关键词边界与教务请求一致", () => {
+  const options = parseCatalog(form, departments);
+  const params = courseQuery({
+    semester: "12", level: "2", name: " ", code: " C100 ", page: "3", id: "other", minCredits: "0", maxCredits: "2.5",
+  });
+  assert.deepEqual(Object.fromEntries(params), { semester: "12", level: "2", code: "C100", minCredits: "0", maxCredits: "2.5" });
+  const { query } = queryParameters(params, options);
+  assert.equal(query.get("queryPage__"), "1,20");
+  assert.equal(query.get("creditsGte"), "0");
+  assert.equal(query.get("creditsLte"), "2.5");
+  assert.equal(invalidCreditRange("2", null), false);
+  assert.equal(invalidCreditRange("2.5", "2.5"), false);
+  assert.equal(invalidCreditRange("10", "2.5"), true);
+  params.set("minCredits", "10");
+  assert.throws(() => queryParameters(params, options), /最低学分/);
+  assert.equal(keywordLimit, 120);
+  queryParameters(courseQuery({ name: "课".repeat(keywordLimit) }), options);
+  assert.throws(() => queryParameters(courseQuery({ name: "课".repeat(keywordLimit + 1) }), options), /关键词长度/);
 });
 
 test("使用教务默认学期，筛选项映射并限制外部输入", () => {

@@ -1,6 +1,7 @@
 import { load } from "cheerio";
 import { cachedRead } from "./cache.ts";
 import { CampusError, type SchoolConnection } from "./connection.ts";
+import { invalidCreditRange, keywordLimit, type CourseInput } from "./course-query.ts";
 import type { Catalog, CoursePage, FilterName, Meeting, Offering } from "./types.ts";
 
 const selectIds = {
@@ -12,11 +13,11 @@ const params = {
   campus: "campusAssoc", level: "bizTypeAssoc", type: "courseTypeAssoc",
   department: "openDepartmentAssocs", nature: "compulsory", weekday: "weekIndexs",
   period: "courseIndexs", language: "teachLangAssoc", exam: "examModeAssoc", grade: "grades",
-} as const;
+} as const satisfies Record<Exclude<FilterName, "semester">, string>;
 const textParams = {
   name: "courseNameZhLike", code: "courseCodeLike", classCode: "codeLike", className: "nameZhLike",
   minCredits: "creditsGte", maxCredits: "creditsLte", room: "roomNameLike",
-};
+} satisfies Record<CourseInput, string>;
 
 type Department = { id: number; nameZh: string; code: string };
 
@@ -53,12 +54,12 @@ export function queryParameters(input: URLSearchParams, options: Catalog) {
   for (const [key, param] of Object.entries(textParams)) {
     const value = input.get(key)?.trim();
     if (!value) continue;
-    if (value.length > 120 || (key.endsWith("Credits") && !/^\d+(\.\d+)?$/.test(value))) {
+    if (value.length > keywordLimit || (key.endsWith("Credits") && !/^\d+(\.\d+)?$/.test(value))) {
       throw new CampusError("请检查关键词长度和学分范围。", 400);
     }
     query.set(param, value);
   }
-  if (query.has("creditsGte") && query.has("creditsLte") && Number(query.get("creditsGte")) > Number(query.get("creditsLte"))) {
+  if (invalidCreditRange(query.get(textParams.minCredits), query.get(textParams.maxCredits))) {
     throw new CampusError("最低学分不能高于最高学分。", 400);
   }
   return { semester, level, query };

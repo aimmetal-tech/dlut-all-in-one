@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { lifetime, SiteError, SiteStore } from "../src/lib/site/store.ts";
+import { signIn } from "../src/lib/site/client.ts";
 
 const password = "test-only-toolbox-password";
 const rejected = (status: number) => (error: unknown) => error instanceof SiteError && error.status === status;
@@ -26,6 +27,42 @@ async function fixture(t: TestContext) {
   });
   return { dir, db: open(), open, close };
 }
+
+test("注册密码边界与服务端一致，空邀请码和确认不符不提交，登录不附带注册字段", async t => {
+  const { db } = await fixture(t);
+  const form = new FormData();
+  form.set("username", " owner ");
+  form.set("invite", " test ");
+  const calls: unknown[] = [];
+  const request: typeof fetch = async (path, init) => {
+    calls.push([path, JSON.parse(String(init?.body))]);
+    return Response.json({ ok: true });
+  };
+  for (const length of [9, 129]) {
+    const value = "a".repeat(length);
+    form.set("password", value);
+    form.set("confirm", value);
+    const error = await signIn("register", form, request);
+    assert.equal(error, "密码需为 10–128 个字符。");
+    await assert.rejects(db.register("owner", value, "test"), { message: error });
+  }
+  form.set("password", password);
+  assert.equal(await signIn("register", form, request), "两次输入的密码不一致。");
+  form.set("invite", " ");
+  assert.equal(await signIn("register", form, request), "请输入邀请码。");
+  assert.equal(calls.length, 0);
+  form.set("invite", " test ");
+  for (const length of [10, 128]) {
+    const value = "a".repeat(length);
+    form.set("password", value);
+    form.set("confirm", value);
+    assert.equal(await signIn("register", form, request), undefined);
+    assert.deepEqual(calls.pop(), ["/api/site/register", { username: "owner", password: value, invite: "test" }]);
+  }
+  form.set("password", "short");
+  assert.equal(await signIn("login", form, request), undefined);
+  assert.deepEqual(calls.pop(), ["/api/site/login", { username: "owner", password: "short" }]);
+});
 
 test("首次邀请码只能建立一个管理员，重新签发作废旧码，重启后会话可恢复且库中无明文凭据", async t => {
   const { db, dir, open, close } = await fixture(t);

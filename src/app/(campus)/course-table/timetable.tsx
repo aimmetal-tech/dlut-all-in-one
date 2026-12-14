@@ -4,8 +4,8 @@ import { useMemo, useState, type CSSProperties } from "react";
 import Link from "next/link";
 import { Button, Dialog, Empty, Select, Tag } from "tdesign-react/lib";
 import { ArrowRightIcon, ChevronLeftIcon, ChevronRightIcon, ChevronDownIcon, LocationIcon, UserIcon } from "tdesign-icons-react";
-import type { Timetable, TimetableCourse } from "@/lib/campus/types";
-import { groupOverlaps, slotsFor, weekDates, weekLabel, weekdays, type Slot } from "@/lib/campus/week";
+import type { Timetable } from "@/lib/campus/types";
+import { courseStatus, groupOverlaps, slotsFor, weekDates, weekLabel, weekdays, type Slot } from "@/lib/campus/week";
 import { CampusState, PageHeading, updateQuery, RefreshButton } from "../shared";
 import { useCampusData } from "../use-campus-data";
 import styles from "./timetable.module.css";
@@ -20,12 +20,6 @@ function timeLabel(data: Timetable, slot: Slot) {
   const start = data.periods[slot.from].index;
   const end = data.periods[slot.to].index;
   return `第 ${start === end ? start : start + "–" + end} 节 · ${slot.start}–${slot.end}`;
-}
-
-function courseStatus(course: TimetableCourse) {
-  if (!course.needsSchedule) return "无需排课";
-  if (!course.published) return "排课未发布";
-  if (course.exempt) return "免听";
 }
 
 function CourseDetail({ data, index, slots, close }: {

@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { dataDir } from "./paths.ts";
-import { usernamePattern } from "./navigation.ts";
+import { maxPasswordLength, registrationPasswordError, usernameError } from "./credentials.ts";
 
 export type SiteUser = { id: string; username: string; admin: boolean };
 export const lifetime = 7 * 24 * 60 * 60;
@@ -123,8 +123,8 @@ export class SiteStore {
   }
 
   async register(username: string, password: string, code: string) {
-    if (!usernamePattern.test(username)) throw new SiteError("用户名需为 3–32 位，可用中文、英文字母、数字、下划线或连字符。");
-    if (password.length < 10 || password.length > 128) throw new SiteError("密码需为 10–128 个字符。");
+    const error = usernameError(username) ?? registrationPasswordError(password);
+    if (error) throw new SiteError(error);
     this.invite(code);
     const salt = randomBytes(16).toString("hex");
     const hash = (await derive(password, salt)).toString("hex");
@@ -142,7 +142,7 @@ export class SiteStore {
 
   async login(username: string, password: string) {
     const invalid = () => new SiteError("用户名或密码错误。", 401);
-    if (!usernamePattern.test(username) || !password || password.length > 128) throw invalid();
+    if (usernameError(username) || !password || password.length > maxPasswordLength) throw invalid();
     const row = this.db.prepare("SELECT id,salt,password_hash FROM users WHERE username=?").get(username);
     if (!row) throw invalid();
     const key = String(row.id);
