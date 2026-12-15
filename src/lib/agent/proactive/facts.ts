@@ -32,14 +32,14 @@ export async function structured<T>(model: Model, system: string, data: unknown,
   return result as T;
 }
 
-export type Quote = { part: string; start: number; end: number; text: string };
+export type Quote = { key:string; part: string; start: number; end: number; text: string };
 export function locate(notice: IndexedNotice, text: string): Quote {
   const parts = [{part:"title",value:notice.title},{part:"text",value:notice.text},
     ...notice.attachments.map(a => ({part:"attachment/"+a.id,value:a.name}))];
   if (typeof text==="string" && text.trim()) {
     for (const {part,value} of parts) {
       const start = value.indexOf(text);
-      if (start>=0) return {part,start,end:start+text.length,text};
+      if (start>=0) return {key:notice.key,part,start,end:start+text.length,text};
     }
   }
   throw new Error("通知事实缺少原文依据");

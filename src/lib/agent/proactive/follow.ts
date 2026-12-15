@@ -42,6 +42,7 @@ export async function manageFollow(storage:PushStore|(()=>PushStore),user:string
   const confirm=control.test(q);
   if (listing.test(q)) return list();
   if (!confirm && !intent.test(q) && !pending.ask) return;
+  if (!confirm && !pending.ask && /不会参加|未报名|没有报名|还没报名|是否已报名|已报名吗/.test(q)) return;
   if (!confirm && !pending.ask && /(?:怎么|如何|可以吗|什么是|能不能).*(?:关注|订阅|提醒)|(?:报名了吗|参加吗|会参加吗|提醒过吗)$/.test(q)) return;
   const agenda=db.prepare(`SELECT m.id,m.version,json_extract(m.facts,'$.topic') topic FROM impacts i
     JOIN matters m ON m.id=i.matter WHERE i.user=? AND i.state='open' AND m.state='open'
@@ -68,6 +69,7 @@ qq 默认 true。仅本人明确开启夜间紧急例外才允许 urgent=true。
     }
     if (!active()) return;
     if (cmd.op==="none") return;
+    if (typeof cmd.clarification!=="string" || !Number.isSafeInteger(cmd.target)) return "未能核对关注要求，请重新说明。";
     if (cmd.op==="query") return list();
   }
   return store.transaction(()=>{
@@ -87,7 +89,7 @@ qq 默认 true。仅本人明确开启夜间紧急例外才允许 urgent=true。
         if (!pending.undo) return answer("没有可以撤销的关注操作。");
         const {before,after}=pending.undo;
         const all=store.follows(user,now,true);
-        if (after && !all.some(f=>JSON.stringify(f)===JSON.stringify(after)) ||
+        if (after && !all.some(f=>f.id===after.id && f.revision===after.revision && f.status===after.status) ||
             !after && all.some(f=>f.text===before?.text)) return answer("关注已变化，请重新查看。");
         if (!store.change(user,after?.id??"",before,now,before?.source)) return answer("关注已变化，请重新查看。");
         if (before) db.prepare("UPDATE follows SET status=?,locked=?,created=? WHERE user=? AND text=?")
@@ -95,11 +97,14 @@ qq 默认 true。仅本人明确开启夜间紧急例外才允许 urgent=true。
         return answer("已撤销上一次关注操作。");
       }
       if (!pending.command) return answer("没有待确认的关注操作。");
+      if ((q==="确认取消" && pending.command.op!=="remove") || (q==="确认关注" && pending.command.op!=="add")) {
+        return answer("确认内容不一致，请重新操作。");
+      }
       cmd=pending.command;
     }
     if (!cmd) return;
     const ask=(text:string)=>{
-      save({ask:(pending.ask??"")+" "+q});
+      save({ask:((pending.ask??"")+" "+q).slice(-1000)});
       return answer(text);
     };
     if (cmd.op==="ask") return ask(cmd.clarification||"想关注哪件事？");
@@ -128,7 +133,8 @@ qq 默认 true。仅本人明确开启夜间紧急例外才允许 urgent=true。
       if (cmd.clarification) return ask(cmd.clarification);
       save({command:cmd,id:before?.id,revision:before?.revision});
       const label=add ? describe({...defaults,...interest,status:"active"} as Follow) : before!.text;
-      return answer("请核对「"+label+"」，5 分钟内回复确认或取消。");
+      const verb={add:"关注",edit:"修改",remove:"取消关注",pause:"暂停",resume:"恢复",attend:"参加",none:"",ask:"",query:""}[cmd.op];
+      return answer("请核对"+verb+"「"+label+"」，5 分钟内回复确认或取消。");
     }
     if (cmd.op==="pause" || cmd.op==="resume") store.pause(user,before!.id,cmd.op==="pause",now);
     else if (!store.change(user,before?.id??"",add?interest:undefined,now)) return answer("关注已变化，请重新查看。");

@@ -14,6 +14,7 @@ import type { SiteStore } from "../site/store.ts";
 import { answerNotices, type Assistant } from "./assistant.ts";
 import { conflictMessage, questionLimit, type ChatEvent, type ChatInput, type AnswerEvent } from "./chat.ts";
 import { hash } from "./proactive/ledger.ts";
+import { recordSignal } from "./proactive/learning.ts";
 import { manageFollow } from "./proactive/follow.ts";
 import { pushStore } from "./proactive/store.ts";
 import { conversationStore, type ConversationStore } from "./conversation.ts";
@@ -127,10 +128,13 @@ export async function handleChat(req: Request, store?: SiteStore, connect: () =>
           if (event.type === "delta") answer += event.text;
           if (event.type !== "done") return send(event);
           const next = db.save(userId, revision, { question, answer, sources: event.sources, warning: event.warning }, retry);
+          if (next!==null && !retry && !managed) recordSignal(pushStore(),userId,question,"提问");
           send(next === null ? { type: "conflict", text: conflictMessage } : { ...event, revision: next });
         };
-        const managed = !retry && await manageFollow(pushStore,userId,"web",question,assistant.model,
-          "web:"+revision+":"+hash(question),()=>access.active() && !signal.aborted,Date.now());
+        const token="web:"+(retry?revision-1:revision)+":"+hash(question);
+        const stored=retry && pushStore().db.prepare("SELECT response FROM commands WHERE user=? AND token=?").get(userId,token);
+        const managed=stored ? String(stored.response) : !retry && await manageFollow(pushStore,userId,"web",question,assistant.model,
+          token,()=>access.active() && !signal.aborted && db.context(userId,revision,false)!==null,Date.now());
         if (managed && connect===service) void analyzeNotices();
         if (managed) {
           emit({ type: "delta", text: managed });

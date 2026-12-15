@@ -1,5 +1,7 @@
 "use client";
 
+import { topicOf } from "@/lib/agent/proactive/topics";
+import { siteFetch } from "@/lib/site/navigation";
 import { loadArchive } from "@/lib/notices/client";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -107,7 +109,14 @@ export default function NoticeBoard({ feeds }: { feeds: Feed[] }) {
     navigate(search);
   }
 
+  function searchSignal() {
+    const topic=topicOf(query);
+    if (topic) void siteFetch("/api/agent/proactive",{method:"POST",headers:{"content-type":"application/json"},
+      body:JSON.stringify({action:"search",topic})}).catch(()=>console.warn("未能记录搜索主题"));
+  }
+
   function open(item: Notice) {
+    if (query) searchSignal();
     setOutgoing(undefined);
     const search = new URLSearchParams(state);
     search.set("notice", noticeKey(item));
@@ -174,7 +183,7 @@ export default function NoticeBoard({ feeds }: { feeds: Feed[] }) {
         <label className="notice-search">
           <span className="sr-only">搜索通知</span>
           <Input type="search" clearable prefixIcon={<SearchIcon size={17} />} placeholder="搜索通知"
-            value={query} onChange={value => filter("q", String(value))} />
+            value={query} onEnter={searchSignal} onChange={value => filter("q", String(value))} />
         </label>
       </div>
       {current.filter(feed => matchesSource(feed.source, active) && (feed.status !== "ok" || feed.partial)).map(feed => (

@@ -3,7 +3,8 @@ import type { Reference } from "../chat.ts";
 import type { Model } from "../model.ts";
 import { beijing, day } from "./dates.ts";
 import { schedule } from "./facts.ts";
-import { followsNotice, preference, type Follow, type Match } from "./match.ts";
+import { enabled } from "./metrics.ts";
+import { defaults, followsNotice, preference, type Follow, type Match } from "./match.ts";
 import { assessImpact, intervals, validSchool } from "./impact.ts";
 import { currentMatter, expire, getImpact, hash, matterOf, updateMatters, type Detail, type Matter } from "./ledger.ts";
 import type { PushStore } from "./store.ts";
@@ -27,13 +28,20 @@ function digest(now:number,times:string[]) {
 function enqueue(store:PushStore,user:string,m:Matter,detail:Detail,active:Follow[],now:number) {
   const {db}=store;
   const binding=store.binding(user);
-  const eligible=active.filter(f=>f.qq);
-  const reason = detail.level==="不确定" ? "资料不足" : !eligible.length ? "仅站内" : !binding?.enabled ? "QQ 未启用" : "";
+  const eligible=detail.rule==="明确关注" ? active.filter(f=>f.qq) : [defaults];
+  const observed=!enabled(store,detail.rule);
+  const reason=detail.level==="不确定"?"资料不足":observed?"规则观察":!eligible.length?"仅站内":!binding?.enabled?"QQ 未启用":"";
   const {deadlines,events}=schedule(m.facts);
   const end=deadlines.find(d=>d>now) ?? events.map(t=>t.at!).filter(d=>d>now).sort((a,b)=>a-b)[0] ?? m.ends;
   const urgent=eligible.some(f=>f.urgent);
   const initial = Math.min(...eligible.map(f=>digest(now,f.digests)));
-  const first=detail.priority>=2 || reason || (end!==null && initial>=end) ? now : initial;
+  const first=detail.priority>=2 || !eligible.length || (end!==null && initial>=end) ? now : initial;
+  // 审核样本只保存本地理由代码，排除关注原文、学号、课次及聊天记录。
+  db.prepare(`INSERT INTO evaluations(user,matter,version,rule,level,reason,mode,planned,deadline,stamp)
+    VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user,matter,version,rule) DO UPDATE SET
+    level=excluded.level,reason=excluded.reason,mode=excluded.mode WHERE evaluations.mode!=excluded.mode
+    OR evaluations.level!=excluded.level`).run(user,m.id,m.version,detail.rule,detail.level,
+    detail.codes.join(" · ")||detail.rule,observed?"观察":reason||"QQ",quiet(first,end,urgent)??first,end,now);
   const plans = [{purpose:detail.why,at:first,expires:end}];
   if (detail.advance && detail.advance>now && detail.advance!==first && (!end || detail.advance<end)) {
     plans.push({purpose:"提前处理",at:detail.advance,expires:end});
@@ -47,8 +55,8 @@ function enqueue(store:PushStore,user:string,m:Matter,detail:Detail,active:Follo
   const put=db.prepare(`INSERT INTO agenda_queue(id,user,matter,version,purpose,planned,available,expires,state,reason,binding,stamp)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,reason=excluded.reason,
     planned=excluded.planned,available=excluded.available,binding=excluded.binding,stamp=excluded.stamp
-    WHERE (agenda_queue.state='skipped' AND agenda_queue.reason IN ('仅站内','QQ 未启用','资料不足') AND excluded.state='ready')
-      OR agenda_queue.state='cancelled' AND agenda_queue.reason IN ('关注已变化','不相关','画像变化','事项变更','推送已暂停','已解绑','已关闭此类')`);
+    WHERE (agenda_queue.state='skipped' AND agenda_queue.reason IN ('仅站内','QQ 未启用','资料不足','规则观察') AND excluded.state='ready')
+      OR agenda_queue.state='cancelled' AND agenda_queue.reason IN ('关注已变化','不相关','画像变化','事项变更','推送已暂停','已解绑','已关闭此类','规则观察')`);
   for (const {purpose,at,expires} of plans) {
     const available=quiet(at,expires,urgent);
     const skip=reason || (available===null ? "安静时段内截止" : "");
@@ -59,8 +67,10 @@ function enqueue(store:PushStore,user:string,m:Matter,detail:Detail,active:Follo
 
 function allowed(store:PushStore,user:string,m:Matter,now:number) {
   const excluded=store.db.prepare("SELECT target FROM outcomes WHERE user=? AND matter=? AND action='不相关'").all(user,m.id);
+  const {deadlines}=schedule(m.facts);
   return store.follows(user,now).filter(f=>(!f.locked || f.locked===m.id) && !excluded.some(r=>r.target===f.id) &&
-    (f.locked===m.id || (m.observed>=f.created && !m.silent) || (m.ends!==null && m.ends>now)));
+    (f.locked===m.id || (m.observed>=f.created && !m.silent) || (m.ends!==null && m.ends>now &&
+      (!/报名|缴费|提交|申请/.test(f.text) || !deadlines.length || deadlines.some(d=>d>now)))));
 }
 
 async function assess(store:PushStore,index:NoticeIndex,model:Model,user:string,m:Matter,now:number) {
@@ -89,7 +99,10 @@ async function assess(store:PushStore,index:NoticeIndex,model:Model,user:string,
     if (!db.prepare("SELECT 1 FROM matters WHERE id=? AND version=? AND state='open'").get(m.id,m.version) ||
         db.prepare("SELECT 1 FROM muted WHERE user=? AND category=?").get(user,m.facts.category)) return;
     const prior=getImpact(store,user,m.id);
-    const needsAction=prior?.version!==m.version && /重新提交|重新报名|重新确认|须重新|务必重新/.test(m.notice.text);
+    const scheduledChange=!!prior?.attending && (m.change==="安排取消" ||
+      (m.change==="事项变更" && /更换|调整|改为|更改|变更|延期/.test(m.notice.title+" "+m.notice.text)));
+    const needsAction=prior?.version!==m.version && (scheduledChange ||
+      /重新提交|重新报名|重新确认|须重新|务必重新/.test(m.facts.actions.map(a=>a.text).join(" ")+m.facts.actions.flatMap(a=>a.times.map(t=>t.raw)).join(" ")));
     if (prior?.state==="已处理" && !needsAction) return;
     const active=allowed(store,user,m,now).filter(f=>reviewed.get(f.id)===f.revision && matches.some(r=>r.id===f.id && r.text===f.text));
     const current=matches.filter(r=>active.some(f=>f.id===r.id));
@@ -102,7 +115,8 @@ async function assess(store:PushStore,index:NoticeIndex,model:Model,user:string,
       .flatMap(r=>intervals(JSON.parse(String(r.facts))));
     const assessment=assessImpact(profile,m.facts,now,!!current.length,!!prior?.attending,calendar);
     const personal=assessment.level==="必办" || assessment.level==="相关" || (prior?.detail.school && assessment.level==="不确定");
-    const reopen=needsAction && prior?.state==="已处理" && (prior.attending || prior.detail.matches.length);
+    const reopen=(needsAction && prior?.state==="已处理" && (prior.attending || prior.detail.matches.length)) ||
+      (prior?.state==="open" && prior.version===m.version && prior.detail.why==="需要重新办理");
     if (assessment.level==="无关" || (!current.length && (!personal && !pref || rejected || m.silent) && !reopen)) {
       if (prior?.state==="open") {
         store.cancel(user,"关注已变化",m.id,now);
@@ -112,15 +126,26 @@ async function assess(store:PushStore,index:NoticeIndex,model:Model,user:string,
     }
     const reasons=[current.length?"你关注了"+current.map(f=>"「"+f.text+"」").join("、"):"",
       !current.length && pref?"匹配偏好「"+pref+"」":"",...assessment.codes];
-    if (reopen) reasons.push("已办事项要求重新办理");
-    const detail:Detail={...assessment,matches:current,why:reopen?"需要重新办理":m.change,
+    if (reopen) {
+      reasons.push(scheduledChange?"已确认的日程发生变化":"已办事项要求重新办理");
+      if (assessment.level==="仅建议") assessment.level="相关";
+    }
+    const rule=current.length?"明确关注":assessment.level==="仅建议"?"偏好建议":
+      assessment.codes.some(c=>c.includes("冲突"))?"课表冲突":assessment.level==="必办"?"本人义务":
+      scheduledChange?"日程变更":"课程与年级";
+    const summary=assessment.level==="仅建议"?"":m.facts.actions
+      .filter(a=>!a.times.length || a.times.some(t=>t.at===null || (t.end??t.at)>now))
+      .map(a=>a.text).join(" · ").slice(0,240);
+    const detail:Detail={...assessment,rule,summary,matches:current,why:reopen && !scheduledChange?"需要重新办理":m.change,
       reason:reasons.filter(Boolean).join(" · "),
-      priority:assessment.level==="不确定"?0:assessment.level==="必办"?3:m.change==="事项变更"?2:current.length?1:0,
+      priority:assessment.level==="不确定"?0:assessment.level==="必办"?3:
+        m.change==="事项变更" || m.change==="安排取消"?2:current.length?1:0,
     };
     if (prior && prior.version!==m.version) store.cancel(user,"事项变更",m.id,now);
     if (prior && prior.detail.eligibility!==detail.eligibility) store.cancel(user,"画像变化",m.id,now);
     db.prepare(`INSERT INTO impacts(user,matter,version,detail,state,created) VALUES (?,?,?,?,'open',?)
       ON CONFLICT(user,matter) DO UPDATE SET version=excluded.version,detail=excluded.detail,state='open',
+      snooze=CASE WHEN impacts.version=excluded.version THEN snooze END,
       seen=CASE WHEN impacts.version=excluded.version THEN seen END`).run(user,m.id,m.version,JSON.stringify(detail),now);
     for (const f of active) if (f.once && detail.eligibility==="满足") db.prepare("UPDATE follows SET locked=? WHERE id=? AND locked IS NULL").run(m.id,f.id);
     const legacy=db.prepare(`SELECT 1 FROM agenda_queue WHERE user=? AND matter=? AND version=0
@@ -189,7 +214,7 @@ export function claim(store:PushStore,index:NoticeIndex,bot:string,now=Date.now(
         continue;
       }
       const active=allowed(store,job.user,m,now).filter(f=>f.qq && detail.matches.some(r=>r.id===f.id));
-      if (!active.length) {
+      if (!enabled(store,detail.rule) || (detail.rule==="明确关注" && !active.length)) {
         update("cancelled","关注已变化");
         continue;
       }

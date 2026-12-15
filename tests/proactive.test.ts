@@ -1,3 +1,5 @@
+import { learning, recordSignal, setLearning, suggestions, respondSuggestion } from "../src/lib/agent/proactive/learning.ts";
+import { dashboard, setRule } from "../src/lib/agent/proactive/metrics.ts";
 import { assessImpact } from "../src/lib/agent/proactive/impact.ts";
 import type { Facts } from "../src/lib/agent/proactive/facts.ts";
 import assert from "node:assert/strict";
@@ -404,4 +406,137 @@ test("一文多事、单项暂停、稍后、标记参加、解绑与独立教�
   assert.equal(store.profile("a").year,undefined);
   assert.equal(inbox(store,"a",now).cards.length,0);
   assert.equal(store.follows("a",now,true).length,0);
+});
+
+
+test("行为学习须授权，按不同日期计数，忽略、接受和清除互相独立",async t=>{
+  const {store}=await fixture(t);
+  const query="我的个人问题 123456，四六级何时报名？";
+  recordSignal(store,"a",query,"提问");
+  assert.equal(store.db.prepare("SELECT 1 FROM signals").get(),undefined);
+  for (const user of ["a","b"]) {
+    setLearning(store,user,true);
+    for (let i=0;i<5;i++) recordSignal(store,user,query,"搜索",now);
+    assert.equal(suggestions(store,user,now).length,0);
+    for (const d of [1,2,31]) recordSignal(store,user,query,"提问",now-d*86400000);
+    assert.equal(suggestions(store,user,now)[0].days,3);
+    assert.equal(store.follows(user).length,0);
+  }
+  assert.ok(!JSON.stringify(store.db.prepare("SELECT * FROM signals").all()).includes("123456"));
+  assert.ok(respondSuggestion(store,"a","英语四六级报名",false,now));
+  assert.equal(suggestions(store,"a",now).length,0);
+  assert.ok(respondSuggestion(store,"b","英语四六级报名",true,now));
+  assert.equal(store.follows("b")[0].source,"suggestion");
+  assert.equal(suggestions(store,"b",now).length,0);
+  setLearning(store,"a",false);
+  assert.equal(learning(store,"a"),false);
+  assert.equal(store.db.prepare("SELECT 1 FROM signals WHERE user='a'").get(),undefined);
+  assert.ok(learning(store,"b"));
+});
+
+test("个人影响先观察，管理员按类启用与退回，平台送达、查看和处理分别统计",async t=>{
+  const {store,index}=await fixture(t);
+  bind(store);
+  store.consent("a",true);store.snapshot("a","20241234");
+  index.merge([feed(1,"静默")],false);
+  index.merge([feed(2,"CSP 报名")],false);
+  index.save("campus/2","2024级务必报名，"+deadline,[]);
+  const school:Model=async args=>{
+    assert.doesNotMatch(JSON.stringify(args.messages),/20241234/);
+    return [{type:"tool_use",id:"m",name:"notice_facts",input:{matters:[{...fact("CSP 报名"),audience:["2024级"],
+      actions:[{text:"务必报名",times:[{kind:"截止",raw:deadline}]}]}]}}];
+  };
+  await processEvents(store,index,school);
+  const report=dashboard(store,"本人义务",30,now);
+  assert.equal(report.samples[0].mode,"观察");
+  assert.doesNotMatch(JSON.stringify(report),/20241234|23456789/);
+  assert.equal(claim(store,index,bot),undefined);
+  assert.equal(setRule(store,"偏好建议",true,now),false);
+  setRule(store,"本人义务",true,now);
+  await processEvents(store,index,school);
+  setRule(store,"本人义务",false,now);
+  assert.equal(claim(store,index,bot),undefined);
+  setRule(store,"本人义务",true,now);
+  await processEvents(store,index,school);
+  const job=claim(store,index,bot)!;
+  assert.ok(job);
+  receipt(store,bot,job.id,"sent","201",now+3000);
+  const [c]=inbox(store,"a",now).cards;
+  assert.equal(c.detail.level,"必办");
+  assert.equal(dashboard(store,"",30,now+3000).metrics["站内已查看"],"0 件");
+  dispose(store,"a",c.id,c.version,"已读","",now+5000);
+  dispose(store,"a",c.id,c.version,"已处理","",now+90000);
+  const {metrics}=dashboard(store,"",30,now+90000);
+  assert.equal(metrics["站内已查看"],"1 件");
+  assert.equal(metrics["平台发送成功"],"1 件");
+  assert.equal(metrics["确认已处理"],"1 件");
+  assert.match(metrics["办结后仍提醒"],/^0%/);
+  assert.equal(claim(store,index,bot,now+86400000),undefined);
+});
+
+test("旧队列迁移只执行一次，旧成功、未知和发送中均不重发",async t=>{
+  const {store,index,dir}=await fixture(t);
+  bind(store);
+  store.change("a","",{text:"CSP",once:false,until:""},now);
+  store.db.exec(`CREATE TABLE queue(user TEXT,key TEXT,discovered INTEGER,state TEXT,attempts INTEGER,available INTEGER,batch TEXT);
+    INSERT INTO queue VALUES('a','campus/1',1,'sent',1,1,'a'),('a','campus/2',1,'sending',1,1,'b'),
+      ('a','campus/3',1,'unknown',1,1,'c');`);
+  for (const id of [1,2,3]) {
+    index.merge([feed(id,"CSP 报名 "+id)],true);
+    index.save("campus/"+id,deadline,[]);
+  }
+  for (let i=0;i<2;i++) {
+    const next=new PushStore(dir);
+    try {
+      await processEvents(next,index,model);
+      assert.equal(next.db.prepare("SELECT count(*) n FROM agenda_queue WHERE version=0").get()?.n,3);
+      assert.equal(claim(next,index,bot,now+6*3600000),undefined);
+    } finally {next.db.close();}
+  }
+});
+
+
+test("重复来源不重复提醒，标记不相关只影响一条关注，站内稍后与关闭此类",async t=>{
+  const {store,index}=await fixture(t);
+  for (const text of ["CSP","认证"]) store.change("a","",{text,once:false,until:""},now);
+  index.merge([feed(1,"历史"),feed(8,"开课历史","courses")],false);
+  index.merge([feed(2),feed(3,"CSP 报名","courses")],false);
+  for (const key of ["campus/2","courses/3"]) index.save(key,deadline,[]);
+  await processEvents(store,index,model);
+  const list=inbox(store,"a",now).cards;
+  assert.equal(list.length,1);
+  const [card]=list;
+  assert.equal(card.sources.length,2);
+  assert.equal(card.detail.matches.length,2);
+  const act=(op:string,target="")=>dispose(store,"a",card.id,card.version,op,target,now);
+  assert.ok(act("不相关",card.detail.matches[0].id));
+  await processEvents(store,index,model);
+  assert.equal(inbox(store,"a",now).cards[0].detail.matches.length,1);
+  assert.ok(act("稍后",String(now+3600000)));
+  assert.equal(inbox(store,"a",now).cards.length,0);
+  assert.equal(inbox(store,"a",now+3600000).cards.length,1);
+  assert.ok(act("关闭此类"));
+  await processEvents(store,index,model);
+  assert.equal(inbox(store,"a",now).cards.length,0);
+  assert.deepEqual(inbox(store,"a",now).muted,["认证"]);
+});
+
+test("语义证据不符、迟到的旧版本、无效时间均不会生成错误计划",async t=>{
+  const {store,index}=await fixture(t);
+  bind(store);
+  store.change("a","",{text:"CSP",once:true,until:""},now);
+  index.merge([feed(1,"静默")],false);
+  index.merge([feed(2)],false);
+  index.save("campus/2",deadline,[]);
+  await processEvents(store,index,async args=>{
+    index.save("campus/2","时间另行通知",[]);
+    return model(args);
+  });
+  assert.equal(inbox(store,"a",now).cards.length,0);
+  await processEvents(store,index,async args=>args.tools[0].name==="matches"?
+    [{type:"tool_use",name:"matches",id:"1",input:{match:true,hit:["CSP"],excluded:[],evidence:["虚构证据"]}}]:model(args));
+  assert.equal(inbox(store,"a",now).cards.length,0);
+  await processEvents(store,index,model);
+  assert.equal(inbox(store,"a",now).cards[0].ends,null);
+  assert.equal(store.db.prepare("SELECT 1 FROM agenda_queue WHERE purpose LIKE '截止前%'").get(),undefined);
 });

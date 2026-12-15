@@ -5,6 +5,7 @@ import { pushStore, type PushStore } from "./store.ts";
 import { historyLimit, questionLimit, type ChatInput, type Reference } from "../chat.ts";
 import { answerForUser, service } from "../http.ts";
 import { analyzeNotices } from "../../notices/sync.ts";
+import { recordSignal } from "./learning.ts";
 import { manageFollow } from "./follow.ts";
 import type { Assistant } from "../assistant.ts";
 
@@ -104,6 +105,7 @@ async function privateChat(store: PushStore, bot: string, qq: string, message: s
         if (event.type === "delta") text += event.text;
         if (event.type === "error") text = event.text;
         if (event.type !== "done") return;
+        if (active()) recordSignal(store,user,question,"提问");
         for (const source of event.sources) {
           const key = source.href.startsWith("/notices/") ? source.href.slice(9) : "wechat/" + source.href.split("/").at(-1);
           const item = assistant.index.read(key);

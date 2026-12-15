@@ -102,6 +102,7 @@ export function assessImpact(profile:Profile,facts:Facts,now:number,explicit:boo
   }
   const conflict=slots.some(s=>s.end>now && busy.some(b=>s.start<b.end && b.start<s.end));
   if (conflict) codes.push("与课程或已确认日程冲突");
+  if (slots.length && targetCourse && !term) missing=true;
   const next=deadlines.find(d=>d>now);
   const near=next && busy.filter(b=>b.start<=next+3600000 && b.end>=next-3600000).sort((a,b)=>a.start-b.start)[0];
   if (near) codes.push("截止时间临近日程");

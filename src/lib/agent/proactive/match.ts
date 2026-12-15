@@ -35,11 +35,13 @@ export async function followsNotice(f:Follow, notice:IndexedNotice, facts:Facts,
   const result = await structured<Match>(model,`判断单个事项与用户明确关注是否语义匹配。须检查主题、所有包含条件和排除条件。
 hit 列出命中的关注条件，excluded 列出触发的不符合条件，均直接复制关注中的文字。evidence 摘录该事项支持判断的连续原文。
 证据不足、触发排除或只是相似主题都不能匹配。不推断身份或附件内容。`,
-    {interest:f.text,include:f.include,exclude:f.exclude,title:notice.title,facts},"matches",
+    {interest:f.text,include:f.include,exclude:f.exclude,title:notice.title,facts:{...facts,evidence:facts.evidence.map(q=>q.text)}},"matches",
     {match:{type:"boolean"},hit:strings,excluded:strings,evidence:strings});
   if (typeof result.match!=="boolean" || !arrayOfStrings(result.hit) || !arrayOfStrings(result.excluded) ||
       !arrayOfStrings(result.evidence)) throw new Error("语义判断格式无效");
-  for (const quote of result.evidence) locate(notice,quote);
+  for (const quote of result.evidence) {
+    if (!facts.evidence.some(q=>q.text.includes(quote))) locate(notice,quote);
+  }
   if (result.match && (!result.evidence.length || !result.hit.length || result.excluded.length ||
       f.include.some(s=>!result.hit.includes(s)))) throw new Error("关注缺少匹配依据");
   return result;

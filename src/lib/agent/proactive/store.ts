@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Timetable } from "../../campus/types.ts";
 import { dataDir } from "../../site/paths.ts";
+import { recordSignal } from "./learning.ts";
 import { beijing } from "./dates.ts";
 import { defaults, type Follow, type Interest, type Profile } from "./match.ts";
 
@@ -68,12 +69,27 @@ export class PushStore {
       );
       CREATE INDEX IF NOT EXISTS due_agenda ON agenda_queue(state,available);
       CREATE INDEX IF NOT EXISTS user_agenda ON agenda_queue(user,matter);
+      CREATE TABLE IF NOT EXISTS learning (user TEXT PRIMARY KEY, enabled INTEGER);
+      CREATE TABLE IF NOT EXISTS signals (
+        user TEXT,topic TEXT,day TEXT,action TEXT,count INTEGER,PRIMARY KEY(user,topic,day,action)
+      );
+      CREATE TABLE IF NOT EXISTS rule_modes (rule TEXT PRIMARY KEY, enabled INTEGER, stamp INTEGER);
+      CREATE TABLE IF NOT EXISTS evaluations (
+        user TEXT,matter TEXT,version INTEGER,rule TEXT,level TEXT,reason TEXT,mode TEXT,
+        planned INTEGER,deadline INTEGER,stamp INTEGER,seen INTEGER,review TEXT,
+        PRIMARY KEY(user,matter,version,rule)
+      );
+      CREATE INDEX IF NOT EXISTS rule_time ON evaluations(rule,stamp);
+      CREATE TABLE IF NOT EXISTS changes (user TEXT,action TEXT,stamp INTEGER);
       CREATE TABLE IF NOT EXISTS deliveries (
         user TEXT, plan TEXT, batch TEXT, state TEXT, claimed INTEGER, received INTEGER,
         PRIMARY KEY(plan,batch)
       );
     `);
     this.transaction(()=>{
+      if (!this.db.prepare("SELECT 1 FROM pragma_table_info('impacts') WHERE name='snooze'").get()) {
+        this.db.exec("ALTER TABLE impacts ADD COLUMN snooze INTEGER");
+      }
       if (!this.db.prepare("SELECT 1 FROM pragma_table_info('profiles') WHERE name='synced'").get()) {
         this.db.exec(`ALTER TABLE profiles ADD COLUMN synced INTEGER DEFAULT 0;
           ALTER TABLE profiles ADD COLUMN updated INTEGER DEFAULT 0;
@@ -149,6 +165,7 @@ export class PushStore {
         this.db.prepare("DELETE FROM " + table + " WHERE user=?").run(user);
       }
       this.db.prepare("DELETE FROM proposals WHERE channel='qq' AND user=?").run(user);
+      this.db.prepare("DELETE FROM commands WHERE user=? AND token LIKE 'qq:%'").run(user);
       this.cancel(user,"已解绑");
     });
   }
@@ -187,8 +204,10 @@ export class PushStore {
 
   clearAssistant(user:string) {
     this.transaction(()=>{
+      this.db.prepare(`DELETE FROM messages WHERE user=? AND id IN
+        (SELECT batch FROM deliveries WHERE user=? UNION SELECT batch FROM agenda_queue WHERE user=?)`).run(user,user,user);
       for (const table of ["profiles","follows","proposals","reviews","impacts","outcomes","muted",
-        "agenda_queue","deliveries","commands"]) this.db.prepare("DELETE FROM "+table+" WHERE user=?").run(user);
+        "agenda_queue","deliveries","commands","signals","learning","evaluations","changes"]) this.db.prepare("DELETE FROM "+table+" WHERE user=?").run(user);
       this.db.prepare("UPDATE bindings SET enabled=0 WHERE user=?").run(user);
       if (this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='legacy_queue'").get()) {
         this.db.prepare("DELETE FROM legacy_queue WHERE user=?").run(user);
@@ -226,9 +245,11 @@ export class PushStore {
         status=CASE WHEN status='finished' THEN 'active' ELSE status END`)
         .run(id,user,add.text,+add.once,add.until,now,policy,source);
     } else {
+      if (before) recordSignal(this,user,before.text,"取消关注",now);
       this.db.prepare("DELETE FROM follows WHERE user=? AND id=?").run(user,remove);
       this.db.prepare("DELETE FROM reviews WHERE user=? AND concern=?").run(user,remove);
     }
+    this.db.prepare("INSERT INTO changes VALUES(?,?,?)").run(user,add?(before||same?"edit":"add"):"remove",now);
     if (before || same) this.invalidate(user,(before??same)!.id,now);
     return true;
   }
@@ -242,6 +263,7 @@ export class PushStore {
   pause(user:string,id:string,paused:boolean,now=Date.now()) {
     const changed = this.db.prepare(`UPDATE follows SET status=? WHERE user=? AND id=? AND status!='finished'`)
       .run(paused?"paused":"active",user,id).changes;
+    if (changed) this.db.prepare("INSERT INTO changes VALUES(?,?,?)").run(user,paused?"pause":"resume",now);
     if (paused) this.invalidate(user,id,now);
     return !!changed;
   }

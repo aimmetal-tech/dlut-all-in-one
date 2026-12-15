@@ -1,6 +1,7 @@
 import { siteAccess } from "@/lib/site/http";
 import { pushStore } from "@/lib/agent/proactive/store";
 import { beijing, validUntil } from "@/lib/agent/proactive/dates";
+import { learning, recordSignal, respondSuggestion, setLearning, suggestions } from "@/lib/agent/proactive/learning";
 import { validSchool } from "@/lib/agent/proactive/impact";
 import { defaults, validPolicy } from "@/lib/agent/proactive/match";
 import { dispose } from "@/lib/agent/proactive/ledger";
@@ -38,6 +39,18 @@ async function handle(req: Request) {
         if (typeof enabled !== "boolean") return invalid();
         store.db.prepare("UPDATE bindings SET enabled=?,since=? WHERE user=?").run(+enabled,now,user);
         if (!enabled) store.cancel(user,"推送已暂停");
+        break;
+      case "search":
+        if (typeof body.topic!=="string" || body.topic.length>40) return invalid();
+        recordSignal(store,user,body.topic,"搜索",now);
+        return new Response(null,{status:204,headers});
+      case "learning":
+        if (typeof enabled!=="boolean") return invalid();
+        store.transaction(()=>setLearning(store,user,enabled));
+        break;
+      case "suggestion":
+        if (typeof body.topic!=="string" || typeof body.accept!=="boolean" ||
+          !store.transaction(()=>respondSuggestion(store,user,body.topic,body.accept,now))) return invalid("建议已变化，请刷新。");
         break;
       case "school":
         if (typeof enabled!=="boolean") return invalid();
@@ -83,6 +96,7 @@ async function handle(req: Request) {
   const {level,major,preferences,year,campus,synced,updated,term}=profile;
   const bot = binding?.bot ?? store.latestBot();
   return Response.json({ configured:qqConfigured(), qq:binding?.qq, bot, enabled:!!binding?.enabled,
+    now,learning:learning(store,user),suggestions:suggestions(store,user,now),
     level,major,preferences,year,campus,synced,updated,fresh:validSchool(profile,now),
     term:term && {start:term.start,end:term.end,semester:term.semester,courses:term.courses.map(c=>c.name)},today:beijing(now), follows: store.follows(user,now,true),
     ...(new URL(req.url).searchParams.has("inbox") ? inbox(store,user,now) : {}) }, { headers });

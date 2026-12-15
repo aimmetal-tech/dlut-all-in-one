@@ -5,6 +5,7 @@ import { academicCalendar } from "../calendar.ts";
 import { beijing, parseTime } from "./dates.ts";
 import { extractFacts, extractor, schedule, type Facts } from "./facts.ts";
 import { normalize, type Match } from "./match.ts";
+import { recordSignal } from "./learning.ts";
 import type { Assessment } from "./impact.ts";
 import type { PushStore } from "./store.ts";
 
@@ -13,7 +14,7 @@ export type Matter = {
   state:string; observed:number; silent:number; change:string; ends:number|null;
 };
 export type Detail = Assessment & { reason:string; matches:(Match & {id:string;text:string})[];
-  why:string; priority:number;
+  why:string; priority:number; rule:string; summary:string;
 };
 export type Impact = {
   user:string; matter:string; version:number; state:string; seen:number|null; created:number;
@@ -69,22 +70,27 @@ export function dispose(store:PushStore,user:string,id:string,version:number,act
   if (!row || !impact || impact.version!==version || impact.state!=="open") return false;
   const m = matterOf(row);
   if (action==="已处理") {
+    recordSignal(store,user,m.facts.topic,action,now);
     finish(store,user,id,action,now);
     return true;
   }
   if (action==="已读") {
+    db.prepare("UPDATE evaluations SET seen=coalesce(seen,?) WHERE user=? AND matter=? AND version=?").run(now,user,id,version);
     return !!db.prepare("UPDATE impacts SET seen=coalesce(seen,?) WHERE user=? AND matter=?").run(now,user,id).changes;
   }
   if (action==="稍后") {
     const next = db.prepare(`SELECT id,available,expires FROM agenda_queue WHERE user=? AND matter=? AND state='ready'
       ORDER BY available LIMIT 1`).get(user,id);
     const time = Number(target);
-    if (!next || !Number.isSafeInteger(time) || time<=Math.max(now,Number(next.available)) ||
-        (next.expires!==null && time>=Number(next.expires))) return false;
-    db.prepare("UPDATE agenda_queue SET available=?,reason='稍后提醒' WHERE id=?").run(time,next.id);
+    const limit=next?.expires??m.ends;
+    if (!Number.isSafeInteger(time) || time<=Math.max(now,Number(next?.available??0)) ||
+        (limit!==null && time>=Number(limit))) return false;
+    if (next) db.prepare("UPDATE agenda_queue SET available=?,reason='稍后提醒' WHERE id=?").run(time,next.id);
+    else db.prepare("UPDATE impacts SET snooze=? WHERE user=? AND matter=?").run(time,user,id);
   } else if (action==="不相关") {
     if (target ? !impact.detail.matches.some(r=>r.id===target) : impact.detail.matches.length) return false;
     store.cancel(user,"不相关",id,now);
+    db.prepare("UPDATE follows SET locked=NULL WHERE user=? AND id=? AND locked=?").run(user,target,id);
     if (impact.detail.matches.length<=1) db.prepare("UPDATE impacts SET state='hidden' WHERE user=? AND matter=?").run(user,id);
   } else if (action==="关闭此类") {
     db.prepare("INSERT OR IGNORE INTO muted VALUES(?,?)").run(user,m.facts.category);
@@ -96,6 +102,7 @@ export function dispose(store:PushStore,user:string,id:string,version:number,act
   } else if (action==="会参加" || action==="取消参加") {
     db.prepare("UPDATE impacts SET attending=? WHERE user=? AND matter=?").run(+(action==="会参加"),user,id);
   } else return false;
+  if (["不相关","关闭此类","会参加"].includes(action)) recordSignal(store,user,m.facts.topic,action,now);
   outcome(store,user,id,version,action,target,now);
   return true;
 }
@@ -105,7 +112,8 @@ export function currentMatter(store:PushStore,index:NoticeIndex,id:string) {
   return rows.length>0 && rows.every(r=>index.current(String(r.key),Number(r.version)));
 }
 
-const keyName=(topic:string)=>normalize(topic).replace(/关于|的?通知|补充|延期|延长|更正|调整|变更|取消|撤销|撤回|[《》“”()]/g,"");
+const keyName=(topic:string)=>normalize(topic).replace(/关于|的?通知|补充|延期|延长|更正|调整|变更|取消|撤销|撤回|[《》“”()]/g,"")
+  .replace(/(?:截止)?时间的?$/,"");
 const amendment=/延期|延长|补充|更正|调整|变更|原定|撤销|撤回|取消|重新提交|改为/;
 
 function related(prior:Matter,n:IndexedNotice,f:Facts) {
@@ -181,9 +189,11 @@ function applyVersion(store:PushStore,v:NoticeVersion,notice:IndexedNotice|undef
       continue;
     }
     const facts=rows.slice(1).reduce((f,r)=>combine(f,r.facts,r.notice),rows[0].facts);
-    const cancelled=/撤回|撤销|取消(?:举办|本次|原定|考试|活动)|关于取消/.test(latest.notice.title);
+    const cancelled=/撤回|撤销/.test(latest.notice.title);
+    const calledOff=/取消(?:举办|本次|原定|考试|活动)|关于取消/.test(latest.notice.title);
+    if (calledOff) facts.actions=[{text:latest.notice.title,times:[]}];
     const same=prior && prior.state==="open" && material(prior.facts)===material(facts) && !cancelled;
-    const reason=!prior?"首次发现":same?prior.change:cancelled?"已撤回":"事项变更";
+    const reason=calledOff?"安排取消":!prior?"首次发现":same?prior.change:cancelled?"已撤回":"事项变更";
     db.prepare(`INSERT OR REPLACE INTO matters(id,version,key,facts,notice,state,observed,silent,change,ends)
       VALUES(?,?,?,?,?,'open',?,?,?,?)`).run(id,same?prior.version:v.id,latest.key,JSON.stringify(facts),
       JSON.stringify(latest.notice),same?prior.observed:v.observed,same?prior.silent:v.silent,reason,schedule(facts).end);
