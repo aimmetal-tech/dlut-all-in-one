@@ -42,6 +42,11 @@ export class PushStore {
         id TEXT PRIMARY KEY, version INTEGER, key TEXT, facts TEXT, notice TEXT, state TEXT,
         observed INTEGER, silent INTEGER, change TEXT, ends INTEGER
       );
+      CREATE TABLE IF NOT EXISTS matter_sources (
+        matter TEXT, key TEXT, version INTEGER, facts TEXT, notice TEXT, current INTEGER,
+        PRIMARY KEY(matter,key,version)
+      );
+      CREATE INDEX IF NOT EXISTS source_changes ON matter_sources(key,current);
       CREATE TABLE IF NOT EXISTS reviews (
         user TEXT, concern TEXT, revision INTEGER, matter TEXT, version INTEGER, result TEXT,
         PRIMARY KEY(user,concern,revision,matter,version)
@@ -69,6 +74,14 @@ export class PushStore {
       );
     `);
     this.transaction(()=>{
+      if (!this.db.prepare("SELECT 1 FROM pragma_table_info('profiles') WHERE name='synced'").get()) {
+        this.db.exec(`ALTER TABLE profiles ADD COLUMN synced INTEGER DEFAULT 0;
+          ALTER TABLE profiles ADD COLUMN updated INTEGER DEFAULT 0;
+          ALTER TABLE profiles ADD COLUMN revision INTEGER DEFAULT 1;
+          ALTER TABLE profiles ADD COLUMN campus TEXT DEFAULT '';
+          UPDATE profiles SET year=NULL,term=NULL;
+          INSERT OR IGNORE INTO matter_sources SELECT id,key,version,facts,notice,state!='已撤回' FROM matters;`);
+      }
       if (!this.db.prepare("SELECT 1 FROM pragma_table_info('follows') WHERE name='policy'").get()) {
         this.db.exec(`ALTER TABLE follows ADD COLUMN policy TEXT DEFAULT '{}';
           ALTER TABLE follows ADD COLUMN status TEXT DEFAULT 'active';
@@ -103,6 +116,7 @@ export class PushStore {
     const row = this.db.prepare("SELECT * FROM profiles WHERE user=?").get(user);
     return {
       level: String(row?.level ?? ""), major: String(row?.major ?? ""), preferences: String(row?.preferences ?? ""),
+      campus:String(row?.campus??""),synced:!!row?.synced,updated:Number(row?.updated??0),revision:Number(row?.revision??0),
       year: row?.year ? String(row.year) : undefined,
       term: row?.term ? JSON.parse(String(row.term)) : undefined,
     };
@@ -139,24 +153,47 @@ export class PushStore {
     });
   }
 
-  preferences(user: string, { level, major, preferences }: Profile) {
-    this.db.prepare(`INSERT INTO profiles(user,level,major,preferences) VALUES (?,?,?,?)
-      ON CONFLICT(user) DO UPDATE SET level=excluded.level,major=excluded.major,preferences=excluded.preferences`)
-      .run(user, level, major, preferences);
+  preferences(user:string,{level,major,preferences,campus=""}:Pick<Profile,"major"|"level"|"preferences"> & {campus?:string}) {
+    this.db.prepare(`INSERT INTO profiles(user,level,major,preferences,campus) VALUES (?,?,?,?,?)
+      ON CONFLICT(user) DO UPDATE SET level=excluded.level,major=excluded.major,preferences=excluded.preferences,
+      campus=excluded.campus,revision=revision+1`).run(user,level,major,preferences,campus);
   }
 
-  clearSchool(user: string) {
-    this.db.prepare("UPDATE profiles SET year=NULL,term=NULL WHERE user=?").run(user);
+  consent(user:string,enabled:boolean) {
+    this.db.prepare(`INSERT INTO profiles(user,synced) VALUES(?,?) ON CONFLICT(user)
+      DO UPDATE SET synced=excluded.synced,revision=revision+1`).run(user,+enabled);
+    if (!enabled) this.clearSchool(user);
   }
 
-  snapshot(user: string, number: string, table?: Pick<Timetable,"startDate"|"endDate"|"courses"|"currentSemester"|"semester">) {
-    const year = number.match(/^(?:19|20)\d{2}/)?.[0] ?? null;
-    const term = table && table.semester === table.currentSemester ? JSON.stringify({
-      start: table.startDate.slice(0,10), end: table.endDate.slice(0,10),
-      courses: [...new Set(table.courses.flatMap(c => [c.name, c.code]).filter(Boolean))],
+  clearSchool(user:string) {
+    this.db.prepare("UPDATE profiles SET year=NULL,term=NULL,updated=0,revision=revision+1 WHERE user=?").run(user);
+    this.db.prepare(`UPDATE impacts SET detail=json_set(detail,'$.level','不确定','$.reason','需要刷新教务资料',
+      '$.priority',0,'$.codes',json('["资料失效"]')) WHERE user=? AND json_extract(detail,'$.school')=1`).run(user);
+    this.db.prepare(`UPDATE agenda_queue SET state='cancelled',reason='画像变化' WHERE user=? AND state='ready'
+      AND matter IN (SELECT matter FROM impacts WHERE user=? AND json_extract(detail,'$.school')=1)`).run(user,user);
+  }
+
+  snapshot(user:string,number:string,table?:Timetable,now=Date.now()) {
+    const year=number.match(/^(?:19|20)\d{2}/)?.[0]??null;
+    const term=table && table.semester===table.currentSemester ? JSON.stringify({
+      start:table.startDate.slice(0,10),end:table.endDate.slice(0,10),semester:table.semester,
+      courses:table.courses.map(({name,code,classCode,teachers,published,exempt,needsSchedule})=>
+        ({name,code,classCode,teachers,published,exempt,needsSchedule})),
+      sessions:table.sessions,periods:table.periods,
     }) : null;
-    this.db.prepare(`INSERT INTO profiles(user,year,term) VALUES (?,?,?)
-      ON CONFLICT(user) DO UPDATE SET year=excluded.year,term=COALESCE(excluded.term,term)`).run(user, year, term);
+    return this.db.prepare(`UPDATE profiles SET year=?,term=?,updated=?,revision=revision+1
+      WHERE user=? AND synced=1`).run(year,term,now,user).changes;
+  }
+
+  clearAssistant(user:string) {
+    this.transaction(()=>{
+      for (const table of ["profiles","follows","proposals","reviews","impacts","outcomes","muted",
+        "agenda_queue","deliveries","commands"]) this.db.prepare("DELETE FROM "+table+" WHERE user=?").run(user);
+      this.db.prepare("UPDATE bindings SET enabled=0 WHERE user=?").run(user);
+      if (this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='legacy_queue'").get()) {
+        this.db.prepare("DELETE FROM legacy_queue WHERE user=?").run(user);
+      }
+    });
   }
 
   follows(user: string, now = Date.now(), all = false): Follow[] {

@@ -48,6 +48,7 @@ async function readStudent(userId: string, request: StudentRequest, active: () =
         if (current()) {
           campus.invalidate(school);
           session.setProfile(jar, undefined);
+        pushStore().clearSchool(userId);
         }
         return login;
       }

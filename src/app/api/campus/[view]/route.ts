@@ -10,6 +10,7 @@ import { getAffairs } from "@/lib/campus/affairs";
 import { getAffairsApps, getAffairsIcon, setAffairsFavorite } from "@/lib/campus/affairs-apps";
 import { getStudentProfile, peekStudentProfile } from "@/lib/campus/profile";
 import { getTimetable } from "@/lib/campus/timetable";
+import { analyzeNotices } from "@/lib/notices/sync";
 import { pushStore } from "@/lib/agent/proactive/store";
 
 export const runtime = "nodejs";
@@ -19,7 +20,8 @@ const headers = { "Cache-Control": "private, no-store", "Cross-Origin-Resource-P
 async function handle(req: Request, { params }: { params: Promise<{ view: string }> }) {
   const access = siteAccess(req);
   if (access instanceof Response) return access;
-  const { session } = schoolAccount(access.user.id);
+  const userId = access.user.id;
+  const { session } = schoolAccount(userId);
   let version: string | undefined;
   const error = (message: string, status: number) => {
     const response = Response.json({ error: message }, { status, headers });
@@ -43,25 +45,30 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
     const campus = campusAccess(jar, origin);
     const responseHeaders = view === "profile" ? { ...headers, "X-Account-Version": version } : headers;
     const refresh = req.headers.get("x-campus-refresh") === "1";
-    const push = process.env.DLUT_QQ_TOKEN && view === "profile" ? pushStore() : undefined;
-    const binding = push?.binding(access.user.id);
-    const remember = (number: string) => {
-      if (!push || !binding?.enabled || push.binding(access.user.id)?.version !== binding.version ||
-          session.version !== version || !access.active()) return;
-      const connection = campus.current();
-      if (!connection) return;
-      push.snapshot(access.user.id,number);
-      void getTimetable(connection,new URLSearchParams(),refresh).then(table => {
-        const current = push.binding(access.user.id);
-        if (current?.enabled && current.version === binding.version && session.version === version &&
-            campus.current() === connection && access.active()) push.snapshot(access.user.id,number,table);
-      }).catch(() => console.warn("主动助手未能更新课程快照"));
-    };
+    const push = view==="profile" ? pushStore() : undefined;
+    const profileSettings = push?.profile(access.user.id);
+    const remember = async (number:string) => {
+      if (!push || !profileSettings?.synced || !access.active()) return;
+      const connection=campus.current();
+      if (!connection || session.version!==version) return;
+      try {
+        const table=await getTimetable(connection,new URLSearchParams(),refresh);
+        if (session.version!==version || campus.current()!==connection || !access.active() ||
+            push.profile(access.user.id).revision!==profileSettings.revision) return;
+        if (push.snapshot(access.user.id,number,table)) void analyzeNotices();
+      } catch (cause) {
+        if (session.version===version && cause instanceof CampusError && [401,403].includes(cause.status)) {
+          push.clearSchool(access.user.id);
+        }
+        if (req.headers.get("x-assistant-sync")==="1") throw cause;
+        console.warn("主动助手未能更新课程快照");
+      }
+    }
     if (view === "profile" && !refresh) {
       const existing = campus.current();
       const profile = existing && peekStudentProfile(existing);
       if (profile) {
-        remember(profile.studentNumber);
+        void remember(profile.studentNumber);
         return Response.json(profile, { headers: responseHeaders });
       }
     }
@@ -84,6 +91,7 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
       if (cause instanceof CampusError && (cause.status === 401 || cause.status === 403) &&
           campus.current() === school && access.active()) {
         campus.invalidate(school);
+        if (!studentAffairs) pushStore().clearSchool(access.user.id);
         if (view === "profile") session.setProfile(jar, undefined);
       }
       throw cause;
@@ -91,7 +99,8 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
     await checkSession();
     if ("studentNumber" in data) {
       session.setProfile(jar, data);
-      remember(data.studentNumber);
+      if (req.headers.get("x-assistant-sync")==="1") await remember(data.studentNumber);
+      else void remember(data.studentNumber);
     }
     if ("bytes" in data) {
       return new Response(data.bytes, { headers: { ...headers, "Content-Type": data.type, "X-Content-Type-Options": "nosniff" } });

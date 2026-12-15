@@ -5,14 +5,14 @@ import { academicCalendar } from "../calendar.ts";
 import { beijing, parseTime } from "./dates.ts";
 import { extractFacts, extractor, schedule, type Facts } from "./facts.ts";
 import { normalize, type Match } from "./match.ts";
+import type { Assessment } from "./impact.ts";
 import type { PushStore } from "./store.ts";
 
 export type Matter = {
   id:string; version:number; key:string; facts:Facts; notice:IndexedNotice;
   state:string; observed:number; silent:number; change:string; ends:number|null;
 };
-export type Detail = {
-  level:string; reason:string; matches:(Match & {id:string;text:string})[];
+export type Detail = Assessment & { reason:string; matches:(Match & {id:string;text:string})[];
   why:string; priority:number;
 };
 export type Impact = {
@@ -100,21 +100,97 @@ export function dispose(store:PushStore,user:string,id:string,version:number,act
   return true;
 }
 
+export function currentMatter(store:PushStore,index:NoticeIndex,id:string) {
+  const rows=store.db.prepare("SELECT key,version FROM matter_sources WHERE matter=? AND current=1").all(id);
+  return rows.length>0 && rows.every(r=>index.current(String(r.key),Number(r.version)));
+}
+
+const keyName=(topic:string)=>normalize(topic).replace(/关于|的?通知|补充|延期|延长|更正|调整|变更|取消|撤销|撤回|[《》“”()]/g,"");
+const amendment=/延期|延长|补充|更正|调整|变更|原定|撤销|撤回|取消|重新提交|改为/;
+
+function related(prior:Matter,n:IndexedNotice,f:Facts) {
+  const a=prior.facts,b=f;
+  const left=normalize(prior.notice.title+" "+a.topic);
+  const right=normalize(n.title+" "+b.topic);
+  if (a.category!==b.category && !amendment.test(right)) return false;
+  for (const marker of [/第[一二三四五六七八九十百\d]+[次届轮场批周期]/g,/\d{4}年(?:春|夏|秋|冬)?/g,
+    /\d{4}-\d{4}学年(?:第[一二三]学期)?/g,/(?:开发区|盘锦|主)校区/g]) {
+    const one=left.match(marker),two=right.match(marker);
+    if (one && two && !one.some(x=>two.includes(x))) return false;
+  }
+  if (a.courses.length && b.courses.length && !a.courses.some(c=>b.courses.includes(c))) return false;
+  const actors=(facts:Facts)=>facts.evidence.map(q=>q.text).join(" ").match(/主办(?:单位|方)?[：:][^，。\s]+/g);
+  const orgA=actors(a),orgB=actors(b);
+  if (orgA && orgB && !orgA.some(x=>orgB.includes(x))) return false;
+  if (n.key===prior.key) return keyName(a.topic)===keyName(b.topic);
+  if (n.date===prior.notice.date && normalize(a.topic)===normalize(b.topic) &&
+      normalize(n.text)===normalize(prior.notice.text)) return true;
+  const reference=n.text.includes(prior.notice.url) || n.text.includes("《"+prior.notice.title+"》");
+  if (reference) return true;
+  if (!amendment.test(right+" "+b.actions.map(a=>a.text).join(" "))) return false;
+  const name=keyName(a.topic);
+  const anchor=/第[一二三四五六七八九十百\d]+[次届轮场批周期]|\d{4}年|[a-z]{2,}\d+/.test(name);
+  return name===keyName(b.topic) && (anchor || (name.length>=6 && !!orgA && !!orgB));
+}
+
+function combine(earlier:Facts,next:Facts,notice:IndexedNotice):Facts {
+  const news=notice.title+" "+next.actions.map(a=>a.text).join(" ");
+  if (!amendment.test(news)) return next;
+  const changed=next.actions.flatMap(a=>a.times).map(t=>t.kind);
+  const carried=earlier.actions.flatMap(a=>{
+    const times=a.times.filter(t=>!changed.includes(t.kind));
+    if (!times.length && (a.times.length || next.actions.some(b=>b.text===a.text))) return [];
+    return [{...a,times}];
+  });
+  return {...next,actions:[...next.actions,...carried],
+    courses:next.courses.length?next.courses:earlier.courses,
+    audience:next.audience.length?next.audience:earlier.audience,
+    evidence:[...next.evidence,...earlier.evidence]};
+}
+
+function material(f:Facts) {
+  return hash([keyName(f.topic),f.category,f.audience,f.courses,f.actions.map(a=>[normalize(a.text),a.times]),
+    f.evidence.filter(e=>/地点|考场|教室|改为|重新提交/.test(e.text)).map(e=>normalize(e.text))]);
+}
+
 function applyVersion(store:PushStore,v:NoticeVersion,notice:IndexedNotice|undefined,items:Facts[],now:number) {
   const {db}=store;
-  const old = db.prepare("SELECT * FROM matters WHERE key=?").all(v.key).map(matterOf);
-  const remaining = new Set(old.map(m=>m.id));
-  const put = db.prepare(`INSERT OR REPLACE INTO matters(id,version,key,facts,notice,state,observed,silent,change,ends)
-    VALUES(?,?,?,?,?,'open',?,?,?,?)`);
+  const keys=db.prepare("SELECT matter FROM matter_sources WHERE key=? AND current=1").all(v.key);
+  const affected=new Set(keys.map(k=>String(k.matter)));
+  const candidates=db.prepare(`SELECT * FROM matters WHERE state='open' OR key=? OR
+    (state='已过期' AND ends>=?)`).all(v.key,now-30*86400000).map(matterOf);
+  db.prepare("UPDATE matter_sources SET current=0 WHERE key=?").run(v.key);
+  const assigned=new Set<string>();
   if (notice) for (const [i,facts] of items.entries()) {
-    const prior = old.find(m=>remaining.has(m.id) && normalize(m.facts.topic)===normalize(facts.topic)) ??
-      (old.length===1 && items.length===1 ? old[0] : undefined);
-    const id = prior?.id ?? hash([v.key,v.id,i]);
-    remaining.delete(id);
-    const change = prior ? "事项变更" : "首次发现";
-    put.run(id,v.id,v.key,JSON.stringify(facts),JSON.stringify(notice),v.observed,v.silent,change,schedule(facts).end);
+    const same=candidates.filter(m=>affected.has(m.id) && related(m,notice,facts));
+    const links=same.length?same:candidates.filter(m=>related(m,notice,facts));
+    const prior=links.length===1 && !assigned.has(links[0].id)?links[0]:undefined;
+    const id=prior?.id ?? hash([v.key,v.id,i]);
+    assigned.add(id);
+    affected.add(id);
+    db.prepare("INSERT INTO matter_sources VALUES(?,?,?,?,?,1)")
+      .run(id,v.key,v.id,JSON.stringify(facts),JSON.stringify(notice));
   }
-  for (const id of remaining) closeMatter(store,id,"已撤回",now);
+  for (const id of affected) {
+    const rows=db.prepare(`SELECT * FROM matter_sources WHERE matter=? AND current=1 ORDER BY
+      json_extract(notice,'$.date'),version`).all(id).map(matterOf);
+    const latest=rows.at(-1);
+    const prior=candidates.find(m=>m.id===id);
+    if (!latest) {
+      closeMatter(store,id,"已撤回",now);
+      continue;
+    }
+    const facts=rows.slice(1).reduce((f,r)=>combine(f,r.facts,r.notice),rows[0].facts);
+    const cancelled=/撤回|撤销|取消(?:举办|本次|原定|考试|活动)|关于取消/.test(latest.notice.title);
+    const same=prior && prior.state==="open" && material(prior.facts)===material(facts) && !cancelled;
+    const reason=!prior?"首次发现":same?prior.change:cancelled?"已撤回":"事项变更";
+    db.prepare(`INSERT OR REPLACE INTO matters(id,version,key,facts,notice,state,observed,silent,change,ends)
+      VALUES(?,?,?,?,?,'open',?,?,?,?)`).run(id,same?prior.version:v.id,latest.key,JSON.stringify(facts),
+      JSON.stringify(latest.notice),same?prior.observed:v.observed,same?prior.silent:v.silent,reason,schedule(facts).end);
+    if (cancelled) closeMatter(store,id,"已撤回",now);
+    else if (!same && prior) db.prepare(`UPDATE agenda_queue SET state='cancelled',reason='事项变更',stamp=?
+      WHERE matter=? AND state='ready'`).run(now,id);
+  }
 }
 
 function historicalCandidate(n:IndexedNotice,from:string,today:number,terms:string[]) {

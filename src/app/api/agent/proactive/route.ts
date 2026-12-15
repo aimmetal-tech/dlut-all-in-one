@@ -1,6 +1,7 @@
 import { siteAccess } from "@/lib/site/http";
 import { pushStore } from "@/lib/agent/proactive/store";
 import { beijing, validUntil } from "@/lib/agent/proactive/dates";
+import { validSchool } from "@/lib/agent/proactive/impact";
 import { defaults, validPolicy } from "@/lib/agent/proactive/match";
 import { dispose } from "@/lib/agent/proactive/ledger";
 import { inbox } from "@/lib/agent/proactive/inbox";
@@ -38,9 +39,17 @@ async function handle(req: Request) {
         store.db.prepare("UPDATE bindings SET enabled=?,since=? WHERE user=?").run(+enabled,now,user);
         if (!enabled) store.cancel(user,"推送已暂停");
         break;
+      case "school":
+        if (typeof enabled!=="boolean") return invalid();
+        store.consent(user,enabled);
+        break;
+      case "clear":
+        if (body.confirm!==true) return invalid();
+        store.clearAssistant(user);
+        break;
       case "preferences":
-        if (![level,major,preferences].every(s => typeof s === "string" && s.length <= 200)) return invalid();
-        store.preferences(user,{level:level.trim(),major:major.trim(),preferences:preferences.trim()});
+        if (![level,major,preferences,body.campus??""].every(s => typeof s === "string" && s.length <= 200)) return invalid();
+        store.preferences(user,{level:level.trim(),major:major.trim(),preferences:preferences.trim(),campus:body.campus?.trim()});
         break;
       case "pause":
         if (typeof id!=="string" || typeof enabled!=="boolean" || !store.pause(user,id,!enabled)) return invalid();
@@ -70,10 +79,12 @@ async function handle(req: Request) {
     if (action!=="outcome" || body.operation!=="已读") void analyzeNotices();
   }
   const binding = store.binding(user);
-  const { level, major, preferences, year } = store.profile(user);
+  const profile=store.profile(user);
+  const {level,major,preferences,year,campus,synced,updated,term}=profile;
   const bot = binding?.bot ?? store.latestBot();
   return Response.json({ configured:qqConfigured(), qq:binding?.qq, bot, enabled:!!binding?.enabled,
-    level,major,preferences,year,today:beijing(now), follows: store.follows(user,now,true),
+    level,major,preferences,year,campus,synced,updated,fresh:validSchool(profile,now),
+    term:term && {start:term.start,end:term.end,semester:term.semester,courses:term.courses.map(c=>c.name)},today:beijing(now), follows: store.follows(user,now,true),
     ...(new URL(req.url).searchParams.has("inbox") ? inbox(store,user,now) : {}) }, { headers });
 }
 

@@ -14,7 +14,7 @@ import CitationPreview from "../agent/citation-preview";
 
 type Card = ReturnType<typeof inbox>["cards"][number];
 type History = {stamp:number;topic:string;reason:string;action?:string;purpose?:string;state:string;planned:number;attempts?:number};
-type Data = Profile & {cards:Card[];muted:string[];history:History[];follows:Follow[];qq?:string;enabled:boolean;today:string};
+type Data = Omit<Profile,"term"> & {term?:{start:string;end:string;courses:string[]};fresh:boolean;cards:Card[];muted:string[];history:History[];follows:Follow[];qq?:string;enabled:boolean;today:string};
 const field="mt-1 block w-full rounded-md border border-control bg-surface px-3 py-2 text-sm text-ink";
 const block="surface p-4 sm:p-6";
 const plain="text-sm text-brand hover:underline";
@@ -75,13 +75,23 @@ export default function AssistantInbox() {
       if (!signal.aborted) setBusy(false);
     }
   }
+  async function syncSchool() {
+    setBusy(true);
+    setError("");
+    try {
+      const r=await siteFetch("/api/campus/profile",{headers:{"X-Campus-Refresh":"1","X-Assistant-Sync":"1"}});
+      if (!r.ok) return setError("无法同步，请检查大工登录和教务连接。");
+      await load();
+    } catch {
+      setError("教务资料同步失败。");
+    } finally {setBusy(false);}
+  }
   useEffect(()=>{
     const timer=setTimeout(()=>void load(),0);
     return ()=>{clearTimeout(timer);request.current?.abort();};
   },[]);
   const op=(c:Card,operation:string,target="")=>({action:"outcome",id:c.id,version:c.version,operation,target});
-  function open(c:Card) {
-    const n=c.notice;
+  function open(c:Card,n=c.notice) {
     setPreview({number:1,title:n.title,date:n.date,href:noticePath(n.url)??n.url,files:[],snippet:c.facts.evidence[0].text});
     if (!c.seen) void load(op(c,"已读"));
   }
@@ -129,7 +139,9 @@ export default function AssistantInbox() {
         </div>)}
         <div className="my-4 rounded-lg bg-subtle p-3 leading-6 text-secondary">
           <p className="line-clamp-3 wrap-anywhere">{c.detail.matches[0]?.evidence[0]??c.facts.evidence[0].text}</p>
-          <button className={"mt-1 text-left "+plain} onClick={()=>open(c)}>{c.notice.date} · {c.notice.title} ↗</button>
+          {c.sources.map(s=><button key={String(s.key)} className={"mt-1 block text-left "+plain}
+            onClick={()=>open(c,{...c.notice,url:String(s.url),title:String(s.title),date:String(s.date)})}>
+            {String(s.date)} · {String(s.title)} ↗</button>)}
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <Button disabled={busy} onClick={()=>void load(op(c,"已处理"))}>已处理</Button>
@@ -171,12 +183,29 @@ export default function AssistantInbox() {
         <div className="grid gap-3 sm:grid-cols-2">
           <label>培养层次<select className={field} name="level" defaultValue={data.level}><option value="">未设置</option>
             {["本科生","硕士生","博士生","研究生"].map(l=><option key={l}>{l}</option>)}</select></label>
+          <label>校区<select name="campus" className={field} defaultValue={data.campus}>
+            <option value="">未设置</option>{["开发区校区","主校区","凌水校区","盘锦校区"].map(c=><option key={c}>{c}</option>)}
+          </select></label>
           <label>专业<input className={field} name="major" maxLength={60} defaultValue={data.major}/></label>
         </div>
         <label className="block">偏好关键词<input className={field} name="preferences" maxLength={200} defaultValue={data.preferences} placeholder="多个关键词用逗号分隔"/></label>
         <Button type="submit" disabled={busy}>保存偏好</Button>
       </form>
+      <section className={block+" space-y-4"}>
+        <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="section-title">教务同步</h2>
+          {data.synced ? <div className="flex gap-4">
+            <button className={plain} disabled={busy} onClick={()=>void syncSchool()}>刷新课表</button>
+            <button className="text-danger" onClick={()=>setConfirm({title:"停止同步并删除入学年份和课程快照",body:{action:"school",enabled:false}})}>停止并删除</button>
+          </div> : <button disabled={busy} className={plain} onClick={()=>void load({action:"school",enabled:true})}>开启同步</button>}
+        </div>
+        {data.synced && data.updated>0 && <div>
+          <div className="mb-2 font-medium">{data.year && data.year+" 级 · "}{time(data.updated)} 更新 · {data.fresh?"有效":"已过期"}</div>
+          {data.term && <p className="leading-6">{data.term.start} 至 {data.term.end}<br/>{data.term.courses.join("、")}</p>}
+        </div>}
+        <p className="text-secondary">开启后在使用工具箱时同步入学年份和当学期课表。本地判断冲突，24 小时后或学期结束时失效。</p>
+      </section>
       <Link href="/account" className={block+" flex justify-between"}>QQ 私聊推送<span className="text-brand">{data.enabled?"已开启":data.qq?"已暂停":"去绑定"} →</span></Link>
+      <button className="text-danger" onClick={()=>setConfirm({title:"清除本人所有关注、偏好、教务快照和提醒记录，并暂停 QQ 推送？此操作无法恢复。",body:{action:"clear",confirm:true}})}>清除主动助手数据</button>
     </>}
     <Dialog visible={edit!==undefined} header={edit?"编辑关注":"添加关注"} width="min(480px, calc(100vw - 32px))"
       footer={false} onClose={()=>setEdit(undefined)} destroyOnClose>

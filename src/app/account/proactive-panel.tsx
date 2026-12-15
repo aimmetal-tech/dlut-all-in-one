@@ -5,7 +5,6 @@ import { Button, Dialog, Loading, Tag } from "tdesign-react/lib";
 import Link from "next/link";
 import { RefreshIcon } from "tdesign-icons-react";
 import { siteFetch } from "@/lib/site/navigation";
-import { useSchoolSignedIn } from "@/components/account";
 
 
 type Settings = {
@@ -20,14 +19,13 @@ const field = "mt-1.5 block min-h-10 w-full rounded-md border border-control bg-
 const path = "/api/agent/proactive";
 
 export default function ProactivePanel() {
-  const signedIn = useSchoolSignedIn();
   const [settings,setSettings] = useState<Settings>();
   const [edit,setEdit] = useState<Edit>();
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
   const request = useRef<AbortController | null>(null);
 
-  async function update(input?: Record<string,unknown>, syncProfile = false) {
+  async function update(input?: Record<string,unknown>) {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
@@ -41,14 +39,7 @@ export default function ProactivePanel() {
       if (signal.aborted) return;
       if (!result.ok) return setError(data.error);
       setSettings(data);
-      if (input) {
-        setEdit(undefined);
-        if (syncProfile) {
-          void siteFetch("/api/campus/profile",{signal}).then(r => {
-            if (!r.ok && !signal.aborted) setError("未能同步教务资料，请检查大工登录。");
-          }).catch(() => { if (!signal.aborted) setError("未能同步教务资料，请刷新页面。"); });
-        }
-      }
+      if (input) setEdit(undefined);
     } catch {
       if (!signal.aborted) setError("无法读取主动助手设置，请重试。");
     } finally {
@@ -85,7 +76,7 @@ export default function ProactivePanel() {
             </div>
             {s.qq && <div className="flex gap-2">
               <Button tag="button" variant="outline" theme="default" disabled={busy}
-                onClick={() => void update({action:"enabled",enabled:!s.enabled},signedIn && !s.enabled)}>{s.enabled ? "暂停推送" : "恢复推送"}</Button>
+                onClick={() => void update({action:"enabled",enabled:!s.enabled})}>{s.enabled ? "暂停推送" : "恢复推送"}</Button>
               <Button tag="button" variant="text" theme="danger" disabled={busy}
                 onClick={() => setEdit({action:"unlink"})}>解绑</Button>
             </div>}
@@ -94,7 +85,7 @@ export default function ProactivePanel() {
             event.preventDefault();
             if (busy) return;
             const qq = String(new FormData(event.currentTarget).get("qq")).trim();
-            void update({action:"bind",qq},signedIn);
+            void update({action:"bind",qq});
           }}>
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
               <input className={field} name="qq" inputMode="numeric" autoComplete="off" required disabled={busy}

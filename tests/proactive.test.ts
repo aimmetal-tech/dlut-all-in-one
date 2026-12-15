@@ -1,3 +1,5 @@
+import { assessImpact } from "../src/lib/agent/proactive/impact.ts";
+import type { Facts } from "../src/lib/agent/proactive/facts.ts";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -309,4 +311,97 @@ test("截短标题与微信链接独立记录版本，汇总只发三件",async 
   receipt(store,bot,job.id,"sent","111");
   assert.equal(claim(store,index,bot,now+6*3600000),undefined);
   assert.equal(inbox(store,"a",now).cards.length,4);
+});
+
+
+test("课程、专业、校区、跨学期和形策资格三态，免听不产生冲突",async t=>{
+  const {store}=await fixture(t);
+  store.preferences("a",{level:"本科生",campus:"开发区校区",major:"软件工程",preferences:""});
+  const facts:Facts={topic:"期末考试",category:"考试",audience:["2024级","本科生","软件工程专业","开发区校区","教学班 CS101A"],
+    courses:["CS101"],actions:[{text:"务必参加",times:parseTime("12月14日 14:00—15:30","活动","2026-12-14")}],evidence:[]};
+  assert.equal(store.snapshot("a","20241234"),0);
+  assert.equal(assessImpact(store.profile("a"),facts,now,true,false).eligibility,"信息不足");
+  store.consent("a",true);
+  store.snapshot("a","20241234",{
+    semester:"1",currentSemester:"1",semesters:[],startDate:"2026-09-01",endDate:"2027-01-10",weeks:[16],currentWeek:16,periods:[],
+    courses:[{name:"高数",code:"CS101",classCode:"CS101A",credits:2,teachers:["甲"],published:true,exempt:false,needsSchedule:true}],
+    sessions:[{courseIndex:0,date:"2026-12-14",start:"14:30",end:"15:00",teachers:["甲"],week:16,location:"开发区校区"}],
+  });
+  const p=store.profile("a");
+  assert.ok(!JSON.stringify(p).includes("1234"));
+  const result=assessImpact(p,facts,now,true,false);
+  assert.equal(result.eligibility,"满足");
+  assert.equal(result.level,"必办");
+  assert.ok(result.codes.some(c=>c.includes("冲突")));
+  p.term!.courses[0].exempt=true;
+  assert.ok(!assessImpact(p,facts,now,true,false).codes.some(c=>c.includes("冲突")));
+  assert.equal(assessImpact(p,{...facts,audience:["研究生"]},now,true,false).level,"无关");
+  assert.equal(assessImpact(p,facts,now+86400001,true,false).level,"不确定");
+  assert.equal(assessImpact(p,{...facts,topic:"形策听课",audience:["2023级"]},now,true,false).eligibility,"满足");
+  assert.equal(assessImpact(p,{...facts,actions:[{text:"考试",times:parseTime("2027年2月23日","活动","2026-12-14")}]},
+    now,true,false).eligibility,"信息不足");
+  store.clearSchool("a");
+  assert.equal(store.profile("a").term,undefined);
+});
+
+test("延期合并、不同届次独立、多来源撤稿、重新办理保留原处置",async t=>{
+  const {store,index}=await fixture(t);
+  bind(store);
+  store.change("a","",{text:"CSP",once:false,until:""},now);
+  index.merge([feed(1,"历史")],false);
+  const add=async (id:number,title:string,text:string)=>{
+    index.merge([feed(id,title)],false);
+    index.save("campus/"+id,text,[]);
+    await processEvents(store,index,model);
+  };
+  await add(2,"第40次 CSP 报名",deadline);
+  const original=inbox(store,"a",now).cards[0];
+  await add(3,"第40次 CSP 报名延期通知","12月20日 17:00");
+  const first=inbox(store,"a",now).cards;
+  assert.equal(first.length,1);
+  assert.equal(first[0].id,original.id);
+  assert.equal(first[0].sources.length,2);
+  assert.equal(first[0].ends,Date.parse("2026-12-20T17:00+08:00"));
+  assert.equal(store.db.prepare("SELECT 1 FROM agenda_queue WHERE version=? AND state='ready'").get(original.version),undefined);
+  await add(4,"第41次 CSP 报名","12月22日");
+  assert.equal(inbox(store,"a",now).cards.length,2);
+  index.merge([feed(3,"第40次 CSP 报名延期通知")],true);
+  await processEvents(store,index,model);
+  const kept=inbox(store,"a",now).cards;
+  assert.equal(kept.length,1);
+  assert.equal(kept[0].id,original.id);
+  assert.ok(dispose(store,"a",original.id,kept[0].version,"已处理","",now));
+  index.save("campus/3","请重新提交，12月21日截止",[]);
+  await processEvents(store,index,model);
+  assert.equal(inbox(store,"a",now).cards[0].detail.why,"需要重新办理");
+  assert.equal(store.db.prepare("SELECT count(*) n FROM outcomes WHERE action='已处理'").get()?.n,1);
+});
+
+test("一文多事、单项暂停、稍后、标记参加、解绑与独立教务授权",async t=>{
+  const {store,index}=await fixture(t);
+  bind(store);
+  store.consent("a",true);
+  store.snapshot("a","20243210");
+  store.change("a","",{text:"CSP",once:false,until:""},now);
+  index.merge([feed(1,"静默")],false);
+  index.merge([feed(2,"CSP 报名与考试报名")],false);
+  index.save("campus/2",deadline,[]);
+  const multi:Model=async args=>args.tools[0].name==="matches"?model(args):[{type:"tool_use",name:"notice_facts",id:"f",
+    input:{matters:[fact("CSP 报名"),fact("考试报名")]}}];
+  await processEvents(store,index,multi);
+  const {cards}=inbox(store,"a",now);
+  assert.equal(cards.length,2);
+  const [c]=cards;
+  assert.equal(dispose(store,"other",c.id,c.version,"已处理","",now),false);
+  assert.ok(dispose(store,"a",c.id,c.version,"稍后",String(c.next!+60000),now));
+  assert.ok(dispose(store,"a",c.id,c.version,"会参加","",now));
+  assert.ok(inbox(store,"a",now).cards.find(item=>item.id===c.id)?.attending);
+  store.pause("a",store.follows("a")[0].id,true);
+  assert.equal(claim(store,index,bot,now+8*3600000),undefined);
+  store.unlink("a");
+  assert.equal(store.profile("a").year,"2024");
+  store.clearAssistant("a");
+  assert.equal(store.profile("a").year,undefined);
+  assert.equal(inbox(store,"a",now).cards.length,0);
+  assert.equal(store.follows("a",now,true).length,0);
 });

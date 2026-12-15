@@ -1,10 +1,13 @@
+import type { Timetable } from "../../campus/types.ts";
 import type { IndexedNotice } from "../../notices/index.ts";
 import type { Model } from "../model.ts";
 import { arrayOfStrings, locate, structured, strings, type Facts } from "./facts.ts";
 
 export type Profile = {
   level: string; major: string; preferences: string;
-  year?: string; term?: {start:string;end:string;courses:string[]};
+  year?: string; campus:string; synced:boolean; updated:number; revision:number;
+  term?: {start:string;end:string;semester:string;courses:Omit<Timetable["courses"][number],"credits">[];
+    sessions:Timetable["sessions"]; periods:Timetable["periods"]};
 };
 export type Policy = {
   include: string[]; exclude: string[]; digests: string[]; hours: number[]; urgent: boolean; qq: boolean;

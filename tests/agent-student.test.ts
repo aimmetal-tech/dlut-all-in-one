@@ -139,7 +139,9 @@ test("聊天接口按工具箱用户读取教务数据，未登录不采信客�
   assert.match(loggedOut, /登录大工/);
   assert.doesNotMatch(loggedOut, /示例甲|伪造/);
   assert.equal(reads, 1);
+  pushStore().consent(id,true);
   pushStore().snapshot(id,profile.studentNumber);
+  assert.equal(pushStore().profile(id).year,"2023");
   const stale = await send(token, "看一下我的课表", 2);
   assert.match(stale, /"type":"error"/);
   assert.doesNotMatch(stale, /已退出的课表|"done"/);
