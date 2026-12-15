@@ -1,4 +1,4 @@
-import { AuthError } from "../auth/cas.ts";
+import { AuthError } from "../auth/errors.ts";
 import { schoolAccount } from "../auth/school.ts";
 import { accountVersion } from "../auth/session.ts";
 import { campusAccess } from "../campus/access.ts";

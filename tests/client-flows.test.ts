@@ -49,6 +49,7 @@ test("大工登录只在需要时启动或恢复，不覆盖已有验证步骤�
   assert.deepEqual(initialAction({ stage: "idle" }), { action: "start" });
   assert.deepEqual(initialAction({ stage: "expired" }), { action: "start" });
   assert.deepEqual(initialAction({ stage: "credentials" }), { action: "start" });
+  assert.equal(initialAction({ stage: "credentials", captcha: true }), undefined);
   assert.equal(initialAction({ stage: "idle", error: "断网" }), undefined);
   for (const stage of ["sms", "device", "saved"] as const) {
     assert.equal(initialAction({ stage }), undefined);
@@ -66,6 +67,24 @@ test("登录不发送保存密码选项，短信与设备确认仅提交对应�
     { action: "credentials", username: "student", password: "fixture" });
   assert.deepEqual(loginAction("sms", data), { action: "sms", code: "012345" });
   assert.deepEqual(loginAction("device", data), { action: "device", trust: true });
+});
+
+test("登录方式只在选择 i大工同款登录时提交，微哨验证码走单独步骤", () => {
+  const web = new FormData();
+  web.set("username", "student");
+  web.set("password", "fixture");
+  web.set("method", "web");
+  assert.deepEqual(loginAction("credentials", web),
+    { action: "credentials", username: "student", password: "fixture" });
+  const whistle = new FormData();
+  whistle.set("username", "student");
+  whistle.set("password", "fixture");
+  whistle.set("method", "whistle");
+  assert.deepEqual(loginAction("credentials", whistle),
+    { action: "credentials", username: "student", password: "fixture", method: "whistle" });
+  const captcha = new FormData();
+  captcha.set("captcha", "1234");
+  assert.deepEqual(loginAction("credentials", captcha, true), { action: "captcha", code: "1234" });
 });
 
 test("门禁使用置顶回读的新引用，开门结果未知时标记该行且不重试", async () => {

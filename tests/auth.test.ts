@@ -50,7 +50,7 @@ function api(file: string, fetcher: typeof fetch) {
     assert.equal(response.status, expected, JSON.stringify(json));
     assert.equal(response.headers.get("cache-control"), "no-store");
     assert.equal(response.headers.get("set-cookie"), null);
-    assert.ok(Object.keys(json).every(key => ["stage", "resendAt", "error"].includes(key)));
+    assert.ok(Object.keys(json).every(key => ["stage", "resendAt", "error", "relogin"].includes(key)));
     return json;
   };
   return { call, status, session };
@@ -250,7 +250,9 @@ test("文件写入失败或缓存损坏不显示成功，仍可清除", async t 
   const file = await sessionPath(t);
   await writeFile(file, "corrupt");
   const { status } = api(file, async () => first());
-  assert.equal((await status(undefined, 500)).stage, "idle");
+  assert.deepEqual(await status(undefined, 500), {
+    stage: "idle", error: "无法读取登录信息，请清除后重新登录。", relogin: true,
+  });
   await status("logout");
   const inaccessible = api(join(file, "s.json"), async url => String(url).startsWith(login) ? ticket() : portal());
   await inaccessible.status();
@@ -407,6 +409,7 @@ test("提前验证通过但到期时间没延长时保留原检查时间，认�
   t.mock.timers.tick(3_000_000);
   const failed = await a.call();
   assert.equal(failed.status, 502);
+  assert.deepEqual(await failed.json(), { stage: "saved", error: "学校认证服务暂时不可用，请稍后重试。" });
   assert.equal(failed.headers.get("X-Account-Version"), version);
 });
 

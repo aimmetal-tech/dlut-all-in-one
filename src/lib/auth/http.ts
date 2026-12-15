@@ -1,4 +1,4 @@
-import { AuthError, AuthUnavailable } from "./cas.ts";
+import { AuthError, AuthUnavailable } from "./errors.ts";
 import type { LocalSession } from "./session.ts";
 import type { AuthAction } from "./types.ts";
 
@@ -29,7 +29,10 @@ function validAction(data: unknown): data is AuthAction {
       return "version" in data && typeof data.version === "string" && !!data.version;
     case "credentials":
       return "username" in data && typeof data.username === "string" && !!data.username.trim()
-        && "password" in data && typeof data.password === "string" && data.password.length > 0;
+        && "password" in data && typeof data.password === "string" && data.password.length > 0
+        && (!("method" in data) || data.method === "web" || data.method === "whistle");
+    case "captcha":
+      return "code" in data && typeof data.code === "string" && !!data.code.trim();
     case "sendSMS":
     case "sms":
       return "code" in data && typeof data.code === "string" && !!data.code.trim();
@@ -48,11 +51,12 @@ export function createAuthHandler(session: LocalSession) {
 
   async function run(req: Request, image: boolean, order: number, check?: AccessCheck) {
     let restoring: Extract<AuthAction, { action: "restore" }> | undefined;
-    const json = (code: number, error?: string) => {
+    const json = (code: number, error?: string | AuthError) => {
       const headers = new Headers(noStore);
       if (session.version) headers.set("X-Account-Version", session.version);
       const profile = req.method === "GET" && !image ? session.currentProfile : undefined;
-      const response = Response.json({ ...session.status(), profile, error }, { status: code, headers });
+      const feedback = error instanceof AuthError ? error.feedback(!!session.version) : { error };
+      const response = Response.json({ ...session.status(), profile, ...feedback }, { status: code, headers });
       // 已排队的同版本请求复用结果，包括断网和认证失败，避免批量重试。
       if (restoring && order < sequence && !check?.()) {
         recovery = { through: sequence, version: restoring.version, response: response.clone() };
@@ -69,7 +73,12 @@ export function createAuthHandler(session: LocalSession) {
       await session.restore(req.method === "GET" && !image ? active : undefined);
       if (image) {
         const data = await session.captcha();
-        return new Response(data, { headers: { ...noStore, "Content-Type": "image/jpeg" } });
+        const contentType = data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff
+          ? "image/jpeg"
+          : data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47
+            ? "image/png"
+            : "image/jpeg";
+        return new Response(data, { headers: { ...noStore, "Content-Type": contentType } });
       }
       if (req.method === "POST") {
         if (!req.headers.get("content-type")?.startsWith("application/json")) {
@@ -88,12 +97,12 @@ export function createAuthHandler(session: LocalSession) {
       }
       return json(200);
     } catch (error) {
-      if (error instanceof AuthUnavailable) return json(502, error.message);
-      if (error instanceof AuthError) return json(400, error.message);
-      if (error instanceof SyntaxError) return json(500, "本机会话记录损坏，请清除后重新登录。");
+      if (error instanceof AuthError) return json(error instanceof AuthUnavailable ? 502 : 400, error);
+      if (error instanceof SyntaxError) return json(500, new AuthError("damaged"));
       if (error instanceof Error && "code" in error && "syscall" in error) {
-        return json(500, "无法读写本机会话，请检查用户目录权限。");
+        return json(500, "暂时无法读写登录信息，请稍后重试。");
       }
+      if (error instanceof Error && error.name === "TimeoutError") return json(502, "连接学校认证服务超时，请重试。");
       return json(502, "无法连接学校认证服务，请稍后重试。");
     }
   }

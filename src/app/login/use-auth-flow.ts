@@ -11,6 +11,7 @@ export function useAuthFlow(home: string) {
   const [formKey, setFormKey] = useState(0);
   const changes = useRef<BroadcastChannel | null>(null);
   const { stage } = status;
+  const captcha = stage === "credentials" && !!status.captcha;
 
   useEffect(() => {
     const channel = new BroadcastChannel(accountChannel);
@@ -34,7 +35,7 @@ export function useAuthFlow(home: string) {
         }
         setStatus(next);
       } catch {
-        if (current === revision) setStatus({ stage: "idle", error: "无法连接本机登录服务。" });
+        if (current === revision) setStatus({ stage: "idle", error: "无法连接工具箱，请稍后重试。" });
       } finally {
         if (current === revision) setBusy(false);
       }
@@ -52,8 +53,13 @@ export function useAuthFlow(home: string) {
     };
   }, []);
 
+  function clearError() {
+    if (status.error) setStatus({ ...status, error: undefined });
+  }
+
   async function submit(action: AuthAction | "logout") {
     setBusy(true);
+    clearError();
     try {
       const result = await requestAuth(action);
       const done = !result.error && (result.stage === "saved" || action === "logout" || action.action === "cancel");
@@ -61,21 +67,22 @@ export function useAuthFlow(home: string) {
         changes.current?.postMessage(null);
       }
       if (done) {
-        window.location.replace(home);
+        if (action === "logout" && status.relogin) window.location.reload();
+        else window.location.replace(home);
         return;
       }
       setStatus(result);
     } catch {
-      setStatus({ ...status, error: "请求失败，请检查本机服务。" });
+      setStatus({ ...status, error: "无法连接工具箱，请稍后重试。" });
     } finally {
       setBusy(false);
     }
   }
 
   return {
-    status, busy, formKey,
-    signIn: (data: FormData) => submit(loginAction(stage, data)),
+    status, busy, formKey, clearError,
+    signIn: (data: FormData) => submit(loginAction(stage, data, captcha)),
     sendSms: (code: string) => submit({ action: "sendSMS", code }),
-    cancelOrLogout: () => submit(stage === "sms" || stage === "device" ? { action: "cancel" } : "logout"),
+    cancelOrLogout: () => submit(captcha || stage === "sms" || stage === "device" ? { action: "cancel" } : "logout"),
   };
 }

@@ -14,13 +14,18 @@ export async function requestAuth(action?: AuthAction | "logout"): Promise<AuthS
 }
 
 export function initialAction(status: AuthStatus): AuthAction | undefined {
-  if (status.error || ["saved", "sms", "device"].includes(status.stage)) return;
+  if (status.error || status.captcha || ["saved", "sms", "device"].includes(status.stage)) return;
   return { action: "start" };
 }
 
-export function loginAction(stage: AuthStatus["stage"], data: FormData): AuthAction {
+export function loginAction(stage: AuthStatus["stage"], data: FormData, captcha = false): AuthAction {
   if (stage === "credentials") {
-    return { action: "credentials", username: String(data.get("username")), password: String(data.get("password")) };
+    if (captcha) return { action: "captcha", code: String(data.get("captcha") ?? "") };
+    const action: Extract<AuthAction, { action: "credentials" }> = {
+      action: "credentials", username: String(data.get("username")), password: String(data.get("password")),
+    };
+    if (data.get("method") === "whistle") action.method = "whistle";
+    return action;
   }
   if (stage === "sms") return { action: "sms", code: String(data.get("sms")) };
   if (stage === "device") return { action: "device", trust: data.has("trust") };
