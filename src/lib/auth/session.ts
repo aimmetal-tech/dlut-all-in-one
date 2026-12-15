@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { CookieJar } from "tough-cookie";
@@ -5,6 +6,8 @@ import type { StudentProfile } from "../campus/types.ts";
 import { AuthError, CasClient, login, service, type LoginFlow } from "./cas.ts";
 import { strEnc } from "./credentials.ts";
 import type { AuthAction, AuthStatus } from "./types.ts";
+
+type RefreshTrigger = "due" | "unscheduled" | "missing_ticket" | "manual" | "restore";
 
 function passwordFields(flow: Extract<LoginFlow, { stage: "credentials" }>, user: string, password: string) {
   const fields = new URLSearchParams(flow.fields);
@@ -71,12 +74,14 @@ export class LocalSession {
   async restore(active?: () => boolean) {
     if (!this.loaded) await this.load();
     if (["saved", "sms", "device"].includes(this.flow.stage) && !this.cas.hasCookies()) {
+      if (this.flow.stage === "saved") this.logRefresh("local", "expired", this.flow.refreshAt, 0);
       await this.clear();
       this.flow = { stage: "expired" };
     }
     if (!active || this.flow.stage !== "saved" || performance.now() - this.attemptedAt < 10 * 60_000) return;
-    if (this.flow.refreshAt !== undefined && Date.now() < this.flow.refreshAt && this.cas.hasCasTicket()) return;
-    if (active()) await this.refresh(active);
+    const trigger = !this.cas.hasCasTicket() ? "missing_ticket" :
+      this.flow.refreshAt === undefined ? "unscheduled" : Date.now() >= this.flow.refreshAt ? "due" : null;
+    if (trigger && active()) await this.refresh(active, trigger);
   }
 
   status(): AuthStatus {
@@ -148,18 +153,48 @@ export class LocalSession {
     return image;
   }
 
+  private logRefresh(trigger: RefreshTrigger | "local", result: string, scheduledAt: number | undefined, durationMs: number) {
+    const next = result === "success" && this.flow.stage === "saved" ? this.flow.refreshAt : undefined;
+    console.info(JSON.stringify({
+      event: "school_session_refresh", at: new Date().toISOString(),
+      accountRef: createHash("sha256").update(this.file).digest("hex").slice(0, 12),
+      trigger, result, durationMs: Math.round(durationMs),
+      scheduledAt: scheduledAt === undefined ? null : new Date(scheduledAt).toJSON(),
+      nextRefreshAt: next === undefined ? null : new Date(next).toJSON(),
+    }));
+  }
+
   // 使用独立 Cookie 副本，网络失败或工具箱中途退出时不覆盖原会话。
-  private async refresh(active: () => boolean, automatic = true) {
-    this.attemptedAt = automatic ? performance.now() : -Infinity;
+  private async refresh(active: () => boolean, trigger: RefreshTrigger) {
+    const previous = this.flow;
+    const started = performance.now();
+    const automatic = trigger !== "manual";
+    this.attemptedAt = automatic ? started : -Infinity;
     const client = new CasClient(this.request);
     client.jar = this.cas.jar.cloneSync()!;
     const url = new URL(login);
     url.searchParams.set("service", service);
-    const next = await client.authenticate(url.href);
-    if (!active()) return;
-    if (!automatic) this.resetProfile();
-    await this.save(next, client);
-    if (!automatic) this.profile = undefined;
+    let result = "request_error";
+    try {
+      const next = await client.authenticate(url.href);
+      if (!active()) {
+        result = "discarded";
+        return;
+      }
+      result = "save_error";
+      if (!automatic) this.resetProfile();
+      await this.save(next, client);
+      if (!automatic) this.profile = undefined;
+      result = next.stage === "saved" ? "success" : next.stage;
+    } catch (error) {
+      if (error instanceof AuthError) result = "cas_error";
+      if (error instanceof Error && error.name === "TimeoutError") result = "timeout";
+      throw error;
+    } finally {
+      if (previous.stage === "saved") {
+        this.logRefresh(trigger, result, previous.refreshAt, performance.now() - started);
+      }
+    }
   }
 
   async submit(input: AuthAction, active = () => true) {
@@ -172,7 +207,7 @@ export class LocalSession {
     if (input.action === "start" || input.action === "restore") {
       if (flow.stage === "sms" || flow.stage === "device") return;
       if (input.action === "restore" && this.version !== input.version) return;
-      await this.refresh(active, input.action === "restore");
+      await this.refresh(active, input.action === "restore" ? "restore" : "manual");
       if (flow.stage === "saved" && this.flow.stage === "credentials") {
         throw new AuthError("学校会话已失效，请重新登录。");
       }

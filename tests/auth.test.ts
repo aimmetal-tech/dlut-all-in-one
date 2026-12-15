@@ -260,6 +260,44 @@ test("文件写入失败或缓存损坏不显示成功，仍可清除", async t 
 
 const school: typeof fetch = async url => String(url).startsWith(service) ? portal() : ticket();
 
+test("续期日志区分实际触发与结果，保留计划时间，不输出凭据、路径、版本或异常原文", async t => {
+  const file = await sessionPath(t);
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const lines: string[] = [];
+  t.mock.method(console, "info", (line: string) => lines.push(line));
+  let offline = false;
+  const a = api(file, async (url, init) => {
+    if (offline) throw new TypeError("private-error");
+    return school(url, init);
+  });
+  await a.status(start);
+  await a.status();
+  assert.equal(lines.length, 0);
+  t.mock.timers.tick(7_200_000);
+  await Promise.all([a.status(), a.session.schoolSession(() => true)]);
+  const version = a.session.version!;
+  offline = true;
+  await a.status({ action: "restore", version }, 502);
+  await a.status();
+  const b = api(file, async () => first());
+  await b.status(start, 400);
+  const logs = lines.map(line => JSON.parse(line));
+  assert.deepEqual(logs.map(log => [log.trigger, log.result]), [
+    ["due", "success"], ["restore", "request_error"], ["manual", "credentials"],
+  ]);
+  assert.equal(logs[0].scheduledAt, new Date(now + 7_200_000).toISOString());
+  assert.equal(logs[0].nextRefreshAt, new Date(now + 14_400_000).toISOString());
+  assert.match(logs[0].accountRef, /^[a-f0-9]{12}$/);
+  for (const log of logs) {
+    assert.equal(log.event, "school_session_refresh");
+    assert.equal(log.accountRef, logs[0].accountRef);
+    assert.ok(log.durationMs >= 0);
+  }
+  assert.doesNotMatch(lines.join(""), /private-|ST-example|login-token|dlut-test-|session\.json/);
+  assert.ok(!lines.join("").includes(version));
+});
+
 test("重开页面时返回当前登录的姓名学号，静默续期保留，换号、失效和退出清空，不落盘", async t => {
   const file = await sessionPath(t);
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
