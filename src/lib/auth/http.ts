@@ -1,4 +1,4 @@
-import { AuthError } from "./cas.ts";
+import { AuthError, AuthUnavailable } from "./cas.ts";
 import type { LocalSession } from "./session.ts";
 import type { AuthAction } from "./types.ts";
 
@@ -88,6 +88,7 @@ export function createAuthHandler(session: LocalSession) {
       }
       return json(200);
     } catch (error) {
+      if (error instanceof AuthUnavailable) return json(502, error.message);
       if (error instanceof AuthError) return json(400, error.message);
       if (error instanceof SyntaxError) return json(500, "本机会话记录损坏，请清除后重新登录。");
       if (error instanceof Error && "code" in error && "syscall" in error) {

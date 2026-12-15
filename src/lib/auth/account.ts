@@ -75,9 +75,12 @@ export async function refreshAccount(
 
     let status = current;
     let version: string | null = initialVersion;
-    let response = await request("/api/campus/profile", options);
+    // 认证服务暂时不可用时，用真实教务读取检查当前连接，避免把缓存当作验证结果。
+    let response = await request("/api/campus/profile", auth.status === 502
+      ? { ...options, headers: { "X-Campus-Refresh": "1" } } : options);
     const failed = response.headers.get("X-School-Recover");
     if (canRestore && !signal.aborted && response.status === 401 && failed) {
+      update(previous => ({ ...previous, profile: null, loading: true }));
       ({ status, version } = await restoreLogin(request, signal, failed));
       if (signal.aborted) return;
       update(() => ({ ...initialAccount, status, version, loading: status.stage === "saved" }));

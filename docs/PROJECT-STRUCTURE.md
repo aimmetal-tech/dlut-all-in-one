@@ -80,7 +80,7 @@ course-search.tsx
   -> useCampusData 更新结果 -> CampusState / 课程列表
 ```
 
-- [站点请求](../src/lib/site/navigation.ts)处理工具箱会话过期和换号。服务端 [auth/session.ts](../src/lib/auth/session.ts) 在状态查询和校园读取时按需续期。[auth/account.ts](../src/lib/auth/account.ts) 处理校内服务提示的登录失效。仅可恢复的校园读取按失败版本重试一次，收藏、置顶和开门均不走这条重试路径。
+- [站点请求](../src/lib/site/navigation.ts)处理工具箱会话过期和换号。服务端 [auth/session.ts](../src/lib/auth/session.ts) 在状态查询和校园读取时按需检查登录并记录票据到期时间的变化。认证暂不可用且仍有登录版本时，[auth/account.ts](../src/lib/auth/account.ts) 强制读取一次教务档案。仅可恢复的校园读取按失败版本重试一次，收藏、置顶和开门均不走这条重试路径。
 - [通知客户端](../src/lib/notices/client.ts)负责历史列表、单篇正文和群码。首页和助手共用 [useNoticeArticle](../src/components/notice-content.tsx)。群码仍在引用接近可视区后加载。
 - [首码脚本](../scripts/invite.mjs)在运行镜像中直接加载 `site/store.ts`，还需 `site/paths.ts` 和 `site/credentials.ts`。修改其依赖时检查 [Dockerfile](../Dockerfile) 和 [容器验收](../tests/image.sh)。
 

@@ -288,6 +288,7 @@ test("续期日志区分实际触发与结果，保留计划时间，不输出�
   ]);
   assert.equal(logs[0].scheduledAt, new Date(now + 7_200_000).toISOString());
   assert.equal(logs[0].nextRefreshAt, new Date(now + 14_400_000).toISOString());
+  assert.equal(logs[0].ticketExpiry, "unknown");
   assert.match(logs[0].accountRef, /^[a-f0-9]{12}$/);
   for (const log of logs) {
     assert.equal(log.event, "school_session_refresh");
@@ -344,6 +345,8 @@ test("旧表单的保存选项无效，只保留学校会话，不再提供密�
 });
 
 test("只按 CAS 票据最早到期时间的一半续期，重启保留时间，状态和校园并发读取共用一次续期", async t => {
+  const lines: string[] = [];
+  t.mock.method(console, "info", (line: string) => lines.push(line));
   const file = await sessionPath(t);
   const now = Date.now();
   t.mock.timers.enable({ apis: ["Date"], now });
@@ -376,6 +379,35 @@ test("只按 CAS 票据最早到期时间的一半续期，重启保留时间，
   assert.equal(response.headers.get("X-Account-Version"), b.session.version);
   assert.equal(calls, 2);
   assert.equal(await refreshAt(), now + 3_600_000);
+  assert.deepEqual(lines.map(line => JSON.parse(line).ticketExpiry), ["extended"]);
+});
+
+test("提前验证通过但到期时间没延长时保留原检查时间，认证服务 503 保留原版本", async t => {
+  const file = await sessionPath(t);
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const lines: string[] = [];
+  t.mock.method(console, "info", (line: string) => lines.push(line));
+  let calls = 0;
+  const a = api(file, async url => {
+    if (String(url).startsWith(service)) return portal();
+    if (++calls === 3) return new Response(null, { status: 503 });
+    const response = ticket();
+    if (calls === 1) response.headers.set("set-cookie", "CASTGC=fixture; Path=/cas; Max-Age=7200");
+    else response.headers.delete("set-cookie");
+    return response;
+  });
+  await a.status(start);
+  t.mock.timers.tick(600_000);
+  await a.status(start);
+  const log = JSON.parse(lines[0]);
+  assert.equal(log.ticketExpiry, "unchanged");
+  assert.equal(log.nextRefreshAt, log.scheduledAt);
+  const version = a.session.version;
+  t.mock.timers.tick(3_000_000);
+  const failed = await a.call();
+  assert.equal(failed.status, 502);
+  assert.equal(failed.headers.get("X-Account-Version"), version);
 });
 
 test("会话票据未声明期限时两小时后续期，老记录缺少时间或有效票据时立即检查", async t => {

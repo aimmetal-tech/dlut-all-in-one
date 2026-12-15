@@ -8,6 +8,7 @@ const portalOrigin = new URL(service).origin;
 export const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36";
 
 export class AuthError extends Error {}
+export class AuthUnavailable extends AuthError {}
 
 function isCasTicket(cookie: Cookie) {
   return cookie.key === "CASTGC" || cookie.key === "TGC";
@@ -111,7 +112,11 @@ export class CasClient {
         body = undefined;
         continue;
       }
-      if (!response.ok) throw new AuthError(`学校认证服务返回 HTTP ${response.status}，请稍后重试。`);
+      if (!response.ok) {
+        const message = `学校认证服务返回 HTTP ${response.status}，请稍后重试。`;
+        if (response.status >= 500) throw new AuthUnavailable(message);
+        throw new AuthError(message);
+      }
       if (!portal) return parseForm(await response.text(), url, resendAt);
       await response.arrayBuffer();
       if (!this.hasCookies()) throw new AuthError("认证完成，但未收到可保存的学校会话。");
@@ -124,16 +129,16 @@ export class CasClient {
     return [login, service].some(url => this.jar.getCookiesSync(url).length > 0);
   }
 
-  hasCasTicket() {
-    return this.jar.getCookiesSync(login).some(isCasTicket);
+  ticketExpiry() {
+    const tickets = this.jar.getCookiesSync(login).filter(isCasTicket);
+    if (!tickets.length) return;
+    return Math.min(...tickets.map(({ expires }) => expires instanceof Date ? expires.getTime() : Infinity));
   }
 
   private nextRefresh() {
-    const tickets = this.jar.getCookiesSync(login).filter(isCasTicket);
-    if (!tickets.length) return;
-    // send 已将 Max-Age 固定为绝对日期。只在取得新票据时计算，重启不推迟续期。
+    const expiry = this.ticketExpiry();
+    if (expiry === undefined) return;
     const now = Date.now();
-    const expiry = Math.min(...tickets.map(({ expires }) => expires instanceof Date ? expires.getTime() : Infinity));
     return now + (expiry === Infinity ? 2 * 60 * 60_000 : Math.max(0, expiry - now) / 2);
   }
 

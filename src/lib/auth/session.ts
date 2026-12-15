@@ -8,6 +8,7 @@ import { strEnc } from "./credentials.ts";
 import type { AuthAction, AuthStatus } from "./types.ts";
 
 type RefreshTrigger = "due" | "unscheduled" | "missing_ticket" | "manual" | "restore";
+type TicketExpiry = "extended" | "unchanged" | "shortened" | "unknown" | "missing";
 
 function passwordFields(flow: Extract<LoginFlow, { stage: "credentials" }>, user: string, password: string) {
   const fields = new URLSearchParams(flow.fields);
@@ -79,7 +80,7 @@ export class LocalSession {
       this.flow = { stage: "expired" };
     }
     if (!active || this.flow.stage !== "saved" || performance.now() - this.attemptedAt < 10 * 60_000) return;
-    const trigger = !this.cas.hasCasTicket() ? "missing_ticket" :
+    const trigger = this.cas.ticketExpiry() === undefined ? "missing_ticket" :
       this.flow.refreshAt === undefined ? "unscheduled" : Date.now() >= this.flow.refreshAt ? "due" : null;
     if (trigger && active()) await this.refresh(active, trigger);
   }
@@ -153,12 +154,13 @@ export class LocalSession {
     return image;
   }
 
-  private logRefresh(trigger: RefreshTrigger | "local", result: string, scheduledAt: number | undefined, durationMs: number) {
+  private logRefresh(trigger: RefreshTrigger | "local", result: string, scheduledAt: number | undefined,
+    durationMs: number, ticketExpiry?: TicketExpiry) {
     const next = result === "success" && this.flow.stage === "saved" ? this.flow.refreshAt : undefined;
     console.info(JSON.stringify({
       event: "school_session_refresh", at: new Date().toISOString(),
       accountRef: createHash("sha256").update(this.file).digest("hex").slice(0, 12),
-      trigger, result, durationMs: Math.round(durationMs),
+      trigger, result, ticketExpiry, durationMs: Math.round(durationMs),
       scheduledAt: scheduledAt === undefined ? null : new Date(scheduledAt).toJSON(),
       nextRefreshAt: next === undefined ? null : new Date(next).toJSON(),
     }));
@@ -172,6 +174,8 @@ export class LocalSession {
     this.attemptedAt = automatic ? started : -Infinity;
     const client = new CasClient(this.request);
     client.jar = this.cas.jar.cloneSync()!;
+    const before = client.ticketExpiry();
+    let ticketExpiry: TicketExpiry | undefined;
     const url = new URL(login);
     url.searchParams.set("service", service);
     let result = "request_error";
@@ -180,6 +184,19 @@ export class LocalSession {
       if (!active()) {
         result = "discarded";
         return;
+      }
+      if (previous.stage === "saved" && next.stage === "saved") {
+        const after = client.ticketExpiry();
+        if (after === undefined) ticketExpiry = "missing";
+        else if (before === undefined || before === Infinity || after === Infinity) ticketExpiry = "unknown";
+        else if (after > before) ticketExpiry = "extended";
+        else if (after < before) ticketExpiry = "shortened";
+        else ticketExpiry = "unchanged";
+        // 提前验证通过不等于延期。没有延期证据时，不推迟原本即将到来的检查。
+        if (ticketExpiry !== "extended" && previous.refreshAt !== undefined && previous.refreshAt > Date.now() &&
+            next.refreshAt !== undefined && next.refreshAt > previous.refreshAt) {
+          next.refreshAt = previous.refreshAt;
+        }
       }
       result = "save_error";
       if (!automatic) this.resetProfile();
@@ -192,7 +209,7 @@ export class LocalSession {
       throw error;
     } finally {
       if (previous.stage === "saved") {
-        this.logRefresh(trigger, result, previous.refreshAt, performance.now() - started);
+        this.logRefresh(trigger, result, previous.refreshAt, performance.now() - started, ticketExpiry);
       }
     }
   }

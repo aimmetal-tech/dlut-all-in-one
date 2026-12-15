@@ -100,6 +100,31 @@ test("中止的档案请求迟到时不能覆盖新账号", async () => {
 
 const denied = () => new Response(null, { status: 401, headers: { "X-School-Recover": "a" } });
 
+test("统一认证暂时不可用时强制读取一次真实教务档案，普通前台检查仍允许缓存", async () => {
+  for (const unavailable of [false, true]) {
+    const calls: string[] = [];
+    let refreshHeader: string | null = null;
+    let state = saved;
+    await refreshAccount(new AbortController().signal, change => { state = change(state); }, async (path, options) => {
+      calls.push(String(path));
+      if (path === "/api/auth") return unavailable
+        ? Response.json({ stage: "saved", error: "暂时无法续期" }, { status: 502, headers: { "X-Account-Version": "a" } })
+        : auth();
+      refreshHeader = new Headers(options?.headers).get("X-Campus-Refresh");
+      return reply(second);
+    });
+    assert.deepEqual(calls, ["/api/auth", "/api/campus/profile"]);
+    assert.equal(refreshHeader, unavailable ? "1" : null);
+    assert.deepEqual(state.profile, second);
+  }
+});
+
+test("教务已拒绝且强制恢复遇到断网时，不保留上次的学生档案", async () => {
+  const states = await refresh(saved, auth(), denied(), new Response(null, { status: 502 }));
+  assert.equal(states.at(-1)?.profile, null);
+  assert.equal(states.at(-1)?.loading, false);
+});
+
 test("前台按失效档案版本续期，过期或二次验证停止读取", async () => {
   const restored = (await refresh(saved, auth(), denied(), auth("b"), reply(second, "b"))).at(-1);
   assert.equal(restored?.version, "b");
