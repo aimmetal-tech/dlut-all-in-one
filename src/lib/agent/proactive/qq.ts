@@ -4,6 +4,7 @@ import { claim, outgoing, receipt, reference } from "./delivery.ts";
 import { pushStore, type PushStore } from "./store.ts";
 import { historyLimit, questionLimit, type ChatInput, type Reference } from "../chat.ts";
 import { answerForUser, service } from "../http.ts";
+import { analyzeNotices } from "../../notices/sync.ts";
 import { manageFollow } from "./follow.ts";
 import type { Assistant } from "../assistant.ts";
 
@@ -60,8 +61,15 @@ async function privateChat(store: PushStore, bot: string, qq: string, message: s
   const active = () => store.binding(user)?.version === binding.version && !signal.aborted;
   const respond = (text: string, refs: Reference[] = []) =>
     active() ? outgoing(store,bot,qq,user,question,refs,text,Date.now()) : undefined;
-  const managed = manageFollow(store,user,"qq",question);
-  if (managed) return respond(managed);
+  const assistant = connect();
+  if (assistant) {
+    const managed = await manageFollow(store,user,"qq",question,assistant.model,
+      "qq:"+binding.version+":"+message,active);
+    if (managed) {
+      if (connect===service) void analyzeNotices();
+      return respond(managed);
+    }
+  }
   const rows = db.prepare(`SELECT question,refs FROM messages WHERE user=? AND bot=? AND qq=? AND state='sent'
     AND (? IS NULL OR message=?) ORDER BY stamp DESC,rowid DESC LIMIT ?`)
     .all(user,bot,qq,reply ?? null,reply ?? null,historyLimit);
@@ -86,7 +94,6 @@ async function privateChat(store: PushStore, bot: string, qq: string, message: s
       question = prior && followUp.test(prior) ? prior : "这条通知的主要内容是什么？";
     }
   }
-  const assistant = connect();
   if (!assistant) return respond("智能助手尚未配置。");
   let text = "";
   const refs: Reference[] = [];

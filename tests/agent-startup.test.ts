@@ -54,6 +54,7 @@ test("跳过启动钩子时，直接提问也会补启动一次同步，等正�
   t.after(async () => {
     store.close();
     conversationStore().close();
+    (await import("../src/lib/agent/proactive/store.ts")).pushStore().db.close();
     await (await import("../src/lib/agent/worker-client.ts")).searchWorker().close();
     noticeIndex().close();
     await rm(directory, { recursive: true, force: true });

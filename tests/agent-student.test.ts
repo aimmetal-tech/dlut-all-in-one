@@ -116,7 +116,10 @@ test("聊天接口按工具箱用户读取教务数据，未登录不采信客�
   const host = "127.0.0.1:3000", origin = "http://" + host;
   const assistant: Assistant = {
     index: { status: () => assert.fail(), hasContent: () => false, search: () => assert.fail(), read: () => assert.fail() },
-    model: async () => {
+    model: async ({tools}) => {
+      if (tools[0]?.name==="concern_intent") return [{type:"tool_use",name:"concern_intent",id:"1",
+        input:{op:"add",target:0,confidence:"high",clarification:"",interest:{text:"CSP 报名",once:false,until:"",
+          include:[],exclude:[],digests:["09:00","18:00"],hours:[24],urgent:false,qq:true}}}];
       await account.session.clear();
       return [{ type: "text", text: "已退出的课表" }];
     },
@@ -143,9 +146,8 @@ test("聊天接口按工具箱用户读取教务数据，未登录不采信客�
   assert.equal(account.session.version, undefined);
   assert.equal(pushStore().profile(id).year,undefined);
   assert.equal(db.read(id).revision, 2);
-  assert.match(await send(token,"以后有 CSP 报名通知告诉我",2),/确认/);
-  assert.equal(pushStore().follows(id).length,0);
-  assert.match(await send(token,"确认",3),/已关注/);
+  assert.match(await send(token,"以后有 CSP 报名通知告诉我",2),/已关注/);
+  assert.equal(pushStore().follows(id).length,1);
   assert.equal(pushStore().follows(id)[0].text,"CSP 报名");
   assert.equal(pushStore().follows(store.user(other)!.id).length,0);
 });

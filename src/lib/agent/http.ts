@@ -8,11 +8,12 @@ import { getTimetable } from "../campus/timetable.ts";
 import type { StudentData, StudentRequest } from "./student.ts";
 import { noticeIndex } from "../notices/index.ts";
 import { bgeM3 } from "../notices/embedding.ts";
-import { startNoticeSync } from "../notices/sync.ts";
+import { analyzeNotices, startNoticeSync } from "../notices/sync.ts";
 import { siteAccess, siteUnauthorized } from "../site/http.ts";
 import type { SiteStore } from "../site/store.ts";
 import { answerNotices, type Assistant } from "./assistant.ts";
 import { conflictMessage, questionLimit, type ChatEvent, type ChatInput, type AnswerEvent } from "./chat.ts";
+import { hash } from "./proactive/ledger.ts";
 import { manageFollow } from "./proactive/follow.ts";
 import { pushStore } from "./proactive/store.ts";
 import { conversationStore, type ConversationStore } from "./conversation.ts";
@@ -127,7 +128,9 @@ export async function handleChat(req: Request, store?: SiteStore, connect: () =>
           const next = db.save(userId, revision, { question, answer, sources: event.sources, warning: event.warning }, retry);
           send(next === null ? { type: "conflict", text: conflictMessage } : { ...event, revision: next });
         };
-        const managed = !retry && manageFollow(pushStore,userId,"web",question);
+        const managed = !retry && await manageFollow(pushStore,userId,"web",question,assistant.model,
+          "web:"+revision+":"+hash(question),()=>access.active() && !signal.aborted,Date.now());
+        if (managed && connect===service) void analyzeNotices();
         if (managed) {
           emit({ type: "delta", text: managed });
           emit({ type: "done", sources: [] });

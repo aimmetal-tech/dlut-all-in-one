@@ -2,21 +2,20 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Button, Dialog, Loading, Tag } from "tdesign-react/lib";
-import { AddIcon, RefreshIcon } from "tdesign-icons-react";
+import Link from "next/link";
+import { RefreshIcon } from "tdesign-icons-react";
 import { siteFetch } from "@/lib/site/navigation";
 import { useSchoolSignedIn } from "@/components/account";
-import { duration } from "@/lib/agent/proactive/follow";
-import type { Follow, Profile } from "@/lib/agent/proactive/match";
 
-type Settings = Profile & {
+
+type Settings = {
   configured: boolean;
   today: string;
   qq?: string;
   bot?: string;
   enabled: boolean;
-  follows: Follow[];
 };
-type Edit = { action: "unlink" | "remove" | "preferences" | "follow"; item?: Follow };
+type Edit = { action: "unlink" };
 const field = "mt-1.5 block min-h-10 w-full rounded-md border border-control bg-surface px-3 text-ink focus:border-brand focus:outline-none";
 const path = "/api/agent/proactive";
 
@@ -26,7 +25,6 @@ export default function ProactivePanel() {
   const [edit,setEdit] = useState<Edit>();
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
-  const form = useRef<HTMLFormElement>(null);
   const request = useRef<AbortController | null>(null);
 
   async function update(input?: Record<string,unknown>, syncProfile = false) {
@@ -63,15 +61,6 @@ export default function ProactivePanel() {
     return () => { clearTimeout(timer); request.current?.abort(); };
   }, []);
 
-  function submit() {
-    if (!edit || busy || !form.current?.reportValidity()) return;
-    const values = Object.fromEntries(new FormData(form.current));
-    void update({ action:edit.action, id:edit.item?.id ?? "", ...values, once:values.once === "on" });
-  }
-
-  const destructive = edit?.action === "unlink" || edit?.action === "remove";
-  const title = edit?.action === "unlink" ? "解除 QQ 绑定" : edit?.action === "remove" ? "取消关注" :
-    edit?.action === "preferences" ? "个人偏好" : edit?.item ? "修改关注" : "添加关注";
   const s = settings;
   return (
     <section className="surface px-4 text-sm sm:px-6" aria-labelledby="proactive-title">
@@ -117,43 +106,12 @@ export default function ProactivePanel() {
             </p>
           </form>}
         </div>
-        <div className="flex items-center justify-between gap-3 border-b border-line pb-4">
-          <div className="min-w-0"><strong className="font-medium">个人偏好</strong>
-            <p className="mt-1 break-all text-xs text-muted">{[s.year && s.year + " 级",s.level,s.major,s.preferences].filter(Boolean).join(" · ") || "未设置"}</p>
-          </div>
-          <Button tag="button" variant="text" onClick={() => setEdit({action:"preferences"})}>编辑偏好</Button>
-        </div>
-        <div className="flex items-center justify-between gap-2 py-4">
-          <strong className="font-medium">我的关注</strong>
-          <Button tag="button" variant="outline" icon={<AddIcon />} onClick={() => setEdit({action:"follow"})}>添加关注</Button>
-        </div>
-        <ul className="divide-y divide-line">
-          {s.follows.map(item => <li key={item.id} className="flex flex-wrap items-center gap-2 py-3 first:pt-0">
-            <div className="min-w-32 flex-1 break-all">{item.text}<p className="mt-1 text-xs text-muted">{duration(item)}</p></div>
-            <Button tag="button" size="small" variant="text" onClick={() => setEdit({action:"follow",item})}>修改</Button>
-            <Button tag="button" size="small" variant="text" theme="danger" onClick={() => setEdit({action:"remove",item})}>取消关注</Button>
-          </li>)}
-        </ul>
-        <Dialog visible={!!edit} header={title} width="min(440px,calc(100vw - 32px))" confirmOnEnter={false}
-          closeBtn={false} confirmLoading={busy} onConfirm={submit} onClose={() => { if (!busy) { setEdit(undefined); setError(""); } }}
-          confirmBtn={{content:destructive ? "确认" + title : "确认保存", theme:destructive ? "danger" : "primary",tag:"button"}}
-          cancelBtn={{content:"取消",tag:"button",disabled:busy}}>
-          {edit && <form ref={form} aria-label={title} className="space-y-4 text-sm" onSubmit={e => {e.preventDefault(); submit();}}>
-            {edit.action === "unlink" ? <p>解绑后将停止 QQ 问答和推送，清除 QQ 对话与待发消息。已保存的关注会保留。</p>
-              : edit.action === "remove" ? <p>取消后将不再按「{edit.item?.text}」发送提醒。</p>
-              : edit.action === "preferences" ? <>
-                <label className="block">培养层次<select className={field} name="level" defaultValue={s.level}>
-                  <option value="">未设置</option>{["本科生","硕士生","博士生","研究生"].map(l => <option key={l}>{l}</option>)}
-                </select></label>
-                <label className="block">专业<input className={field} name="major" maxLength={60} defaultValue={s.major} /></label>
-                <label className="block">偏好关键词<input className={field} name="preferences" maxLength={200} defaultValue={s.preferences} placeholder="多个关键词用逗号分隔" /></label>
-              </> : <>
-                <label className="block">关注事项<input name="text" className={field} required minLength={2} maxLength={200} defaultValue={edit.item?.text} placeholder="例如 CSP 报名" /></label>
-                <label className="block">截止日期（可选）<input className={field} name="until" type="date" min={s.today} defaultValue={edit.item?.until} /></label>
-                <label className="flex items-center gap-2"><input type="checkbox" name="once" defaultChecked={edit.item?.once} />仅提醒下一次</label>
-              </>}
-            {error && <p role="alert" className="text-danger">{error}</p>}
-          </form>}
+        <Link href="/proactive" className="block pb-4 text-brand">查看收件箱和管理关注 →</Link>
+        <Dialog visible={!!edit} header="解除 QQ 绑定" confirmOnEnter={false} confirmLoading={busy}
+          onConfirm={()=>void update({action:"unlink"})} onClose={()=>setEdit(undefined)}
+          confirmBtn={{content:"确认解绑",theme:"danger",tag:"button"}}>
+          解绑会停止 QQ 问答和推送并清除 QQ 对话。站内事项、偏好和关注会保留。
+          {error && <p role="alert" className="text-danger">{error}</p>}
         </Dialog>
       </>}
     </section>

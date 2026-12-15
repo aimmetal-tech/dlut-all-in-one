@@ -78,7 +78,24 @@ const local = globalThis as typeof globalThis & {
   dlutNoticeTimer?: NodeJS.Timeout;
   dlutNoticeTask?: Promise<void>;
   dlutPushTask?: Promise<void>;
+  dlutPushAgain?: boolean;
 };
+export function analyzeNotices() {
+  const config = modelConfig();
+  if (!config) return;
+  if (local.dlutPushTask) {
+    local.dlutPushAgain=true;
+    return local.dlutPushTask;
+  }
+  local.dlutPushTask=(async()=>{
+    do {
+      local.dlutPushAgain=false;
+      await processEvents(pushStore(),noticeIndex(),createModel(config));
+    } while (local.dlutPushAgain);
+  })().catch(()=>console.warn("主动通知处理失败")).finally(()=>{local.dlutPushTask=undefined;});
+  return local.dlutPushTask;
+}
+
 export function startNoticeSync() {
   if (local.dlutNoticeTimer || local.dlutNoticeTask) return local.dlutNoticeTask;
   const index = noticeIndex();
@@ -89,11 +106,7 @@ export function startNoticeSync() {
       local.dlutNoticeTimer = setTimeout(run, pollInterval).unref();
     }).then(() => {
       if (bgeM3()) void searchWorker().run().catch(error => console.warn("向量同步线程失败", error.name));
-      const config = modelConfig();
-      if (config && process.env.DLUT_QQ_TOKEN && !local.dlutPushTask) {
-        local.dlutPushTask = processEvents(pushStore(), index, createModel(config))
-          .catch(() => console.warn("主动通知处理失败")).finally(() => { local.dlutPushTask = undefined; });
-      }
+      void analyzeNotices();
     }).catch(error => console.warn("公开通知索引同步失败", error)).finally(() => {
       if (local.dlutNoticeTask === task) local.dlutNoticeTask = undefined;
     });

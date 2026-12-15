@@ -7,7 +7,7 @@ export function siteChannel() {
 }
 
 export function safeReturnPath(raw: string | null) {
-  if (!raw || (!/^\/(?:account|agent|login|affairs|affairs-apps|doors|course-table|courses|program)?(?:[?#]|$)/.test(raw)
+  if (!raw || (!/^\/(?:account|agent|proactive|login|affairs|affairs-apps|doors|course-table|courses|program)?(?:[?#]|$)/.test(raw)
     && !noticeFromPath(raw.split(/[?#]/, 1)[0]))) return "/";
   return raw;
 }

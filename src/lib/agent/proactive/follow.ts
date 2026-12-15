@@ -1,78 +1,141 @@
 import { academicCalendar } from "../calendar.ts";
-import { beijing, type Follow } from "./match.ts";
+import type { Model } from "../model.ts";
+import { beijing, validUntil } from "./dates.ts";
+import { string, strings, structured } from "./facts.ts";
+import { dispose } from "./ledger.ts";
+import { defaults, validPolicy, type Follow, type Interest } from "./match.ts";
 import type { PushStore } from "./store.ts";
 
-type Change = { remove: string; add?: Pick<Follow,"text"|"once"|"until"> };
-
 export function duration(item: Pick<Follow,"once"|"until">) {
-  return [item.once && "仅下次", item.until && "截至 " + item.until].filter(Boolean).join("，") || "持续关注";
+  return [item.once && "仅下一件",item.until && "截至 "+item.until].filter(Boolean).join("，") || "持续关注";
 }
 
-function parseFollow(input: string, now: number) {
-  const today = beijing(now);
-  const once = /下次|下一次|仅一次/.test(input);
-  let until = "";
-  const date = /(?:截至|截止到?|直到|到|至)?\s*(?:(\d{4})[年./-])?(\d{1,2})[月./-](\d{1,2})(?:日|号)?(?:前|为止)?/;
-  const match = input.match(date);
-  if (match) {
-    until = [match[1] ?? today.slice(0,4), match[2].padStart(2,"0"), match[3].padStart(2,"0")].join("-");
-    if (!validUntil(until, today)) return;
-  } else if (/[本这下]学期/.test(input)) {
-    const cal = academicCalendar(new Date(now));
-    const term = input.includes("下学期") ? cal.next : cal.current;
-    if (!term || term.end < today) return;
-    until = term.end;
+type Command = {
+  op:"add"|"edit"|"pause"|"resume"|"remove"|"attend"|"query"|"ask"|"none";
+  target:number; confidence:"high"|"low"; clarification:string;
+  interest:Interest;
+};
+type Pending = {ask?:string; undo?:{before?:Follow; after?:Follow}; command?:Command; id?:string; revision?:number};
+const intent=/关注|订阅|提醒|记得|通知我|告诉我|帮我盯|帮我留意|留意一下|跟踪|盯一下|推送|取关|已(?:经)?报(?:了)?名|报名成功|会参加|确定参加|暂停|恢复|不再发|别再发|提前.{1,8}(?:小时|天)/;
+const control=/^(确认|确定|确认关注|确认取消|取消|算了|撤销|撤销上一步)$/;
+const listing=/^(?:查看|查询|列出)?(?:我的?)?(?:关注|订阅)(?:列表|了什么|了哪些|有哪些|项)?$/;
+
+function describe(f:Follow) {
+  return [f.text,...f.include.map(s=>"包含"+s),...f.exclude.map(s=>"排除"+s),duration(f),
+    f.qq ? f.digests.join("、")+" 汇总" : "仅站内",
+    f.qq && f.hours.length && "提前 "+f.hours.join("、")+" 小时",f.urgent && "紧急时可在夜间提醒",
+    f.status==="paused"&&"已暂停"].filter(Boolean).join(" · ");
+}
+
+export async function manageFollow(storage:PushStore|(()=>PushStore),user:string,channel:"web"|"qq",
+  question:string,model:Model,token:string,active:()=>boolean,now=Date.now()) {
+  const q=question.trim().replace(/[。！!？?]$/,"");
+  const store=typeof storage==="function"?storage():storage;
+  const {db}=store;
+  const previous=db.prepare("SELECT response FROM commands WHERE user=? AND token=?");
+  const existing=previous.get(user,token);
+  if (existing) return String(existing.response);
+  const pendingRow=db.prepare("SELECT * FROM proposals WHERE user=? AND channel=? AND expires>?").get(user,channel,now);
+  const pending:Pending=pendingRow ? JSON.parse(String(pendingRow.change)) : {};
+  const items=store.follows(user,now,true).filter(f=>f.status!=="finished");
+  const list=()=>items.map((f,i)=>(i+1)+". "+describe(f)).join("\n") || "暂无关注事项。";
+  const confirm=control.test(q);
+  if (listing.test(q)) return list();
+  if (!confirm && !intent.test(q) && !pending.ask) return;
+  if (!confirm && !pending.ask && /(?:怎么|如何|可以吗|什么是|能不能).*(?:关注|订阅|提醒)|(?:报名了吗|参加吗|会参加吗|提醒过吗)$/.test(q)) return;
+  const agenda=db.prepare(`SELECT m.id,m.version,json_extract(m.facts,'$.topic') topic FROM impacts i
+    JOIN matters m ON m.id=i.matter WHERE i.user=? AND i.state='open' AND m.state='open'
+    ORDER BY i.created DESC LIMIT 30`).all(user);
+  let cmd:Command|undefined;
+  if (!confirm) {
+    try {
+      cmd=await structured<Command>(model,`识别用户主动助手指令。普通询问、假设、询问操作方法一律 none。用户明确要求关注才 add，
+修改已有规则 edit，暂停 pause，恢复 resume，取消 remove，查询列表 query。明确本人已报名或会参加才 attend。
+target 是现有关注序号（attend 用日程序号），新增为 0，不唯一就 ask 并在 clarification 追问缺项。
+interest 为完整更新后的规则，编辑时保留用户没有更改的字段。text 只写主题，include/exclude 分别为包含/排除条件。
+下次表示仅跟一件。until 为有效期末日 YYYY-MM-DD 或空，本学期/下学期用校历，未知时追问。
+digests 是 HH:mm 字符串数组，默认 09:00 和 18:00，hours 是截止前小时数数组，默认 [24]。
+qq 默认 true。仅本人明确开启夜间紧急例外才允许 urgent=true。全部条件明确且无冲突可 high，否则 low。`,
+        {question:q,clarifying:pending.ask,calendar:academicCalendar(new Date(now)).prompt,
+          interests:items.map(describe),agenda:agenda.map(a=>a.topic)},"concern_intent",{
+          op:string,target:{type:"integer"},confidence:string,clarification:string,
+          interest:{type:"object",properties:{text:string,include:strings,exclude:strings,once:{type:"boolean"},
+            until:string,digests:strings,hours:{type:"array",items:{type:"integer"}},urgent:{type:"boolean"},qq:{type:"boolean"}},
+            required:["text","include","exclude","once","until","digests","hours","urgent","qq"]},
+        });
+    } catch {
+      return "暂时无法识别关注要求，未修改任何记录。";
+    }
+    if (!active()) return;
+    if (cmd.op==="none") return;
+    if (cmd.op==="query") return list();
   }
-  const text = input.replace(date, "").replace(/下次|下一次|仅一次|[本这下]学期|以后|今后|每次|持续关注/g, "").trim()
-    .replace(/^(?:请|帮我|麻烦|关注|订阅|提醒我|有|如果有|一旦有|关于|\s)+/, "")
-    .replace(/(?:的?通知|消息|时|就|请|告诉我|提醒我|通知我|推送给我|[吧啊，,。！!\s])+$/, "").trim();
-  if (text.length >= 2 && text.length <= 200) return { text, once, until };
-}
-
-export function validUntil(day: string, today: string) {
-  return !day || (/^\d{4}-\d\d-\d\d$/.test(day) && day >= today && Number.isFinite(Date.parse(day)) &&
-    new Date(day).toISOString().slice(0,10) === day);
-}
-
-export function manageFollow(storage: PushStore | (() => PushStore), user: string, channel: "web"|"qq", question: string, now = Date.now()) {
-  const q = question.trim().replace(/[。！!？?]$/, "");
-  const confirm = /^(确认|确定|确认关注|确认取消|取消|算了)$/.test(q);
-  const list = /^(?:查看|查询|列出)?(?:我的?)?(?:关注|订阅)(?:列表|了什么|了哪些|有哪些|项)?$/.test(q);
-  const remove = /^(?:请|帮我)*(?:取消关注|取消订阅|不再关注|取关)\s*/;
-  const add = /^(?:请|帮我|麻烦|以后|今后|下次|下一次|持续|\s)*(?:关注|订阅)|(?:有|发布|出来|下次|以后).*(?:告诉我|提醒我|通知我|推送给我)[啊吧]?$/.test(q);
-  if (!confirm && !list && !remove.test(q) && !add) return;
-  const store = typeof storage === "function" ? storage() : storage;
-  return store.transaction(() => {
-    const db = store.db;
-    const old = db.prepare("DELETE FROM proposals WHERE user=? AND channel=? RETURNING *").get(user,channel);
+  return store.transaction(()=>{
+    const prior=previous.get(user,token);
+    if (prior) return String(prior.response);
+    const save=(p:Pending)=>db.prepare("INSERT OR REPLACE INTO proposals VALUES(?,?,?,?)")
+      .run(user,channel,JSON.stringify(p),now+300000);
+    const answer=(response:string)=>{
+      db.prepare("INSERT INTO commands VALUES(?,?,?)").run(user,token,response);
+      return response;
+    };
+    const current=db.prepare("DELETE FROM proposals WHERE user=? AND channel=? RETURNING change,expires").get(user,channel);
     if (confirm) {
-      if (!old || Number(old.expires) <= now) return "没有待确认的关注操作。";
-      if (/^(取消|算了)$/.test(q)) return "已放弃本次操作。";
-      const { remove, add } = JSON.parse(String(old.change)) as Change;
-      if ((q === "确认取消" && add) || (q === "确认关注" && !add)) return "确认内容不一致，请重新操作。";
-      if (add && !validUntil(add.until,beijing(now))) return "关注期限已过，请重新设置。";
-      if (!store.change(user, remove, add, now)) return "关注列表已变化，请重新查看。";
-      return add ? "已关注「" + add.text + "」。" : "已取消关注。";
+      if (!current || current.change!==pendingRow?.change || Number(current.expires)<=now) return answer("没有有效的待确认操作。");
+      if (/取消|算了/.test(q) && !q.startsWith("确认")) return answer("已放弃本次操作。");
+      if (q.startsWith("撤销")) {
+        if (!pending.undo) return answer("没有可以撤销的关注操作。");
+        const {before,after}=pending.undo;
+        const all=store.follows(user,now,true);
+        if (after && !all.some(f=>JSON.stringify(f)===JSON.stringify(after)) ||
+            !after && all.some(f=>f.text===before?.text)) return answer("关注已变化，请重新查看。");
+        if (!store.change(user,after?.id??"",before,now,before?.source)) return answer("关注已变化，请重新查看。");
+        if (before) db.prepare("UPDATE follows SET status=?,locked=?,created=? WHERE user=? AND text=?")
+          .run(before.status,before.locked,before.created,user,before.text);
+        return answer("已撤销上一次关注操作。");
+      }
+      if (!pending.command) return answer("没有待确认的关注操作。");
+      cmd=pending.command;
     }
-    const items = store.follows(user, now);
-    const listing = items.map((f,i) => `${i+1}. ${f.text}（${duration(f)}）`).join("\n") || "暂无关注事项。";
-    if (list) return listing;
-    let change: Change;
-    let label: string;
-    if (remove.test(q)) {
-      const target = q.replace(remove, "").replace(/^第(\d+)条$/, "$1");
-      const found = /^\d+$/.test(target) ? items.slice(+target-1, +target)
-        : items.filter(f => target && f.text.toLowerCase().includes(target.toLowerCase()));
-      if (found.length !== 1) return "请指定要取消的关注编号，例如“取消关注 1”。\n" + listing;
-      change = { remove: found[0].id };
-      label = "取消关注「" + found[0].text + "」";
-    } else {
-      const add = parseFollow(q, now);
-      if (!add) return "请提供具体关注事项和有效期限，例如“关注 CSP 报名”。";
-      change = { remove: "", add };
-      label = `关注「${add.text}」\n有效期：${duration(add)}`;
+    if (!cmd) return;
+    const ask=(text:string)=>{
+      save({ask:(pending.ask??"")+" "+q});
+      return answer(text);
+    };
+    if (cmd.op==="ask") return ask(cmd.clarification||"想关注哪件事？");
+    if (cmd.op==="attend") {
+      const row=agenda[cmd.target-1];
+      if (!row || cmd.confidence!=="high" || !/已(?:经)?报(?:了)?名|报名成功|会参加|确定参加/.test(q)) {
+        return ask("请说明已经报名或确定参加的事项名称。");
+      }
+      return answer(dispose(store,user,String(row.id),Number(row.version),"会参加","",now)
+        ? "已加入日程「"+row.topic+"」。" : "事项已变化，请重新查看。");
     }
-    db.prepare("INSERT INTO proposals VALUES (?,?,?,?)").run(user, channel, JSON.stringify(change), now + 300_000);
-    return label + "\n请在 5 分钟内回复“确认”或“取消”。";
+    if (!["add","edit","pause","resume","remove"].includes(cmd.op)) return answer("未识别到明确的关注要求。");
+    const add=cmd.op==="add" || cmd.op==="edit";
+    const interest=cmd.interest;
+    if (add && (!interest || typeof interest.text!=="string" || interest.text.trim().length<2 || interest.text.length>200 ||
+      typeof interest.once!=="boolean" || typeof interest.until!=="string" || !validUntil(interest.until,beijing(now)) ||
+      !validPolicy(interest as Follow))) return ask("请补充明确的关注主题和有效时间。");
+    const selected=confirm ? items.find(f=>f.id===pending.id) : items[cmd.target-1];
+    const before=cmd.op==="add" ? items.find(f=>f.text===interest.text) : selected;
+    if (cmd.op!=="add" && !before) return ask("请指定关注名称或编号。\n"+list());
+    if (confirm && (before?.id!==pending.id || before?.revision!==pending.revision)) return answer("关注列表已变化，请重新查看。");
+    if (before && !store.follows(user,now,true).some(f=>JSON.stringify(f)===JSON.stringify(before))) return answer("关注已变化，请重试。");
+    if (add && interest.urgent && !before?.urgent && !confirm && !/夜间|半夜|安静时段|紧急例外/.test(q)) interest.urgent=false;
+    if (!confirm && (cmd.confidence!=="high" || (cmd.op==="add" && before) ||
+        /如果我|假如|比如|举例|能否介绍/.test(q))) {
+      if (cmd.clarification) return ask(cmd.clarification);
+      save({command:cmd,id:before?.id,revision:before?.revision});
+      const label=add ? describe({...defaults,...interest,status:"active"} as Follow) : before!.text;
+      return answer("请核对「"+label+"」，5 分钟内回复确认或取消。");
+    }
+    if (cmd.op==="pause" || cmd.op==="resume") store.pause(user,before!.id,cmd.op==="pause",now);
+    else if (!store.change(user,before?.id??"",add?interest:undefined,now)) return answer("关注已变化，请重新查看。");
+    const after=store.follows(user,now,true).find(f=>before ? f.id===before.id : f.text===interest.text);
+    save({undo:{before,after}});
+    if (cmd.op==="remove") return answer("已取消关注「"+before!.text+"」。可回复撤销。");
+    const verb=cmd.op==="pause"?"已暂停":cmd.op==="resume"?"已恢复":cmd.op==="edit"?"已调整":"已关注";
+    return answer(verb+"「"+describe(after!)+"」。可回复撤销。");
   });
 }

@@ -1,7 +1,10 @@
 import { siteAccess } from "@/lib/site/http";
 import { pushStore } from "@/lib/agent/proactive/store";
-import { beijing } from "@/lib/agent/proactive/match";
-import { validUntil } from "@/lib/agent/proactive/follow";
+import { beijing, validUntil } from "@/lib/agent/proactive/dates";
+import { defaults, validPolicy } from "@/lib/agent/proactive/match";
+import { dispose } from "@/lib/agent/proactive/ledger";
+import { inbox } from "@/lib/agent/proactive/inbox";
+import { analyzeNotices } from "@/lib/notices/sync";
 import { qqConfigured, validQQ } from "@/lib/agent/proactive/qq";
 
 async function handle(req: Request) {
@@ -33,28 +36,45 @@ async function handle(req: Request) {
       case "enabled":
         if (typeof enabled !== "boolean") return invalid();
         store.db.prepare("UPDATE bindings SET enabled=?,since=? WHERE user=?").run(+enabled,now,user);
-        if (!enabled) store.db.prepare("DELETE FROM queue WHERE user=? AND state='ready'").run(user);
+        if (!enabled) store.cancel(user,"推送已暂停");
         break;
       case "preferences":
         if (![level,major,preferences].every(s => typeof s === "string" && s.length <= 200)) return invalid();
         store.preferences(user,{level:level.trim(),major:major.trim(),preferences:preferences.trim()});
         break;
+      case "pause":
+        if (typeof id!=="string" || typeof enabled!=="boolean" || !store.pause(user,id,!enabled)) return invalid();
+        break;
+      case "outcome":
+        if (typeof id!=="string" || !Number.isSafeInteger(body.version) || typeof body.target!=="string" ||
+          !store.transaction(()=>dispose(store,user,id,body.version,body.operation,body.target,now))) {
+          return invalid("事项已变化或提醒时间无效，请刷新后重试。");
+        }
+        break;
+      case "unmute":
+        if (typeof id!=="string") return invalid();
+        store.db.prepare("DELETE FROM muted WHERE user=? AND category=?").run(user,id);
+        break;
       case "follow":
       case "remove":
         if (typeof id !== "string" || (action === "remove" ? !id : typeof text !== "string" || text.trim().length < 2 ||
           text.length > 200 || typeof once !== "boolean" || typeof until !== "string" || !validUntil(until,beijing(now)))) return invalid();
-        if (!store.transaction(() => store.change(user,id,action === "follow" ? {text:text.trim(),once,until} : undefined))) {
+        const policy={...defaults,...body.policy};
+        if (!validPolicy(policy)) return invalid("请检查汇总时段、提醒小时数和关注条件。");
+        if (!store.transaction(() => store.change(user,id,action === "follow" ? {...policy,text:text.trim(),once,until} : undefined))) {
           return invalid("关注列表已变化，请刷新。");
         }
         break;
       default: return invalid();
     }
+    if (action!=="outcome" || body.operation!=="已读") void analyzeNotices();
   }
   const binding = store.binding(user);
   const { level, major, preferences, year } = store.profile(user);
   const bot = binding?.bot ?? store.latestBot();
   return Response.json({ configured:qqConfigured(), qq:binding?.qq, bot, enabled:!!binding?.enabled,
-    level,major,preferences,year,today:beijing(now), follows: store.follows(user) }, { headers });
+    level,major,preferences,year,today:beijing(now), follows: store.follows(user,now,true),
+    ...(new URL(req.url).searchParams.has("inbox") ? inbox(store,user,now) : {}) }, { headers });
 }
 
 export { handle as GET, handle as POST };

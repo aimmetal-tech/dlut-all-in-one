@@ -22,9 +22,16 @@ const now = Date.parse("2026-12-14T10:00+08:00");
 mock.timers.enable({ apis:["Date"], now });
 process.env.DLUT_QQ_TOKEN = crypto.randomUUID();
 const title = "CSP 报名";
-const facts = { topic:"CSP", audience:[], courses:[], action:"网上报名", deadline:"12月18日", event:"", start:"", evidence:[title] };
+const facts = {topic:title,category:"认证",audience:[],courses:[],actions:[{text:"网上报名",times:[{kind:"截止",raw:"12月18日"}]}],evidence:[title]};
 const model = async ({tools, messages, onText}) => {
-  if (tools.length) return [{type:"tool_use",id:"extract",name:"notice_facts",input:facts}];
+  if (tools.length) {
+    const name=tools[0].name;
+    const remove=JSON.stringify(messages).includes("取消关注");
+    const input=name==="notice_facts"?{matters:JSON.stringify(messages).includes("静默基线")?[]:[facts]}:name==="matches"?{match:true,hit:["CSP"],excluded:[],evidence:[title]}:
+      {op:remove?"remove":"add",target:remove?1:0,confidence:remove?"high":"low",clarification:"",
+        interest:{text:"CSP 报名",include:[],exclude:[],once:false,until:"",digests:["09:00","18:00"],hours:[24],urgent:false,qq:true}};
+    return [{type:"tool_use",id:"extract",name,input}];
+  }
   const { question, sources } = JSON.parse(messages[0].content[0].text);
   assert.deepEqual(sources.map(n => n.title),[title]);
   const text = question.includes("缴费") ? "学院不代缴。[1]" : "网上报名。[1]";
@@ -87,10 +94,13 @@ try {
     index.save("campus/"+id,"12月18日前网上报名，学院不代缴。",[]);
   }
   await processEvents(store,index,model);
+  assert.equal(store.db.prepare("SELECT count(*) n FROM agenda_queue WHERE state='ready'").get().n,0);
+  store.change("sample","",{text:"CSP",once:false,until:"",digests:["10:00"]},now);
+  await processEvents(store,index,model);
   await run(`
 job = await p.request(bot,"outbox")
 await p.send(bot,job)
-assert "CSP" in sent[-1] and "匹配你的偏好" in sent[-1]
+assert "CSP" in sent[-1] and "你关注了" in sent[-1]
 await ask("我的学号",1)
 assert "20240000" in sent[-1]
 await ask("以后有 CSP 报名通知告诉我",2)
@@ -103,12 +113,12 @@ await ask("学院能帮忙缴费吗",5)
 assert "学院不代缴" in sent[-1]
 await ask("怎么报名",6,101)
 assert "网上报名" in sent[-1]
-await ask("取消关注 CSP",7)
+await ask("取消关注 1",7)
 await ask("确认",8)
-assert "已取消" in sent[-1]
+assert "已取消" in sent[-2]
 await ask("确认",8)
 assert len(sent)==9`);
-  assert.equal(store.follows("sample").length,0);
+  assert.equal(store.follows("sample").length,1);
   assert.equal(store.db.prepare("SELECT count(*) AS n FROM messages WHERE state='sent'").get().n,9);
   console.log("QQ 跨仓模拟通过：号码直绑、首次私聊前推送、首问查学号、关注、连续追问、引用回复、取消、回执和去重");
 } finally {

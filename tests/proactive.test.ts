@@ -5,12 +5,15 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { noticeRef, type Feed } from "../src/lib/notices/feed.ts";
 import { NoticeIndex } from "../src/lib/notices/index.ts";
-import { extractFacts, deadlineAt } from "../src/lib/agent/proactive/facts.ts";
+import { deadlineAt, parseTime } from "../src/lib/agent/proactive/dates.ts";
+import { dispose } from "../src/lib/agent/proactive/ledger.ts";
+import { inbox } from "../src/lib/agent/proactive/inbox.ts";
+import { extractFacts } from "../src/lib/agent/proactive/facts.ts";
 import type { Model } from "../src/lib/agent/model.ts";
 import { PushStore } from "../src/lib/agent/proactive/store.ts";
-import { personalReason, followsNotice } from "../src/lib/agent/proactive/match.ts";
+import { defaults } from "../src/lib/agent/proactive/match.ts";
 import { manageFollow } from "../src/lib/agent/proactive/follow.ts";
-import { claim, processEvents, receipt } from "../src/lib/agent/proactive/delivery.ts";
+import { claim, processEvents, quiet, receipt } from "../src/lib/agent/proactive/delivery.ts";
 import { handleQQ, validQQ } from "../src/lib/agent/proactive/qq.ts";
 
 async function fixture(t: TestContext) {
@@ -26,9 +29,17 @@ function feed(id: number, title = "CSP 报名", source: Feed["source"] = "campus
   return { source, status: "ok", notices: [{ title, source, date: "2026-12-14", url: noticeRef(source, String(id))!.url }] };
 }
 
-const facts = { topic: "CSP", courses: [], audience: [], action: "报名", start: "", event: "",
-  deadline: "12月18日 17:00", evidence: ["CSP 报名"] };
-const model: Model = async () => [{ type: "tool_use", name: "notice_facts", id: "1", input: facts }];
+const deadline = "12月18日 17:00";
+function fact(topic:string,raw=deadline) {
+  return {topic,category:"认证",audience:[],courses:[],actions:[{text:"报名",times:[{kind:"截止",raw}]}],evidence:[topic]};
+}
+const model:Model=async ({tools,messages})=>{
+  const name=tools[0].name;
+  const {title,text,interest}=JSON.parse((messages[0].content[0] as {text:string}).text);
+  const input=name==="matches" ? {match:true,hit:[interest],excluded:[],evidence:[title]} :
+    {matters:title.includes("CSP")?[fact(title,text)]:[]};
+  return [{type:"tool_use",id:"1",name,input}];
+};
 
 const now = Date.parse("2026-12-14T12:00+08:00");
 const bot = "12345678", qq = "23456789";
@@ -92,10 +103,10 @@ test("QQ 独立鉴权、编号追问、引用旧推送、重复投递与解绑",
     else process.env.DLUT_QQ_TOKEN = previous;
   });
   bind(store);
-  store.change("a","",{text:"CSP",once:false,until:""},now);
+  store.change("a","",{text:"CSP",once:false,until:"",digests:["12:00"]},now);
   index.merge([feed(1,"静默")],false);
   index.merge([feed(2),feed(3,"CSP 报名第二轮")],false);
-  for (const id of [2,3]) index.save("campus/"+id,facts.deadline,[]);
+  for (const id of [2,3]) index.save("campus/"+id,deadline,[]);
   await processEvents(store,index,model);
   const job = claim(store,index,bot)!;
   receipt(store,bot,job.id,"sent","100");
@@ -133,11 +144,11 @@ test("跨用户隔离、夜间合并、领取互斥和成功回执", async t => 
   store.change("a","",{ text:"CSP",once:false,until:"" },now);
   index.merge([feed(1,"基线")],false);
   index.merge([feed(2),feed(3,"CSP 报名第二轮")],false);
-  for (const id of [2,3]) index.save("campus/"+id,facts.deadline,[]);
-  const discovered = index.readyEvents(now)[0].discovered;
+  for (const id of [2,3]) index.save("campus/"+id,deadline,[]);
+  const discovered = index.version("campus/2")!.observed;
   let calls = 0;
   await processEvents(store,index,async args => { calls++; return model(args); },now);
-  assert.equal(calls,2);
+  assert.ok(calls>=4);
   assert.equal(claim(store,index,bot,now+10*3600000),undefined);
   const morning = now+20*3600000;
   const job = claim(store,index,bot,morning)!;
@@ -148,140 +159,154 @@ test("跨用户隔离、夜间合并、领取互斥和成功回执", async t => 
   assert.equal(claim(store,index,bot,morning+50),undefined);
   const retry = claim(store,index,bot,morning+60000)!;
   receipt(store,bot,retry.id,"sent","101",morning+61000);
-  assert.equal(store.follows("a",morning).length,1);
+  assert.equal(store.follows("a",morning).length,2);
+  assert.ok(store.follows("a",morning)[0].locked);
   assert.equal(claim(store,index,bot,discovered+86400000),undefined);
   store.unlink("a");
   assert.equal(store.binding("a"),undefined);
-  assert.equal(store.follows("a",morning).length,1);
+  assert.equal(store.follows("a",morning).length,2);
   assert.equal(store.db.prepare("SELECT 1 FROM messages").get(),undefined);
 });
 
-test("结果未知不重发，撤稿、取消关注与离线超时在领取时过滤", async t => {
-  const {store,index} = await fixture(t);
+test("结果未知不重发，迟到回执可纠正，撤稿终止计划",async t=>{
+  const {store,index}=await fixture(t);
   bind(store);
-  store.change("a","",{ text:"CSP",once:true,until:"" },now);
+  store.change("a","",{text:"CSP",once:true,until:""},now);
   index.merge([feed(1,"历史")],false);
-  for (const id of [2,3,4,5]) {
-    index.merge([feed(id,"CSP 报名 "+id)],false);
-    index.save("campus/"+id,facts.deadline,[]);
-    await processEvents(store,index,model,now);
-    if (id === 2) {
-      const job = claim(store,index,bot,now)!;
-      receipt(store,bot,job.id,"unknown",null,now);
-      assert.ok(store.follows("a",now)[0].once);
-    }
-    if (id === 3) index.merge([feed(1,"历史")],true);
-    if (id === 4) {
-      store.change("a",store.follows("a",now)[0].id);
-      store.change("a","",{ text:"CSP",once:true,until:"" },now);
-    }
-    assert.equal(claim(store,index,bot,id === 5 ? Date.now()+86400001 : now),undefined);
-  }
-});
-test("关注需同账号同端确认，支持一次、指定日期、学期与取消", async t => {
-  const { store } = await fixture(t);
-  const ask = (q: string) => manageFollow(store,"a","qq",q,now);
-  assert.match(ask("下次有 CSP 报名通知告诉我。")!, /仅下次/);
-  manageFollow(store,"a","web","确认",now);
-  manageFollow(store,"b","qq","确认",now);
-  assert.equal(store.follows("a",now).length,0);
-  ask("确认");
-  const item = store.follows("a",now)[0];
-  assert.equal(item.text,"CSP 报名");
-  assert.ok(item.once);
-  assert.ok(await followsNotice(item,{...feed(1).notices[0],key:"k",attachments:[],text:""}, facts,model));
-  ask("取消关注 CSP");
-  ask("确认");
-  assert.equal(store.follows("a",now).length,0);
-  assert.match(ask("关注本学期选课")!, /2027-01-10/);
-  ask("确认");
-  ask("关注比赛截至12月15日");
-  ask("确认");
-  assert.equal(store.follows("a",now).length,2);
-  assert.equal(store.follows("a",now+2*86400000).length,1);
+  index.merge([feed(2)],false);
+  index.save("campus/2",deadline,[]);
+  await processEvents(store,index,model,now);
+  assert.equal(claim(store,index,bot,now),undefined);
+  const job=claim(store,index,bot,now+6*3600000)!;
+  receipt(store,bot,job.id,"unknown",null);
+  receipt(store,bot,job.id,"failed",null);
+  assert.equal(claim(store,index,bot,now+7*3600000),undefined);
+  receipt(store,bot,job.id,"sent","11");
+  assert.equal(store.db.prepare("SELECT state FROM deliveries").get()?.state,"sent");
+  index.merge([feed(1,"历史")],true);
+  await processEvents(store,index,model);
+  assert.equal(store.follows("a").length,0);
+  assert.equal(inbox(store,"a",now).cards.length,0);
+  assert.equal(claim(store,index,bot,now+3*86400000),undefined);
 });
 
-test("年级、课程和培养层次本地匹配，过期学期和附件未知不推", async t => {
-  const { store } = await fixture(t);
-  store.preferences("a",{ level:"本科生", major:"", preferences:"" });
-  store.snapshot("a","20241234");
-  const profile = store.profile("a");
-  assert.ok(!JSON.stringify(profile).includes("1234"));
-  const enrollment = { ...facts, topic:"选课", audience:["2024级","本科生"] };
-  assert.equal(personalReason(profile,enrollment,now),"面向你的年级");
-  assert.equal(personalReason(store.profile("b"),enrollment,now),undefined);
-  const exam = { ...enrollment, topic:"本科考试安排", action:"核对附件" };
-  assert.equal(personalReason(profile,exam,now),undefined);
-  profile.term = { start:"2026-09-01",end:"2027-01-10",courses:["CS101"] };
-  const course = { ...exam, courses:["CS101"] };
-  assert.equal(personalReason(profile,course,now),"匹配你的课程");
-  assert.equal(personalReason(profile,course,now+90*86400000),undefined);
-  assert.equal(personalReason(profile,{...course,audience:["研究生"]},now),undefined);
-  store.clearSchool("a");
-  assert.equal(store.profile("a").year,undefined);
+test("两端语义关注，高置信度直建、撤销、同端确认与幂等",async t=>{
+  const {store}=await fixture(t);
+  let n=0;
+  const ask=(q:string,channel:"web"|"qq"="qq",confidence="high",token=String(++n),at=now)=>
+    manageFollow(store,"a",channel,q,async ()=>[{type:"tool_use",name:"concern_intent",id:"1",
+      input:{op:"add",target:0,confidence,clarification:"",interest:{...defaults,text:"CSP",once:true,until:"2027-01-10"}}}],
+    token,()=>true,at);
+  assert.equal(await ask("CSP 怎么报名"),undefined);
+  assert.match((await ask("下次提醒我","qq","high","same"))!,/已关注/);
+  await ask("下次提醒我","qq","high","same");
+  assert.equal(store.follows("a").length,1);
+  await ask("撤销");
+  assert.equal(store.follows("a").length,0);
+  assert.match((await ask("关注 CSP","web","low"))!,/确认/);
+  await ask("确认");
+  assert.equal(store.follows("a").length,0);
+  await ask("确认","web","high","expired",now+301000);
+  assert.equal(store.follows("a").length,0);
+  await ask("关注 CSP","web","low");
+  await ask("确认","web");
+  assert.equal(store.follows("a")[0].until,"2027-01-10");
 });
 
-test("新鲜首页建立独立基线，归档、旧文修改、跨栏重复和正文缺失均静默", async t => {
-  const { index, dir } = await fixture(t);
-  index.merge([{ ...feed(1, "历史"), status: "unavailable", notices: [] }], false);
-  index.merge([feed(1, "历史"), feed(2, "选课", "courses")], false);
-  index.merge([feed(3, "历史归档")], true);
-  index.merge([feed(1, "修改"), feed(4), feed(5, "CSP 报名", "courses")], false);
-  for (const id of [1, 3, 5]) index.save(id === 5 ? "courses/5" : "campus/" + id, "正文", []);
-  assert.deepEqual(index.readyEvents(Date.now()), []);
-  index.save("campus/4", "12月18日 17:00", []);
-  const second = new NoticeIndex(dir);
-  try {
-    assert.deepEqual(second.readyEvents(Date.now()).map(e => e.key), ["campus/4"]);
-  } finally {
-    second.close();
-  }
-  const article = index.read("campus/4")!;
-  assert.deepEqual(await extractFacts(article, model), facts);
-  await assert.rejects(extractFacts({ ...article, text: "" }, model), /原文/);
-  assert.equal(deadlineAt(facts.deadline, article.date), Date.parse("2026-12-18T17:00+08:00"));
-  assert.equal(deadlineAt("1月3日 12:00", article.date), Date.parse("2027-01-03T12:00+08:00"));
-  index.processed(article.key);
-  index.merge([feed(4)], false);
-  assert.equal(index.readyEvents(Date.now()).length, 0);
+test("时间区间、跨年、无效日期和安静时段",()=>{
+  const publication="2026-11-23";
+  assert.equal(deadlineAt("1月3日 18:00",publication),Date.parse("2027-01-03T18:00+08:00"));
+  assert.equal(deadlineAt("12月15日8:30至18日17:00",publication),Date.parse("2026-12-18T17:00+08:00"));
+  assert.equal(deadlineAt("原定12月18日，现延期至2027年1月8日17:00",publication),Date.parse("2027-01-08T17:00+08:00"));
+  assert.equal(deadlineAt("2月30日",publication),undefined);
+  assert.equal(deadlineAt("时间另行通知",publication),undefined);
+  assert.equal(parseTime("12月16日 9:00—17:30","活动",publication)[0].end,Date.parse("2026-12-16T17:30+08:00"));
+  const night=now+11*3600000;
+  assert.equal(quiet(night,night+10*3600000,false),night+9*3600000);
+  assert.equal(quiet(night,night+9*3600000,false),null);
+  assert.equal(quiet(night,night+8*3600000,true),night);
 });
 
-test("重启后复用提取结果，单条复杂关注复核失败不阻塞其他用户，已截止不发", async t => {
-  const {store,index,dir} = await fixture(t);
+test("基线、重复抓取、更新、撤回、重新发布和正文证据",async t=>{
+  const {index}=await fixture(t);
+  index.merge([feed(1)],false);
+  assert.equal(index.versions().length,0);
+  index.save("campus/1",deadline,[]);
+  const first=index.versions()[0];
+  assert.equal(first.silent,1);
+  index.save("campus/1",deadline,[]);
+  assert.deepEqual(index.version(first.key),first);
+  index.save("campus/1","12月19日",[]);
+  assert.equal(index.version(first.key)?.kind,"changed");
+  index.merge([{...feed(2),partial:true}],true);
+  assert.ok(index.read(first.key));
+  index.merge([feed(2)],true);
+  assert.equal(index.version(first.key)?.kind,"withdrawn");
+  index.merge([feed(1)],false);
+  index.save("campus/1",deadline,[]);
+  assert.equal(index.version(first.key)?.kind,"new");
+  assert.ok(index.version(first.key)!.id>first.id);
+  const article=index.read(first.key)!;
+  await assert.rejects(extractFacts(article,async()=>[{type:"tool_use",name:"notice_facts",id:"1",input:{matters:[fact("伪造")]}}]),/原文/);
+  assert.equal((await extractFacts(article,model))[0].evidence[0].part,"title");
+});
+
+test("无 QQ 时可晚关注，已读与办结独立，变更后不覆盖办结",async t=>{
+  const {store,index}=await fixture(t);
+  index.merge([feed(2)],false);
+  index.save("campus/2",deadline,[]);
+  store.change("a","",{text:"CSP",once:true,until:""},now+1);
+  await processEvents(store,index,model,now+2);
+  const [card]=inbox(store,"a",now+2).cards;
+  assert.equal(inbox(store,"b",now+2).cards.length,0);
+  assert.equal(card.next,null);
+  assert.ok(dispose(store,"a",card.id,card.version,"已读","",now+3));
+  assert.equal(inbox(store,"a",now+4).cards.length,1);
+  assert.ok(dispose(store,"a",card.id,card.version,"已处理","",now+5));
+  index.save("campus/2","12月23日",[]);
+  await processEvents(store,index,model,now+6);
+  assert.equal(inbox(store,"a",now+6).cards.length,0);
+});
+
+test("重启后复用事实，失败关注独立重试，已截止不发",async t=>{
+  const {store,index,dir}=await fixture(t);
   bind(store);
   bind(store,"b","34567890");
-  store.change("a","",{text:"只看学院代缴的认证通知",once:false,until:""},now);
-  store.change("b","",{text:"CSP",once:false,until:""},now);
-  index.merge([feed(1,"静默")],false);
+  for (const user of ["a","b"]) store.change(user,"",{text:user==="a"?"学院代缴":"CSP",once:false,until:""},now);
+  index.merge([feed(1,"历史")],false);
   index.merge([feed(2)],false);
   index.save("campus/2","12月14日 13:00",[]);
-  await processEvents(store,index,async args => {
-    if (args.tools[0].name === "matches") throw new Error("模拟失败");
-    return [{type:"tool_use",name:"notice_facts",id:"1",input:{...facts,deadline:"12月14日 13:00"}}];
-  });
-  const next = new PushStore(dir);
+  await processEvents(store,index,async args=>{
+    if (JSON.stringify(args.messages).includes("学院代缴")) throw new Error("模拟失败");
+    return model(args);
+  },now);
+  const next=new PushStore(dir);
   try {
     assert.equal(claim(next,index,bot)?.qq,"34567890");
-    let calls = 0;
-    await processEvents(next,index,async args => {
-      assert.equal(args.tools[0].name,"matches");
-      calls++;
-      return [{type:"tool_use",name:"matches",id:"2",input:{match:true}}];
-    });
+    let calls=0;
+    await processEvents(next,index,async args=>{calls++;assert.equal(args.tools[0].name,"matches");return model(args);});
     assert.equal(calls,1);
     assert.equal(claim(next,index,bot,now+3600000),undefined);
-    assert.equal(next.db.prepare("SELECT state FROM queue WHERE user='a'").get()?.state,"cancelled");
-    assert.equal(next.db.prepare("SELECT state FROM queue WHERE user='b'").get()?.state,"unknown");
-  } finally { next.db.close(); }
+  } finally {next.db.close();}
 });
 
-test("截短标题按正文全名区分，微信链接不等正文", async t => {
-  const { index } = await fixture(t);
-  const school = (id: number) => feed(id, "学院关于...", "ss-undergrad");
-  index.merge([school(1)], false);
-  const item = school(5);
-  item.notices[0].url = "https://mp.weixin.qq.com/s/abcd";
-  index.merge([school(2), school(3), school(4), item], false);
-  for (const id of [2,3,4]) index.save("ss-undergrad/" + id, "内容", [], id === 3 ? "乙" : "甲");
-  assert.deepEqual(index.readyEvents(Date.now()).map(e => e.key), ["ss-undergrad/2","ss-undergrad/3","wechat/abcd"]);
+test("截短标题与微信链接独立记录版本，汇总只发三件",async t=>{
+  const {index,store}=await fixture(t);
+  bind(store);
+  store.change("a","",{text:"CSP",once:false,until:""},now);
+  index.merge([feed(1,"静默")],false);
+  const wechat=feed(7,"微信");
+  wechat.notices[0].url="https://mp.weixin.qq.com/s/abcd";
+  index.merge([wechat],false);
+  assert.ok(index.version("wechat/abcd"));
+  for (let i=2;i<=5;i++) {
+    index.merge([feed(i,"学院关于...","ss-undergrad")],false);
+    index.save("ss-undergrad/"+i,deadline,[],"CSP 报名第"+i+"场");
+  }
+  await processEvents(store,index,model);
+  const job=claim(store,index,bot,now+6*3600000)!;
+  assert.equal(job.text.match(/CSP 报名第/g)?.length,3);
+  receipt(store,bot,job.id,"sent","111");
+  assert.equal(claim(store,index,bot,now+6*3600000),undefined);
+  assert.equal(inbox(store,"a",now).cards.length,4);
 });

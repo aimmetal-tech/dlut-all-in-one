@@ -66,6 +66,7 @@ function Navigation({ collapsed, onSelect }: { collapsed: boolean; onSelect?: ()
       <Menu value={path} collapsed={collapsed} width={["100%", "100%"]} className="side-menu">
         {entry({ name: "首页", url: "/", icon: HomeIcon })}
         {entry({ name: "智能助手", url: "/agent", icon: ChatBubbleSmileIcon })}
+        {entry({ name: "主动助手", url: "/proactive", icon: TaskCheckedIcon })}
         {groups.map(({ title, items }) => (
           <Menu.MenuGroup key={title} title={title}>
             {items.map(entry)}

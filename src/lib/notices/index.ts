@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,6 +13,10 @@ export type IndexedNotice = Notice & {
   key: string;
   text: string;
   attachments: { id: string; name: string }[];
+};
+export type NoticeVersion = {
+  id: number; key: string; hash: string; observed: number;
+  kind: "new" | "changed" | "withdrawn"; silent: number;
 };
 type Row = Omit<IndexedNotice, "attachments"> & { attachments: string };
 
@@ -75,11 +80,15 @@ export class NoticeIndex {
       CREATE INDEX IF NOT EXISTS notices_date ON notices(date DESC, key DESC);
       CREATE INDEX IF NOT EXISTS notices_source_date ON notices(source, date DESC, key DESC);
       CREATE TABLE IF NOT EXISTS notice_baselines (source TEXT PRIMARY KEY);
-      CREATE TABLE IF NOT EXISTS notice_events (
-        key TEXT PRIMARY KEY, discovered INTEGER NOT NULL, state TEXT NOT NULL, facts TEXT
+      CREATE TABLE IF NOT EXISTS notice_versions (
+        id INTEGER PRIMARY KEY, key TEXT NOT NULL, hash TEXT NOT NULL, observed INTEGER NOT NULL,
+        kind TEXT NOT NULL, silent INTEGER NOT NULL, snapshot TEXT NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS notice_events_pending ON notice_events(state, discovered);
-      CREATE TABLE IF NOT EXISTS notice_seen (identity TEXT PRIMARY KEY, key TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS by_notice_version ON notice_versions(key,id DESC);
+      CREATE TABLE IF NOT EXISTS notice_discovery (key TEXT PRIMARY KEY, live INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS notice_facts (
+        key TEXT, hash TEXT, extractor INTEGER, facts TEXT NOT NULL, PRIMARY KEY(key,hash,extractor)
+      );
       CREATE TABLE IF NOT EXISTS notice_revision (
         id INTEGER PRIMARY KEY CHECK(id=1), lexical INTEGER NOT NULL, vectors INTEGER NOT NULL, state INTEGER NOT NULL
       );
@@ -87,8 +96,21 @@ export class NoticeIndex {
       CREATE TABLE IF NOT EXISTS vector_changes (key TEXT PRIMARY KEY, revision INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS vector_changes_revision ON vector_changes(revision);
       ${triggers}
-      COMMIT;
     `);
+    try {
+      const old = this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='notice_events'").get();
+      if (old) {
+        this.db.exec(`INSERT OR IGNORE INTO notice_discovery SELECT key,1 FROM notice_events WHERE state='pending';
+          DROP TABLE notice_events;`);
+      }
+      const missing = this.db.prepare(`SELECT key FROM notices n WHERE (key LIKE 'wechat/%' OR (fetched IS NOT NULL AND stale=0))
+        AND NOT EXISTS(SELECT 1 FROM notice_versions v WHERE v.key=n.key)`).all();
+      for (const row of missing) this.recordVersion(String(row.key));
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   close() {
@@ -231,18 +253,44 @@ export class NoticeIndex {
     return row.fresh !== Object.keys(sources).length;
   }
 
-  private duplicateTitle(key: string, date: string, title: string) {
-    if (title.endsWith("...")) return false;
-    const identity = date + title;
-    return !this.db.prepare("INSERT OR IGNORE INTO notice_seen VALUES (?,?)").run(identity, key).changes &&
-      this.db.prepare("SELECT key FROM notice_seen WHERE identity=?").get(identity)!.key !== key;
+  private recordVersion(key: string, withdrawn = false) {
+    const previous = this.version(key);
+    const live = this.db.prepare("DELETE FROM notice_discovery WHERE key=? RETURNING live").get(key)?.live;
+    const notice = this.read(key);
+    if (!notice) return;
+    const snapshot = JSON.stringify(notice);
+    const hash = createHash("sha256").update(snapshot).digest("hex");
+    if (withdrawn ? previous?.kind === "withdrawn" : previous?.kind !== "withdrawn" && previous?.hash === hash) return;
+    const kind = withdrawn ? "withdrawn" : previous && previous.kind !== "withdrawn" ? "changed" : "new";
+    this.db.prepare("INSERT INTO notice_versions(key,hash,observed,kind,silent,snapshot) VALUES (?,?,?,?,?,?)")
+      .run(key,hash,Date.now(),kind,Number(!previous && !live),snapshot);
+  }
+
+  version(key: string) {
+    return this.db.prepare(`SELECT id,key,hash,observed,kind,silent FROM notice_versions
+      WHERE key=? ORDER BY id DESC LIMIT 1`).get(key) as NoticeVersion | undefined;
+  }
+
+  versions() {
+    return this.db.prepare(`SELECT id,v.key,hash,observed,kind,silent FROM notice_versions v
+      LEFT JOIN notices n ON v.key=n.key WHERE id=(SELECT max(id) FROM notice_versions WHERE key=v.key)
+      AND (kind='withdrawn' OR n.stale=0 OR n.key LIKE 'wechat/%') ORDER BY silent,id`).all() as NoticeVersion[];
+  }
+
+  current(key: string, version: number) {
+    return !!this.db.prepare(`SELECT 1 FROM notices WHERE key=? AND (stale=0 OR key LIKE 'wechat/%')
+      AND (SELECT max(id) FROM notice_versions WHERE key=?)=?`).get(key,key,version);
+  }
+
+  facts(v: NoticeVersion, extractor: number, value?: string) {
+    if (value) this.db.prepare("INSERT OR IGNORE INTO notice_facts VALUES (?,?,?,?)").run(v.key,v.hash,extractor,value);
+    return this.db.prepare("SELECT facts FROM notice_facts WHERE key=? AND hash=? AND extractor=?")
+      .get(v.key,v.hash,extractor)?.facts as string | undefined;
   }
 
   merge(feeds: Feed[], archive: boolean) {
     const baseline = this.db.prepare("INSERT OR IGNORE INTO notice_baselines VALUES (?)");
-    const exists = this.db.prepare("SELECT 1 FROM notices WHERE key=?");
-    const remember = this.db.prepare("INSERT OR IGNORE INTO notice_seen VALUES (?,?)");
-    const event = this.db.prepare("INSERT OR IGNORE INTO notice_events VALUES (?,?,'pending',NULL)");
+    const remember = this.db.prepare("INSERT OR IGNORE INTO notice_discovery VALUES (?,?)");
     const upsert = this.db.prepare(`
       INSERT INTO notices (key, source, title, date, url, heading) VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(key) DO UPDATE SET source=excluded.source, title=excluded.title, date=excluded.date,
@@ -254,7 +302,7 @@ export class NoticeIndex {
       INSERT INTO feeds (source, checked, archived, partial, stale) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(source) DO UPDATE SET checked=excluded.checked, partial=excluded.partial,
         stale=excluded.stale, archived=CASE WHEN ? THEN excluded.archived ELSE archived END`);
-    const prune = this.db.prepare("DELETE FROM notices WHERE source=? AND key NOT IN (SELECT value FROM json_each(?))");
+    const prune = this.db.prepare("SELECT key FROM notices WHERE source=? AND key NOT IN (SELECT value FROM json_each(?))");
     const seen = new Set<string>();
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -264,16 +312,22 @@ export class NoticeIndex {
         const notify = fresh && !baseline.run(feed.source).changes;
         const keys = feed.notices.map(({ source, title, date, url }) => {
           const key = noticePath(url)?.slice("/notices/".length) ?? `wechat/${url.split("/").at(-1)}`;
-          const first = remember.run(url, key).changes;
-          const duplicate = this.duplicateTitle(key, date, title);
-          if (notify && first && !duplicate && !exists.get(key)) event.run(key, now);
-          upsert.run(key, source, title, date, url, normalize(title));
+          const result = upsert.run(key, source, title, date, url, normalize(title));
+          if (result.changes) {
+            remember.run(key,Number(notify));
+            if (key.startsWith("wechat/")) this.recordVersion(key);
+          }
           seen.add(key);
           return key;
         });
         // 只用完整且新鲜的整栏快照判定撤稿，首页滚动和缺页都不能删掉历史数据。
         const complete = archive && feed.status === "ok" && !feed.partial && keys.length > 0;
-        if (complete) prune.run(feed.source, JSON.stringify(keys));
+        if (complete) {
+          for (const row of prune.all(feed.source,JSON.stringify(keys))) {
+            this.recordVersion(String(row.key),true);
+            this.db.prepare("DELETE FROM notices WHERE key=?").run(row.key);
+          }
+        }
         record.run(feed.source, now, complete ? now : null,
           Number(!!feed.partial || !keys.length), Number(feed.status !== "ok"), Number(archive));
       }
@@ -292,35 +346,22 @@ export class NoticeIndex {
   }
 
   save(key: string, text: string, attachments: IndexedNotice["attachments"], fullTitle?: string) {
-    if (fullTitle) {
-      const row = this.db.prepare("SELECT date FROM notices WHERE key=?").get(key);
-      if (row && this.duplicateTitle(key, String(row.date), fullTitle)) {
-        this.db.prepare("DELETE FROM notice_events WHERE key=? AND state='pending'").run(key);
-      }
-    }
     const content = [text, ...attachments.map(file => file.name)].map(normalize).join("\n");
-    this.db.prepare(`UPDATE notices SET text=?, attachments=?, content=?, fetched=?, stale=0,
-      title=coalesce(?,title), heading=coalesce(?,heading) WHERE key=?`)
-      .run(text, JSON.stringify(attachments), content, Date.now(), fullTitle ?? null, fullTitle ? normalize(fullTitle) : null, key);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = this.db.prepare(`UPDATE notices SET text=?, attachments=?, content=?, fetched=?, stale=0,
+        title=coalesce(?,title), heading=coalesce(?,heading) WHERE key=?`)
+        .run(text, JSON.stringify(attachments), content, Date.now(), fullTitle ?? null, fullTitle ? normalize(fullTitle) : null, key);
+      if (result.changes) this.recordVersion(key);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   markStale(key: string) {
     this.db.prepare("UPDATE notices SET stale=1 WHERE key=?").run(key);
-  }
-
-  readyEvents(now: number) {
-    this.db.prepare("UPDATE notice_events SET state='expired' WHERE state='pending' AND discovered<=?").run(now - day);
-    return this.db.prepare(`SELECT e.key,e.discovered,e.facts FROM notice_events e JOIN notices n USING(key)
-      WHERE e.state='pending' AND ((n.fetched IS NOT NULL AND n.stale=0) OR n.key LIKE 'wechat/%')
-      ORDER BY e.discovered,e.rowid`).all() as { key: string; discovered: number; facts: string | null }[];
-  }
-
-  extracted(key: string, facts: string) {
-    this.db.prepare("UPDATE notice_events SET facts=? WHERE key=?").run(facts, key);
-  }
-
-  processed(key: string) {
-    this.db.prepare("UPDATE notice_events SET state='done' WHERE key=?").run(key);
   }
 }
 
