@@ -48,7 +48,7 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
     const push = view==="profile" ? pushStore() : undefined;
     const profileSettings = push?.profile(access.user.id);
     const remember = async (number:string) => {
-      if (!push || !profileSettings?.synced || !access.active()) return;
+      if (!push || !profileSettings?.synced || session.status().relogin || !access.active()) return;
       const connection=campus.current();
       if (!connection || session.version!==version) return;
       try {

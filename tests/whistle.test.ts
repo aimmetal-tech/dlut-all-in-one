@@ -519,8 +519,8 @@ async function sessionPath(t: TestContext) {
   return join(directory, "session.json");
 }
 
-function api(file: string, fetcher: typeof fetch, options?: { clientId?: string }) {
-  const session = new LocalSession(file, fetcher, () => {}, options);
+function api(file: string, fetcher: typeof fetch, options?: { clientId?: string }, clearProfile=()=>{}) {
+  const session = new LocalSession(file, fetcher, clearProfile, options);
   const handle = createAuthHandler(session);
   const call = (payload?: object | "logout" | "captcha", headers?: Record<string, string>) => {
     const image = payload === "captcha";
@@ -739,19 +739,22 @@ test("微哨 HTTP 200 顶层 10001 在换票和续期时均提示会话失效，
   for (const automatic of [false, true]) {
     const file = await sessionPath(t);
     const actions: string[] = [];
+    const clearProfile=t.mock.fn();
     const a = api(file, whistleFetcher({
       actions, requests: [],
       login: () => Response.json(initialLogin),
       cas: () => Response.json({ ret: -1, errcode: 10001, errmsg: "verify failed" }),
       skey: () => Response.json({ ret: -1, errcode: "10001" }),
-    }));
+    }),undefined,clearProfile);
     const login = await a.call({
       action: "credentials", username: "TEST-1", password: "synthetic-password", method: "whistle",
     });
     const saved = await readFile(file, "utf8");
+    clearProfile.mock.resetCalls();
     if (automatic) t.mock.timers.tick(3_601_000);
     const failed = await a.call(automatic ? undefined : { action: "start" });
     assert.equal(failed.status, 400);
+    assert.equal(clearProfile.mock.callCount(),1);
     assert.deepEqual(await failed.json(), expected);
     assert.equal(failed.headers.get("X-Account-Version"), login.headers.get("X-Account-Version"));
     assert.equal(await readFile(file, "utf8"), saved);

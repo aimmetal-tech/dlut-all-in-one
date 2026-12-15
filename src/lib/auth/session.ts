@@ -361,7 +361,10 @@ export class LocalSession {
       result = "success";
     } catch (error) {
       // 账号栏和登录页会分别查询状态，后一次读取受续期节流限制。
-      if (isWhistleExpired(error) && active()) previous.verifyExpired = true;
+      if (error instanceof AuthError && error.feedback(true).relogin && active()) {
+        this.resetProfile();
+        if (isWhistleExpired(error)) previous.verifyExpired = true;
+      }
       if (error instanceof AuthError) result = "cas_error";
       if (error instanceof Error && error.name === "TimeoutError") result = "timeout";
       throw error;
