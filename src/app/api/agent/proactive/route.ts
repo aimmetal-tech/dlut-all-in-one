@@ -2,7 +2,7 @@ import { siteAccess } from "@/lib/site/http";
 import { pushStore } from "@/lib/agent/proactive/store";
 import { beijing } from "@/lib/agent/proactive/match";
 import { validUntil } from "@/lib/agent/proactive/follow";
-import { qqConfigured } from "@/lib/agent/proactive/qq";
+import { qqConfigured, validQQ } from "@/lib/agent/proactive/qq";
 
 async function handle(req: Request) {
   const access = siteAccess(req);
@@ -12,20 +12,21 @@ async function handle(req: Request) {
   const invalid = (error = "请检查输入内容。") => Response.json({error},{headers,status:400});
   const store = pushStore();
   const now = Date.now();
-  let code: string | undefined;
   if (req.method === "POST") {
     if (!req.headers.get("content-type")?.startsWith("application/json")) return invalid();
     const body = await req.json().catch(() => null);
     if (!body || !access.active()) return invalid();
     const { action, qq, enabled, level, major, preferences, id, text, once, until } = body;
     switch (action) {
-      case "issue":
-        if (!qqConfigured() || store.binding(user)) return invalid("请检查机器人配置或已有绑定。");
-        code = store.issue(user,now);
+      case "bind": {
+        if (!qqConfigured()) return invalid("QQ 机器人未配置。");
+        if (!validQQ(qq)) return invalid("请输入 5 至 12 位数字的 QQ 号，首位不能为 0。");
+        const result = store.bind(user,qq,now);
+        if (result === "no-bot") return invalid("尚无 QQ 机器人接入，请稍后刷新。");
+        if (result === "already-bound") return invalid("当前账号已绑定 QQ，请先解绑。");
+        if (result === "occupied") return invalid("该 QQ 号已被其他账号绑定。");
         break;
-      case "confirm":
-        if (!qqConfigured() || typeof qq !== "string" || !store.confirm(user,qq,now)) return invalid("绑定请求已过期或 QQ 已被绑定。");
-        break;
+      }
       case "unlink":
         store.unlink(user);
         break;
@@ -50,10 +51,9 @@ async function handle(req: Request) {
     }
   }
   const binding = store.binding(user);
-  const pending = store.db.prepare("SELECT bot,qq,expires FROM codes WHERE user=? AND expires>?").get(user,now);
   const { level, major, preferences, year } = store.profile(user);
-  const bot = binding?.bot ?? store.db.prepare("SELECT bot FROM robots ORDER BY seen DESC LIMIT 1").get()?.bot;
-  return Response.json({ configured:qqConfigured(), code, pending, qq:binding?.qq, bot, enabled:!!binding?.enabled,
+  const bot = binding?.bot ?? store.latestBot();
+  return Response.json({ configured:qqConfigured(), qq:binding?.qq, bot, enabled:!!binding?.enabled,
     level,major,preferences,year,today:beijing(now), follows: store.follows(user) }, { headers });
 }
 

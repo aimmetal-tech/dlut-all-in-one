@@ -7,7 +7,7 @@ import { answerForUser, service } from "../http.ts";
 import { manageFollow } from "./follow.ts";
 import type { Assistant } from "../assistant.ts";
 
-const account = (v: unknown): v is string => typeof v === "string" && /^[1-9]\d{4,11}$/.test(v);
+export const validQQ = (v: unknown): v is string => typeof v === "string" && /^[1-9]\d{4,11}$/.test(v);
 const messageId = (v: unknown): v is string => typeof v === "string" && /^-?[1-9]\d{0,19}$/.test(v);
 const response = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control":"no-store" } });
 
@@ -24,7 +24,7 @@ export async function handleQQ(req: Request, action: string, db = pushStore, not
   const invalid = () => response(null,400);
   if (req.method !== "POST" || req.headers.get("origin") || !req.headers.get("content-type")?.startsWith("application/json")) return invalid();
   const body = await req.json().catch(() => null);
-  if (!account(body?.bot)) return invalid();
+  if (!validQQ(body?.bot)) return invalid();
   const { bot,qq,id,status,message } = body;
   const store = db();
   if (action === "outbox") {
@@ -37,15 +37,14 @@ export async function handleQQ(req: Request, action: string, db = pushStore, not
     receipt(store,bot,id,status,status === "sent" ? message : null);
     return response(null);
   }
-  if (!account(qq)) return invalid();
+  if (!validQQ(qq)) return invalid();
   if (action === "chat") {
     if (!messageId(message) || (body.reply != null && !messageId(body.reply)) ||
       typeof body.text !== "string" || !body.text.trim() || body.text.length > questionLimit) return invalid();
     return response(await privateChat(store, bot, qq, message, body.reply, body.text.trim(), connect, req.signal) ?? null);
   }
-  if (action === "bind" && typeof body.code === "string" && /^DLUT-[A-F0-9]{16}$/.test(body.code)) {
-    return response({ ok: store.identify(bot,qq,body.code,Date.now()) });
-  }
+  // 现有 nl_robot 插件仍会拦截旧绑定码，明确告知插件该码已失效。
+  if (action === "bind") return response({ ok: false });
   return invalid();
 }
 

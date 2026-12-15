@@ -11,12 +11,10 @@ import type { Follow, Profile } from "@/lib/agent/proactive/match";
 type Settings = Profile & {
   configured: boolean;
   today: string;
-  pending?: { qq: string | null; expires: number };
   qq?: string;
   bot?: string;
   enabled: boolean;
   follows: Follow[];
-  code?: string;
 };
 type Edit = { action: "unlink" | "remove" | "preferences" | "follow"; item?: Follow };
 const field = "mt-1.5 block min-h-10 w-full rounded-md border border-control bg-surface px-3 text-ink focus:border-brand focus:outline-none";
@@ -28,7 +26,6 @@ export default function ProactivePanel() {
   const [edit,setEdit] = useState<Edit>();
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
-  const [copied,setCopied] = useState(false);
   const form = useRef<HTMLFormElement>(null);
   const request = useRef<AbortController | null>(null);
 
@@ -45,11 +42,9 @@ export default function ProactivePanel() {
       const data = await result.json();
       if (signal.aborted) return;
       if (!result.ok) return setError(data.error);
-      setSettings(previous => ({ ...data, code: data.code ?? (data.pending && !data.pending.qq &&
-        data.pending.expires === previous?.pending?.expires ? previous?.code : undefined) }));
+      setSettings(data);
       if (input) {
         setEdit(undefined);
-        setCopied(false);
         if (syncProfile) {
           void siteFetch("/api/campus/profile",{signal}).then(r => {
             if (!r.ok && !signal.aborted) setError("未能同步教务资料，请检查大工登录。");
@@ -67,11 +62,6 @@ export default function ProactivePanel() {
     const timer = setTimeout(() => void update(),0);
     return () => { clearTimeout(timer); request.current?.abort(); };
   }, []);
-  useEffect(() => {
-    if (!settings?.pending || busy || edit || error) return;
-    const timer = setTimeout(() => void update(),settings.pending.qq ? Math.max(0,settings.pending.expires-Date.now())+200 : 3000);
-    return () => clearTimeout(timer);
-  }, [settings,busy,edit,error]);
 
   function submit() {
     if (!edit || busy || !form.current?.reportValidity()) return;
@@ -98,30 +88,34 @@ export default function ProactivePanel() {
       {s && <>
         <div className="mb-4 rounded-lg bg-subtle p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <strong className="font-medium">{s.qq ? "QQ " + s.qq : "QQ 私聊"}</strong>
-            {s.qq ? <div className="flex gap-2">
+            <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+              <strong className="font-medium">{s.qq ? "我的 QQ " + s.qq : "QQ 私聊"}</strong>
+              {!s.configured ? <span className="text-muted">QQ 机器人未配置</span>
+                : s.bot ? <span className="text-secondary">机器人 QQ <span className="select-all font-medium tabular-nums text-ink">{s.bot}</span></span>
+                : <span className="text-muted">尚无 QQ 机器人接入，请稍后刷新。</span>}
+            </div>
+            {s.qq && <div className="flex gap-2">
               <Button tag="button" variant="outline" theme="default" disabled={busy}
                 onClick={() => void update({action:"enabled",enabled:!s.enabled},signedIn && !s.enabled)}>{s.enabled ? "暂停推送" : "恢复推送"}</Button>
               <Button tag="button" variant="text" theme="danger" disabled={busy}
                 onClick={() => setEdit({action:"unlink"})}>解绑</Button>
-            </div> : s.configured ? <Button tag="button" theme={s.pending ? "default" : "primary"}
-              disabled={busy} onClick={() => void update({action:"issue"})}>{s.pending ? "重新生成" : "生成绑定码"}</Button>
-              : <span className="text-muted">服务未配置</span>}
+            </div>}
           </div>
-          {s.pending?.qq ? <div className="mt-3 space-y-3">
-            <strong>请核对你的 QQ 号 {s.pending.qq}</strong>
-            <p className="leading-6 text-secondary">绑定后，该 QQ 可查询你的姓名、完整学号和课表。工具箱会保存入学年份和当学期课程，用于匹配通知。</p>
-            <Button tag="button" disabled={busy} onClick={() => void update({action:"confirm",qq:s.pending?.qq},signedIn)}>确认绑定并开启推送</Button>
-          </div> : s.code ? <div className="mt-3 space-y-2">
-            <p>请在 5 分钟内将绑定码私聊发送给机器人{s.bot && " " + s.bot}，再回到这里确认。</p>
-            <div className="flex flex-wrap items-center gap-2">
-              <code className="select-all font-mono text-base font-semibold text-brand">{s.code}</code>
-              <Button tag="button" variant="text" onClick={async () => {
-                try { await navigator.clipboard.writeText(s.code!); setCopied(true); }
-                catch { setError("请选中绑定码手动复制。"); }
-              }}>{copied ? "已复制" : "复制"}</Button>
+          {!s.qq && s.configured && s.bot && <form className="mt-2" onSubmit={event => {
+            event.preventDefault();
+            if (busy) return;
+            const qq = String(new FormData(event.currentTarget).get("qq")).trim();
+            void update({action:"bind",qq},signedIn);
+          }}>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+              <input className={field} name="qq" inputMode="numeric" autoComplete="off" required disabled={busy}
+                aria-label="我的 QQ 号" aria-describedby="qq-permissions" placeholder="输入自己的 QQ 号" />
+              <Button tag="button" type="submit" theme="primary" size="large" disabled={busy}>绑定并开启推送</Button>
             </div>
-          </div> : s.pending && <p className="mt-2 text-secondary">等待机器人收到绑定码</p>}
+            <p id="qq-permissions" className="mt-2 text-xs leading-5 text-secondary">
+              绑定后，该 QQ 可查询你的姓名、完整学号和课表，管理关注并接收通知。请核对号码。
+            </p>
+          </form>}
         </div>
         <div className="flex items-center justify-between gap-3 border-b border-line pb-4">
           <div className="min-w-0"><strong className="font-medium">个人偏好</strong>

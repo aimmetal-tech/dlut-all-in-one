@@ -11,7 +11,7 @@ import { PushStore } from "../src/lib/agent/proactive/store.ts";
 import { personalReason, followsNotice } from "../src/lib/agent/proactive/match.ts";
 import { manageFollow } from "../src/lib/agent/proactive/follow.ts";
 import { claim, processEvents, receipt } from "../src/lib/agent/proactive/delivery.ts";
-import { handleQQ } from "../src/lib/agent/proactive/qq.ts";
+import { handleQQ, validQQ } from "../src/lib/agent/proactive/qq.ts";
 
 async function fixture(t: TestContext) {
   t.mock.timers.enable({ apis:["Date"], now });
@@ -32,6 +32,57 @@ const model: Model = async () => [{ type: "tool_use", name: "notice_facts", id: 
 
 const now = Date.parse("2026-12-14T12:00+08:00");
 const bot = "12345678", qq = "23456789";
+
+test("QQ 号直接绑定最近接入的机器人，重复绑定和换号不会覆盖现有关系", async t => {
+  const { store } = await fixture(t);
+  for (const value of [null,12345,"012345","1234","1234567890123","12345a"]) assert.ok(!validQQ(value));
+  assert.ok(validQQ("12345") && validQQ("123456789012"));
+  assert.equal(store.bind("a",qq,now),"no-bot");
+  const seen = store.db.prepare("INSERT OR REPLACE INTO robots VALUES(?,?)");
+  seen.run(bot,now);
+  seen.run("87654321",now-1);
+  assert.equal(store.bind("a",qq,now),"bound");
+  const first = store.binding("a")!;
+  assert.equal(first.bot,bot);
+  assert.equal(first.enabled,1);
+  assert.equal(first.since,now);
+  seen.run("87654321",now+1);
+  assert.equal(store.bind("a",qq,now+1),"already-bound");
+  assert.equal(store.bind("a","34567890",now+1),"already-bound");
+  assert.equal(store.bind("b",qq,now+1),"occupied");
+  assert.deepEqual(store.binding("a"),first);
+  assert.equal(store.binding("b"),undefined);
+  store.unlink("a");
+  assert.equal(store.bind("a",qq,now+2),"bound");
+  assert.equal(store.binding("a")?.bot,"87654321");
+  assert.notEqual(store.binding("a")?.version,first.version);
+});
+
+test("升级清除旧绑定码，保留暂停的绑定、关注和已发送的对话", async t => {
+  const { store,dir,index } = await fixture(t);
+  t.mock.property(process,"env",{...process.env,DLUT_QQ_TOKEN:crypto.randomUUID()});
+  store.db.exec(`
+    CREATE TABLE codes (user TEXT PRIMARY KEY, digest TEXT UNIQUE, expires INTEGER, bot TEXT, qq TEXT);
+    INSERT INTO codes VALUES ('b','old',${now+10000},NULL,NULL);
+    INSERT INTO bindings VALUES ('a','${bot}','${qq}','version',0,${now});
+    INSERT INTO messages VALUES ('item','a','${bot}','${qq}','旧提问','[]','1','sent',${now});
+  `);
+  store.change("a","",{text:"CSP",once:false,until:""},now);
+  const next = new PushStore(dir);
+  try {
+    const retired = await handleQQ(new Request("http://localhost/api/internal/qq/bind",{
+      method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+process.env.DLUT_QQ_TOKEN},
+      body:JSON.stringify({bot,qq,code:"DLUT-0123456789ABCDEF"}),
+    }),"bind",()=>next,()=>index);
+    assert.deepEqual(await retired.json(),{ok:false});
+    assert.equal(next.db.prepare("SELECT 1 FROM sqlite_master WHERE name='codes'").get(),undefined);
+    assert.equal(next.binding("a")?.enabled,0);
+    assert.equal(next.binding("a")?.version,"version");
+    assert.equal(next.follows("a")[0].text,"CSP");
+    assert.equal(next.db.prepare("SELECT question FROM messages WHERE user='a'").get()?.question,"旧提问");
+  } finally { next.db.close(); }
+});
+
 test("QQ 独立鉴权、编号追问、引用旧推送、重复投递与解绑", async t => {
   const {store,index} = await fixture(t);
   const previous = process.env.DLUT_QQ_TOKEN;
@@ -70,18 +121,14 @@ test("QQ 独立鉴权、编号追问、引用旧推送、重复投递与解绑",
   assert.equal(await (await chat("我的学号","4")).json(),null);
 });
 function bind(store: PushStore, user = "a", number = qq) {
-  const code = store.issue(user,now);
-  assert.ok(store.identify(bot,number,code,now));
-  assert.ok(!store.identify(bot,number,code,now));
-  assert.ok(!store.confirm(user,"456789",now));
-  return store.confirm(user,number,now);
+  store.db.prepare("INSERT OR IGNORE INTO robots VALUES(?,?)").run(bot,now);
+  assert.equal(store.bind(user,number,now),"bound");
 }
 
-test("一次性绑定、跨用户隔离、夜间合并、领取互斥和成功回执", async t => {
+test("跨用户隔离、夜间合并、领取互斥和成功回执", async t => {
   const {store,index} = await fixture(t);
-  assert.ok(bind(store));
-  assert.ok(!bind(store,"b"));
-  assert.ok(bind(store,"b","34567890"));
+  bind(store);
+  bind(store,"b","34567890");
   store.change("a","",{ text:"CSP 报名",once:true,until:"" },now);
   store.change("a","",{ text:"CSP",once:false,until:"" },now);
   index.merge([feed(1,"基线")],false);

@@ -1,5 +1,4 @@
 import { mkdirSync } from "node:fs";
-import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Timetable } from "../../campus/types.ts";
@@ -25,9 +24,7 @@ export class PushStore {
       CREATE TABLE IF NOT EXISTS proposals (
         user TEXT, channel TEXT, change TEXT, expires INTEGER, PRIMARY KEY(user,channel)
       );
-      CREATE TABLE IF NOT EXISTS codes (
-        user TEXT PRIMARY KEY, digest TEXT UNIQUE, expires INTEGER, bot TEXT, qq TEXT
-      );
+      DROP TABLE IF EXISTS codes;
       CREATE TABLE IF NOT EXISTS robots (bot TEXT PRIMARY KEY, seen INTEGER);
       CREATE TABLE IF NOT EXISTS bindings (
         user TEXT PRIMARY KEY, bot TEXT, qq TEXT UNIQUE, version TEXT UNIQUE, enabled INTEGER, since INTEGER
@@ -73,32 +70,25 @@ export class PushStore {
       { user: string; bot: string; qq: string; version: string; enabled: number; since: number } | undefined;
   }
 
-  issue(user: string, now: number) {
-    const code = "DLUT-" + randomBytes(8).toString("hex").toUpperCase();
-    this.db.prepare("INSERT OR REPLACE INTO codes(user,digest,expires) VALUES(?,?,?)")
-      .run(user, createHash("sha256").update(code).digest("hex"), now + 300_000);
-    return code;
+  latestBot() {
+    return this.db.prepare("SELECT bot FROM robots ORDER BY seen DESC, rowid DESC LIMIT 1").get()?.bot as string | undefined;
   }
 
-  identify(bot: string, qq: string, code: string, now: number) {
-    return !!this.db.prepare("UPDATE codes SET bot=?,qq=?,digest=NULL WHERE digest=? AND expires>?")
-      .run(bot, qq, createHash("sha256").update(code).digest("hex"), now).changes;
-  }
-
-  confirm(user: string, qq: string, now: number) {
+  bind(user: string, qq: string, now: number) {
     return this.transaction(() => {
-      const inserted = this.db.prepare(`INSERT OR IGNORE INTO bindings
-        SELECT user,bot,qq,?,1,? FROM codes WHERE user=? AND qq=? AND expires>?`)
-        .run(crypto.randomUUID(), now, user, qq, now).changes;
-      if (inserted) this.db.prepare("DELETE FROM codes WHERE user=?").run(user);
-      return !!inserted;
+      const bot = this.latestBot();
+      if (!bot) return "no-bot";
+      if (this.binding(user)) return "already-bound";
+      const inserted = this.db.prepare(`INSERT INTO bindings(user,bot,qq,version,enabled,since)
+        VALUES(?,?,?,?,1,?) ON CONFLICT(qq) DO NOTHING`).run(user,bot,qq,crypto.randomUUID(),now);
+      return inserted.changes ? "bound" : "occupied";
     });
   }
 
   unlink(user: string) {
     this.transaction(() => {
       this.db.prepare("DELETE FROM incoming WHERE (bot,qq) IN (SELECT bot,qq FROM bindings WHERE user=?)").run(user);
-      for (const table of ["bindings","codes","queue","messages"]) {
+      for (const table of ["bindings","queue","messages"]) {
         this.db.prepare("DELETE FROM " + table + " WHERE user=?").run(user);
       }
       this.db.prepare("DELETE FROM proposals WHERE channel='qq' AND user=?").run(user);

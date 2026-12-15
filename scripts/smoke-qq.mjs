@@ -21,7 +21,6 @@ const store = new PushStore(dir);
 const now = Date.parse("2026-12-14T10:00+08:00");
 mock.timers.enable({ apis:["Date"], now });
 process.env.DLUT_QQ_TOKEN = crypto.randomUUID();
-const code = store.issue("sample",now);
 const title = "CSP 报名";
 const facts = { topic:"CSP", audience:[], courses:[], action:"网上报名", deadline:"12月18日", event:"", start:"", evidence:[title] };
 const model = async ({tools, messages, onText}) => {
@@ -57,11 +56,10 @@ p.BASE = sys.argv[1]
 p.resolve = lambda key: os.environ["DLUT_QQ_TOKEN"]
 bot = Mock(self_id="12345678")
 sent = []
-offset = int(sys.argv[2])
 async def send_private_msg(user_id,message):
     assert user_id == 23456789
     sent.append(str(message))
-    return {"message_id":offset+len(sent)}
+    return {"message_id":100+len(sent)}
 bot.send_private_msg = send_private_msg
 matcher = Mock(send=AsyncMock())
 async def ask(text, mid, reply=None):
@@ -73,22 +71,16 @@ async def ask(text, mid, reply=None):
 `;
 try {
   await new Promise(r => server.listen(0,"127.0.0.1",r));
-  let offset = 70;
   const run = async source => {
     const script = setup + "\nasync def main():\n" + source.trim().split("\n").map(l => "    "+l).join("\n") +
       "\ntry: asyncio.run(main())\nfinally: fixture.tearDownModule()";
-    await promisify(execFile)(python,["-c",script,"http://127.0.0.1:"+server.address().port+"/api/internal/qq/",String(offset+=10)],
-      { cwd:root, env:{ ...process.env, PYTHONUTF8:"1", MOCK_CODE:code },timeout:30000 })
+    await promisify(execFile)(python,["-c",script,"http://127.0.0.1:"+server.address().port+"/api/internal/qq/"],
+      { cwd:root, env:{ ...process.env, PYTHONUTF8:"1" },timeout:30000 })
       .catch(e => { throw new Error(e.stderr?.slice(0,1400) || e.code); });
   };
-  await run("await ask(os.environ['MOCK_CODE'],1)\nmatcher.send.assert_awaited_once()");
-  assert.ok(store.confirm("sample","23456789",now));
-  await run(`
-await ask("以后有 CSP 报名通知告诉我",2)
-assert "确认" in sent[-1]
-await ask("确认",3)
-assert "已关注" in sent[-1]`);
-  assert.equal(store.follows("sample").length,1);
+  await run('assert await p.request(bot,"outbox") is None');
+  store.preferences("sample",{level:"",major:"",preferences:"CSP"});
+  assert.equal(store.bind("sample","23456789",now),"bound");
   for (const id of [1,2]) {
     index.merge([{source:"campus",status:"ok",notices:[{ source:"campus", title:id===2 ? title : "静默基线",
       date:"2026-12-14",url:noticeRef("campus",String(id)).url }]}],false);
@@ -98,22 +90,27 @@ assert "已关注" in sent[-1]`);
   await run(`
 job = await p.request(bot,"outbox")
 await p.send(bot,job)
-assert "CSP" in sent[-1]
+assert "CSP" in sent[-1] and "匹配你的偏好" in sent[-1]
+await ask("我的学号",1)
+assert "20240000" in sent[-1]
+await ask("以后有 CSP 报名通知告诉我",2)
+assert "确认" in sent[-1]
+await ask("确认",3)
+assert "已关注" in sent[-1]
 await ask("怎么报名",4)
 assert "网上报名" in sent[-1]
 await ask("学院能帮忙缴费吗",5)
 assert "学院不代缴" in sent[-1]
-await ask("我的学号",6)
-assert "20240000" in sent[-1]
-await ask("怎么报名",7,101)
+await ask("怎么报名",6,101)
 assert "网上报名" in sent[-1]
-await ask("取消关注 CSP",8)
-await ask("确认",9)
+await ask("取消关注 CSP",7)
+await ask("确认",8)
 assert "已取消" in sent[-1]
-await ask("确认",9)
-assert len(sent)==7`);
+await ask("确认",8)
+assert len(sent)==9`);
   assert.equal(store.follows("sample").length,0);
-  console.log("QQ 跨仓模拟通过：绑定、关注、通知、连续追问、个人查询、引用回复、取消、去重");
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM messages WHERE state='sent'").get().n,9);
+  console.log("QQ 跨仓模拟通过：号码直绑、首次私聊前推送、首问查学号、关注、连续追问、引用回复、取消、回执和去重");
 } finally {
   server.close();
   mock.timers.reset();
