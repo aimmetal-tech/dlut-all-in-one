@@ -1,4 +1,5 @@
 import { schoolAccount } from "@/lib/auth/school";
+import { isWhistleExpired, whistleExpired } from "@/lib/auth/errors";
 import { siteAccess, siteUnauthorized } from "@/lib/site/http";
 import { accountVersion } from "@/lib/auth/session";
 import { campusAccess } from "@/lib/campus/access";
@@ -98,6 +99,7 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
     return Response.json(data, { headers: responseHeaders });
   } catch (cause) {
     if (!access.active()) return siteUnauthorized();
+    if (isWhistleExpired(cause)) return error(whistleExpired.error, 401);
     if (cause instanceof CampusError) return error(cause.message, cause.status);
     if (cause instanceof SyntaxError) return error("学校服务返回的格式异常，请重新加载。", 502);
     if (cause instanceof Error && cause.name === "TimeoutError") return error("学校服务响应超时，请稍后重试。", 504);

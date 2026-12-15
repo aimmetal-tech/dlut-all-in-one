@@ -25,7 +25,7 @@ async function restoreLogin(request: typeof fetch, signal: AbortSignal, version:
   });
   if (!response.ok && response.status !== 400) throw new Error("暂时无法恢复大工登录。");
   const status: AuthStatus = await response.json();
-  if (status.error && status.stage === "saved") throw new Error(status.error);
+  if (status.error && status.stage === "saved" && !status.relogin) throw new Error(status.error);
   const current = response.headers.get("X-Account-Version");
   if (status.stage !== "saved" || current !== version) notifyAccountChange();
   return { status, version: current };
@@ -38,7 +38,7 @@ export async function readSchool(request: typeof fetch, url: string, signal: Abo
   const failed = response.headers.get("X-School-Recover");
   if (signal.aborted || response.status !== 401 || !failed) return response;
   const { status } = await restoreLogin(request, signal, failed);
-  if (status.stage !== "saved") {
+  if (status.stage !== "saved" || status.relogin) {
     return Response.json({ error: status.error ?? "请继续完成大工登录验证。" }, { status: 401 });
   }
   return request(url, options);
@@ -64,7 +64,7 @@ export async function refreshAccount(
     // 续期暂时失败时，服务端仍会返回保留下来的登录版本和已核实的档案。
     const { profile: known, ...current }: AuthStatus & { profile?: StudentProfile } = await auth.json();
     if (signal.aborted) return;
-    if (current.stage !== "saved" || !initialVersion) {
+    if (current.stage !== "saved" || current.relogin || !initialVersion) {
       update(() => ({ ...initialAccount, status: current, loading: false }));
       return;
     }
@@ -83,8 +83,9 @@ export async function refreshAccount(
       update(previous => ({ ...previous, profile: null, loading: true }));
       ({ status, version } = await restoreLogin(request, signal, failed));
       if (signal.aborted) return;
-      update(() => ({ ...initialAccount, status, version, loading: status.stage === "saved" }));
-      if (status.stage !== "saved") return;
+      const restored = status.stage === "saved" && !status.relogin;
+      update(() => ({ ...initialAccount, status, version, loading: restored }));
+      if (!restored) return;
       response = await request("/api/campus/profile", options);
     }
     if (signal.aborted) return;

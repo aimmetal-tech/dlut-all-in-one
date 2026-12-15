@@ -705,7 +705,7 @@ test("微哨手动验证和恢复失败只返回操作提示，保留原登录�
   const logs: string[] = [];
   t.mock.method(console, "info", (line: string) => logs.push(line));
   const replies = [
-    { ret: -1 },
+    { ret: -1, errcode: 10000, data: { errcode: 10001 } },
     { ret: "private-error", data: { code: "private-code" } },
     { ret: 0, data: { tgtinfo: initialLogin.data.tgtinfo } },
   ];
@@ -731,6 +731,34 @@ test("微哨手动验证和恢复失败只返回操作提示，保留原登录�
   }
   assert.deepEqual(await (await a.call({ action: "start" })).json(), { stage: "saved" });
   assert.doesNotMatch(logs.join(""), /private-|old-ticket|old-skey|old-pword/);
+});
+
+test("微哨 HTTP 200 顶层 10001 在换票和续期时均提示会话失效，不自动清除登录", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const expected = { stage: "saved", error: "会话失效，请重新登录", relogin: true };
+  for (const automatic of [false, true]) {
+    const file = await sessionPath(t);
+    const actions: string[] = [];
+    const a = api(file, whistleFetcher({
+      actions, requests: [],
+      login: () => Response.json(initialLogin),
+      cas: () => Response.json({ ret: -1, errcode: 10001, errmsg: "verify failed" }),
+      skey: () => Response.json({ ret: -1, errcode: "10001" }),
+    }));
+    const login = await a.call({
+      action: "credentials", username: "TEST-1", password: "synthetic-password", method: "whistle",
+    });
+    const saved = await readFile(file, "utf8");
+    if (automatic) t.mock.timers.tick(3_601_000);
+    const failed = await a.call(automatic ? undefined : { action: "start" });
+    assert.equal(failed.status, 400);
+    assert.deepEqual(await failed.json(), expected);
+    assert.equal(failed.headers.get("X-Account-Version"), login.headers.get("X-Account-Version"));
+    assert.equal(await readFile(file, "utf8"), saved);
+    assert.deepEqual(await (await a.call()).json(), expected);
+    assert.deepEqual(actions, ["userLoginCas", automatic ? "getSkeyInfo" : "checkCasService"]);
+    assert.deepEqual(await (await a.call("logout")).json(), { stage: "idle" });
+  }
 });
 
 test("微哨无法发起验证或学校明确拒绝时提示重新登录，不能显示验证成功", async t => {

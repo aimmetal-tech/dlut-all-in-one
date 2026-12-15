@@ -100,6 +100,25 @@ test("中止的档案请求迟到时不能覆盖新账号", async () => {
 
 const denied = () => new Response(null, { status: 401, headers: { "X-School-Recover": "a" } });
 
+test("微哨会话失效后停止读取档案，校园查询保留重登提示且不重试", async () => {
+  const status = { stage: "saved", relogin: true, error: "会话失效，请重新登录" };
+  const expired = () => Response.json(status, { status: 400, headers: { "X-Account-Version": "a" } });
+  for (const responses of [[expired()], [auth(), denied(), expired()]]) {
+    const last = (await refresh(saved, ...responses)).at(-1);
+    assert.deepEqual(last?.status, status);
+    assert.equal(last?.loading, false);
+    assert.equal(last?.profile, null);
+  }
+  const calls: string[] = [];
+  const response = await readSchool(async path => {
+    calls.push(String(path));
+    return path === "/api/auth" ? expired() : denied();
+  }, "/api/campus/course-table", new AbortController().signal);
+  assert.equal(response.status, 401);
+  assert.deepEqual(await response.json(), { error: status.error });
+  assert.deepEqual(calls, ["/api/campus/course-table", "/api/auth"]);
+});
+
 test("统一认证暂时不可用时强制读取一次真实教务档案，普通前台检查仍允许缓存", async () => {
   for (const unavailable of [false, true]) {
     const calls: string[] = [];

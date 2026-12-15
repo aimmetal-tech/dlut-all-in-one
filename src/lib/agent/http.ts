@@ -1,4 +1,4 @@
-import { AuthError } from "../auth/errors.ts";
+import { AuthError, isWhistleExpired, whistleExpired } from "../auth/errors.ts";
 import { schoolAccount } from "../auth/school.ts";
 import { accountVersion } from "../auth/session.ts";
 import { campusAccess } from "../campus/access.ts";
@@ -53,6 +53,7 @@ async function readStudent(userId: string, request: StudentRequest, active: () =
       throw cause;
     }
   } catch (cause) {
+    if (isWhistleExpired(cause)) return { unavailable: whistleExpired.error };
     if (cause instanceof AuthError) return login;
     if (cause instanceof CampusError || cause instanceof SyntaxError || cause instanceof TypeError ||
         (cause instanceof Error && cause.name === "TimeoutError")) {

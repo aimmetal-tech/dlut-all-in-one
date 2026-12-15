@@ -1,8 +1,11 @@
 import type { AuthStatus } from "./types.ts";
 
+export const whistleExpired = { error: "会话失效，请重新登录", relogin: true } as const;
+
 const prompts = {
   unavailable: "学校认证服务暂时不可用，请稍后重试。",
   whistle: "i大工登录暂时不可用，请稍后重试或改用网页登录。",
+  whistleExpired: whistleExpired.error,
   verification: "暂时无法验证登录状态，请稍后重试。",
   reauthenticate: "无法继续验证当前账号，请重新登录。",
   expired: "学校会话已失效，请重新登录。",
@@ -37,8 +40,13 @@ export class AuthError extends Error {
   feedback(signedIn: boolean): Pick<AuthStatus, "error" | "relogin"> {
     const reason = signedIn && this.reason === "whistle" ? "verification" : this.reason;
     const error = prompts[reason];
-    return reason === "reauthenticate" || reason === "damaged" ? { error, relogin: true } : { error };
+    const relogin = reason === "reauthenticate" || reason === "damaged" || (signedIn && reason === "whistleExpired");
+    return relogin ? { error, relogin: true } : { error };
   }
 }
 
 export class AuthUnavailable extends AuthError {}
+
+export function isWhistleExpired(cause: unknown) {
+  return cause instanceof AuthError && cause.reason === "whistleExpired";
+}

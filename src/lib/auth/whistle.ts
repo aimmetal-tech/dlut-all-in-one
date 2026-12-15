@@ -270,6 +270,7 @@ async function whistleRequest(
   }
   if (!isRecord(payload)) throw new AuthUnavailable("whistle", "微哨响应不是 JSON 对象");
   signer.updateServerTime(payload);
+  if (parseWhistleInt(payload.errcode) === 10001) throw new AuthError("whistleExpired");
   return payload;
 }
 

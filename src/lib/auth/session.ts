@@ -6,7 +6,7 @@ import type { StudentProfile } from "../campus/types.ts";
 import {
   CasClient, casTicketExpiry, login, service, type LoginFlow,
 } from "./cas.ts";
-import { AuthError } from "./errors.ts";
+import { AuthError, isWhistleExpired, whistleExpired } from "./errors.ts";
 import { strEnc } from "./credentials.ts";
 import type { AuthAction, AuthStatus } from "./types.ts";
 import {
@@ -23,6 +23,7 @@ type WhistleFlow = {
   refreshAt?: number;
   method: "whistle";
   whistle: WhistleState;
+  verifyExpired?: true;
 };
 type SessionFlow = LoginFlow | WhistleFlow;
 
@@ -167,6 +168,9 @@ export class LocalSession {
 
   status(): AuthStatus {
     if (this.whistlePending) return { stage: "credentials", captcha: true };
+    if (isWhistleFlow(this.flow) && this.flow.verifyExpired) {
+      return { stage: "saved", ...whistleExpired };
+    }
     const { stage } = this.flow;
     const result: AuthStatus = { stage };
     if (this.flow.stage === "sms") result.resendAt = this.flow.resendAt;
@@ -356,6 +360,8 @@ export class LocalSession {
       if (!automatic) this.profile = undefined;
       result = "success";
     } catch (error) {
+      // 账号栏和登录页会分别查询状态，后一次读取受续期节流限制。
+      if (isWhistleExpired(error) && active()) previous.verifyExpired = true;
       if (error instanceof AuthError) result = "cas_error";
       if (error instanceof Error && error.name === "TimeoutError") result = "timeout";
       throw error;

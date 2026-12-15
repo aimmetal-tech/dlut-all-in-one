@@ -55,7 +55,7 @@ export function createAuthHandler(session: LocalSession) {
       const headers = new Headers(noStore);
       if (session.version) headers.set("X-Account-Version", session.version);
       const profile = req.method === "GET" && !image ? session.currentProfile : undefined;
-      const feedback = error instanceof AuthError ? error.feedback(!!session.version) : { error };
+      const feedback = error instanceof AuthError ? error.feedback(!!session.version) : error ? { error } : {};
       const response = Response.json({ ...session.status(), profile, ...feedback }, { status: code, headers });
       // 已排队的同版本请求复用结果，包括断网和认证失败，避免批量重试。
       if (restoring && order < sequence && !check?.()) {

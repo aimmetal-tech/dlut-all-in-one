@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { CookieJar } from "tough-cookie";
 import { permitted } from "../auth/http.ts";
+import { isWhistleExpired, whistleExpired } from "../auth/errors.ts";
 import { accountVersion } from "../auth/session.ts";
 import { CampusError } from "../campus/connection.ts";
 import type { AccessRow, DoorAction, withDoorPanel } from "./platform.ts";
@@ -116,6 +117,7 @@ export function createDoorHandler(getSession: (active?: () => boolean) => Promis
         state.busy = false;
       }
     } catch (cause) {
+      if (isWhistleExpired(cause)) return error(whistleExpired.error, 401);
       if (cause instanceof CampusError) return error(cause.message, cause.status);
       // 上游异常可能带有凭据，不将原始错误返回给客户端。
       if (req.method === "POST") return error("无法确认开门结果，请核对现场状态，未自动重试。", 502);
