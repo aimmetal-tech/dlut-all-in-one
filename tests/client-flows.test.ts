@@ -50,6 +50,7 @@ test("大工登录只在需要时启动或恢复，不覆盖已有验证步骤�
   assert.deepEqual(initialAction({ stage: "expired" }), { action: "start" });
   assert.deepEqual(initialAction({ stage: "credentials" }), { action: "start" });
   assert.equal(initialAction({ stage: "credentials", captcha: true }), undefined);
+  assert.equal(initialAction({ stage: "credentials", webCaptcha: true }), undefined);
   assert.equal(initialAction({ stage: "idle", error: "断网" }), undefined);
   for (const stage of ["sms", "device", "saved"] as const) {
     assert.equal(initialAction({ stage }), undefined);
@@ -76,6 +77,12 @@ test("登录方式只在选择 i大工同款登录时提交，微哨验证码走
   web.set("method", "web");
   assert.deepEqual(loginAction("credentials", web),
     { action: "credentials", username: "student", password: "fixture" });
+  web.set("captcha", " Ab42 ");
+  assert.deepEqual(loginAction("credentials", web),
+    { action: "credentials", username: "student", password: "fixture", code: "Ab42" });
+  web.set("method", "whistle");
+  assert.deepEqual(loginAction("credentials", web),
+    { action: "credentials", username: "student", password: "fixture", method: "whistle" });
   const whistle = new FormData();
   whistle.set("username", "student");
   whistle.set("password", "fixture");

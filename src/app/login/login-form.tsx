@@ -87,24 +87,31 @@ function LoginFields({ status, busy, signIn, sendSms, cancelOrLogout, clearError
   const [captchaImage, setCaptchaImage] = useState(0);
   const [captchaFailed, setCaptchaFailed] = useState(false);
   const { stage, error, relogin } = status;
-  const captcha = stage === "credentials" && !!status.captcha;
+  const whistleCaptcha = stage === "credentials" && !!status.captcha;
+  const showCaptcha = whistleCaptcha || (stage === "credentials" && method === "web" && !!status.webCaptcha);
   const saved = stage === "saved";
+
+  function refreshCaptcha() {
+    setCaptchaValue("");
+    setCaptchaFailed(false);
+    setCaptchaImage(image => image + 1);
+  }
 
   function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || relogin) return;
     const data = new FormData(event.currentTarget);
-    if (stage === "credentials" && !captcha) data.set("method", method);
+    if (stage === "credentials" && !whistleCaptcha) data.set("method", method);
     const request = signIn(data);
     setPassword("");
     setVisible(false);
     setSms("");
     setCaptchaValue("");
-    if (captcha) void request.then(() => setCaptchaImage(image => image + 1));
+    if (showCaptcha) void request.then(refreshCaptcha);
   }
 
   const title = {
-    idle: "大工统一登录", credentials: captcha ? "i大工登录验证" : "大工统一登录",
+    idle: "大工统一登录", credentials: whistleCaptcha ? "i大工登录验证" : "大工统一登录",
     sms: "短信验证", device: "设备确认", saved: <StudentIdentity />, expired: "登录已过期",
   }[stage];
   const action = {
@@ -123,11 +130,11 @@ function LoginFields({ status, busy, signIn, sendSms, cancelOrLogout, clearError
         <h1 className="text-[22px] leading-8 font-semibold text-ink">{title}</h1>
       </div>
       <form method="post" onSubmit={onSubmit} onChange={clearError} className="flex flex-col gap-5" aria-busy={busy}>
-        {stage === "credentials" && !captcha && (
+        {stage === "credentials" && !whistleCaptcha && (
           <>
             <Radio.Group<LoginMethod> aria-label="登录方式" theme="button" variant="default-filled"
               className="w-full flex-nowrap [&_.t-radio-button]:flex-1 [&_.t-radio-button]:justify-center [&_.t-radio-button]:px-1 [&_.t-is-checked]:font-semibold [&_.t-is-checked]:text-brand"
-              value={method} disabled={busy} onChange={setMethod}
+              value={method} disabled={busy} onChange={value => { clearError(); setMethod(value); refreshCaptcha(); }}
               options={[{ value: "web", label: "常规网页登录" }, { value: "whistle", label: "i大工同款登录" }]} />
             <div>
               <label className="mb-2 block text-sm font-medium" htmlFor="username">学号 / 教工号</label>
@@ -147,7 +154,7 @@ function LoginFields({ status, busy, signIn, sendSms, cancelOrLogout, clearError
             </div>
           </>
         )}
-        {captcha && (
+        {showCaptcha && (
           <div>
             <label className="mb-2 block text-sm font-medium" htmlFor="captcha-code">图片验证码</label>
             <div className="flex items-center gap-3">
@@ -156,9 +163,9 @@ function LoginFields({ status, busy, signIn, sendSms, cancelOrLogout, clearError
                 onChange={setCaptchaValue} />
               <button type="button" aria-label="刷新图形验证码" title="换一张" disabled={busy}
                 className="flex h-10 w-24 shrink-0 items-center justify-center overflow-hidden rounded-md border border-line text-sm text-brand"
-                onClick={() => { clearError(); setCaptchaImage(captchaImage + 1); setCaptchaFailed(false); setCaptchaValue(""); }}>
+                onClick={() => { clearError(); refreshCaptcha(); }}>
                 {captchaFailed ? "加载失败，重试" : (
-                  <Image src={`/api/auth/captcha?v=${captchaImage}`} alt="图形验证码" width={112} height={48}
+                  <Image key={captchaImage} src={`/api/auth/captcha?v=${captchaImage}`} alt="图形验证码" width={112} height={48}
                     unoptimized loading="eager" onError={() => setCaptchaFailed(true)} />
                 )}
               </button>
@@ -181,10 +188,10 @@ function LoginFields({ status, busy, signIn, sendSms, cancelOrLogout, clearError
         {!relogin && (
           <div className="flex flex-col gap-2">
             <Button tag="button" block type="submit" theme="primary" size="large" loading={busy}
-              disabled={busy || (captcha && captchaFailed)}>
+              disabled={busy || (showCaptcha && captchaFailed)}>
               {busy ? "正在连接…" : action}
             </Button>
-            {(stage === "sms" || stage === "device" || captcha) && (
+            {(stage === "sms" || stage === "device" || whistleCaptcha) && (
               <Button tag="button" block type="button" variant="text" theme="default"
                 disabled={busy} onClick={cancelOrLogout}>取消本次验证</Button>
             )}

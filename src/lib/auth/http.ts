@@ -30,6 +30,7 @@ function validAction(data: unknown): data is AuthAction {
     case "credentials":
       return "username" in data && typeof data.username === "string" && !!data.username.trim()
         && "password" in data && typeof data.password === "string" && data.password.length > 0
+        && (!("code" in data) || typeof data.code === "string")
         && (!("method" in data) || data.method === "web" || data.method === "whistle");
     case "captcha":
       return "code" in data && typeof data.code === "string" && !!data.code.trim();

@@ -14,7 +14,7 @@ export async function requestAuth(action?: AuthAction | "logout"): Promise<AuthS
 }
 
 export function initialAction(status: AuthStatus): AuthAction | undefined {
-  if (status.error || status.captcha || ["saved", "sms", "device"].includes(status.stage)) return;
+  if (status.error || status.captcha || status.webCaptcha || ["saved", "sms", "device"].includes(status.stage)) return;
   return { action: "start" };
 }
 
@@ -25,6 +25,7 @@ export function loginAction(stage: AuthStatus["stage"], data: FormData, captcha 
       action: "credentials", username: String(data.get("username")), password: String(data.get("password")),
     };
     if (data.get("method") === "whistle") action.method = "whistle";
+    else if (data.has("captcha")) action.code = String(data.get("captcha")).trim();
     return action;
   }
   if (stage === "sms") return { action: "sms", code: String(data.get("sms")) };

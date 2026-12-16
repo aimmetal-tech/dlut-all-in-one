@@ -22,7 +22,7 @@ type Form = { action: string; fields: Record<string, string> };
 export type LoginFlow =
   | { stage: "idle" | "expired" }
   | { stage: "saved"; refreshAt?: number; method?: "web" }
-  | (Form & { stage: "credentials" })
+  | (Form & { stage: "credentials"; captcha?: string; rejection?: "captcha" | "credentials" | "restart" })
   | (Form & { stage: "sms"; captcha: string; resendAt: number })
   | (Form & { stage: "device" });
 
@@ -57,7 +57,19 @@ function parseForm(html: string, url: string, resendAt: number): LoginFlow {
     if (!src) throw new AuthError("captchaImage", "学校未提供图形验证码。");
     return { stage: "sms", ...challenge, captcha: trustedUrl(src, url, casOrigin), resendAt };
   }
-  return { stage: "credentials", action, fields };
+  const result: Extract<LoginFlow, { stage: "credentials" }> = { stage: "credentials", action, fields };
+  // 同一页还有短信登录区，账号登录只读取当前密码表单里的图形验证。
+  const account = form.find("#password_login_content");
+  if (account.find('input[name="code"]:not([type="hidden"])').length) {
+    const src = account.find("img#codeImage").attr("src");
+    if (!src) throw new AuthError("captchaImage");
+    result.captcha = trustedUrl(src, url, casOrigin);
+  }
+  const message = $("#errormsg").text().replace(/\s+/g, "");
+  if (/验证码(?:有误|错误|不正确|无效|不匹配|已失效|已过期)/.test(message)) result.rejection = "captcha";
+  else if (/(?:登录|验证|会话|页面)(?:已)?(?:过期|失效|超时)/.test(message)) result.rejection = "restart";
+  else if (/(?:密码|口令)(?:有误|错误|不正确|不匹配)(?:[，。！,!]|$)/.test(message)) result.rejection = "credentials";
+  return result;
 }
 
 export class CasClient {
@@ -144,11 +156,14 @@ export class CasClient {
     return now + (expiry === Infinity ? 2 * 60 * 60_000 : Math.max(0, expiry - now) / 2);
   }
 
-  async captcha(flow: Extract<LoginFlow, { stage: "sms" }>) {
+  async captcha(flow: Extract<LoginFlow, { stage: "sms" | "credentials" }>) {
+    if (!flow.captcha) throw new AuthError("restart");
     const url = trustedUrl(flow.captcha, login, casOrigin);
     const response = await this.send(url, { referer: flow.action, image: true });
     const image = new Uint8Array(await response.arrayBuffer());
-    if (!response.ok || image[0] !== 0xff || image[1] !== 0xd8 || image[2] !== 0xff) {
+    const jpeg = image[0] === 0xff && image[1] === 0xd8 && image[2] === 0xff;
+    const png = image[0] === 0x89 && image[1] === 0x50 && image[2] === 0x4e && image[3] === 0x47;
+    if (!response.ok || !(jpeg || png)) {
       throw new AuthError("captchaImage");
     }
     return image;

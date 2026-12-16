@@ -15,6 +15,8 @@ const prompts = {
   signedIn: "请先退出当前大工账号。",
   missingCredentials: "请输入学号和统一身份认证密码。",
   credentials: "账号或密码有误，请重新输入。",
+  webCaptchaRequired: "请输入图形验证码。",
+  webRejected: "学校未完成网页登录，请刷新后重试或改用 i大工同款登录。",
   passwordLength: "密码过长，请检查后重试。",
   captchaImage: "验证码图片加载失败，请重试。",
   captcha: "验证码错误或已失效，请重新输入。",

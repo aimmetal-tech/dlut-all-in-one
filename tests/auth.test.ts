@@ -50,7 +50,7 @@ function api(file: string, fetcher: typeof fetch) {
     assert.equal(response.status, expected, JSON.stringify(json));
     assert.equal(response.headers.get("cache-control"), "no-store");
     assert.equal(response.headers.get("set-cookie"), null);
-    assert.ok(Object.keys(json).every(key => ["stage", "resendAt", "error", "relogin"].includes(key)));
+    assert.ok(Object.keys(json).every(key => ["stage", "webCaptcha", "resendAt", "error", "relogin"].includes(key)));
     return json;
   };
   return { call, status, session };
@@ -144,6 +144,90 @@ test("密码错误时更新表单，认证后访问门户并隔离 Cookie，重�
   assert.deepEqual(await b.status("logout"), { stage: "idle" });
   await assert.rejects(readFile(file), { code: "ENOENT" });
   assert.deepEqual(await api(file, fetcher).status(), { stage: "idle" });
+});
+
+function passwordPage(message: string, image?: string) {
+  const row = image ? `<div class="login-input-row">
+    <input type="text" placeholder="输入图形验证码" name="code" class="ide_code_input">
+    <div class="code-pic"><a id="a_changeCode"><img src="${image}" class="ide_code_image" id="codeImage"></a></div>
+  </div>` : "";
+  return password.replace("</form>", `<span id="errormsg">${message}</span>
+    <div id="password_login_content">${row}</div>
+    <div id="mobile_login_content" style="display:none"><input name="code"><img src="/cas/other"></div></form>`);
+}
+
+test("常规网页登录首次失败后出现图形验证码，换图后随新密码一次提交，错误后更新表单", async t => {
+  const file = await sessionPath(t);
+  const images: string[] = [];
+  const submissions: URLSearchParams[] = [];
+  const a = api(file, async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/cas/code") {
+      images.push(url.search);
+      return new Response(new Uint8Array([255,216,255,217]));
+    }
+    if (!init?.body) return new Response(passwordPage(""));
+    submissions.push(new URLSearchParams(String(init.body)));
+    if (submissions.length === 1) return new Response(passwordPage("请填写验证码","/cas/code"));
+    if (submissions.length === 2) return new Response(passwordPage("验证码有误","/cas/code?step=2").replace("step1","step2"));
+    return new Response(device);
+  });
+  assert.deepEqual(await a.status(start), {stage:"credentials"});
+  const required = await a.status(credentials,400);
+  assert.deepEqual(required,{stage:"credentials",webCaptcha:true,error:"请输入图形验证码。"});
+  assert.equal(submissions[0].has("code"),false);
+  assert.deepEqual(await a.status(),{stage:"credentials",webCaptcha:true});
+  assert.equal((await a.status({...credentials,password:"corrected"},400)).error,required.error);
+  assert.equal(submissions.length,1);
+  for (let i=0;i<2;i++) {
+    const response = await a.call("captcha");
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get("cache-control"),"no-store");
+    assert.equal(response.headers.get("content-type"),"image/jpeg");
+  }
+  const retry = await a.status({...credentials,password:"corrected",code:" bad "},400);
+  assert.deepEqual(retry,{stage:"credentials",webCaptcha:true,error:"验证码错误或已失效，请重新输入。"});
+  assert.equal(submissions[1].get("code"),"bad");
+  assert.equal(submissions[1].get("pl"),String("corrected".length));
+  assert.equal((await a.call("captcha")).status,200);
+  assert.deepEqual(images,["","","?step=2"]);
+  await assert.rejects(readFile(file),{code:"ENOENT"});
+  assert.deepEqual(await a.status({...credentials,password:"corrected",code:" Ok42 "}),{stage:"device"});
+  assert.equal(submissions[2].get("execution"),"step2");
+  assert.equal(submissions[2].get("code"),"Ok42");
+  assert.doesNotMatch(await readFile(file,"utf8"),/Ok42|corrected|\/cas\/code/);
+});
+
+test("常规网页登录验证码首次可见，图片加载失败不丢步骤，拒绝非学校来源", async t=>{
+  let loads=0;
+  const a=api(await sessionPath(t),async input=>{
+    if(new URL(String(input)).pathname==="/cas/mock-image"){
+      if(++loads===1)return new Response("unavailable",{status:503});
+      return new Response(new Uint8Array([137,80,78,71,13,10,26,10]));
+    }
+    return new Response(passwordPage("", "/cas/mock-image"));
+  });
+  assert.deepEqual(await a.status(start),{stage:"credentials",webCaptcha:true});
+  assert.equal((await a.call("captcha")).status,400);
+  assert.equal((await a.status()).webCaptcha,true);
+  assert.equal((await a.call("captcha")).headers.get("content-type"),"image/png");
+  const unclear=await a.status({...credentials,code:"sample"},400);
+  assert.equal(unclear.webCaptcha,true);
+  assert.match(unclear.error!,/学校未完成网页登录/);
+  const b=api(await sessionPath(t),async()=>new Response(passwordPage("", "https://example.invalid/code")));
+  assert.equal((await b.status(start,400)).stage,"idle");
+});
+
+test("常规网页登录只有学校明确说明密码错误才显示账密提示",async t=>{
+  for (const [message,expected] of [
+    ["用户名或密码错误","账号或密码有误，请重新输入。"],
+    ["登录验证已过期","验证已过期，请重新登录。"],
+    ["未识别的校方提示 private-example","学校未完成网页登录，请刷新后重试或改用 i大工同款登录。"],
+  ]) {
+    const a=api(await sessionPath(t),async (_,init)=>new Response(passwordPage(init?.body?message:"")));
+    await a.status(start);
+    assert.equal((await a.status(credentials,400)).error,expected);
+  }
 });
 
 test("图形验证码、短信冷却和重试、重启继续验证、设备确认", async t => {

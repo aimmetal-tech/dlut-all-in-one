@@ -173,6 +173,7 @@ export class LocalSession {
     }
     const { stage } = this.flow;
     const result: AuthStatus = { stage };
+    if (this.flow.stage === "credentials" && this.flow.captcha) result.webCaptcha = true;
     if (this.flow.stage === "sms") result.resendAt = this.flow.resendAt;
     return result;
   }
@@ -248,6 +249,7 @@ export class LocalSession {
 
   async captcha() {
     if (this.whistlePending) return this.whistlePending.refreshCaptcha();
+    if (this.flow.stage === "credentials") return this.cas.captcha(this.flow);
     if (this.flow.stage !== "sms") throw new AuthError("restart");
     const image = await this.cas.captcha(this.flow);
     await this.save(this.flow);
@@ -474,7 +476,11 @@ export class LocalSession {
     }
     let fields = new URLSearchParams(flow.fields);
     if (input.action === "credentials" && flow.stage === "credentials") {
+      const code = input.code?.trim();
+      if (flow.captcha && !code) throw new AuthError("webCaptchaRequired");
+      if (code && !flow.captcha) throw new AuthError("changed");
       fields = passwordFields(flow, input.username.trim(), input.password);
+      if (code) fields.set("code", code);
     } else if (input.action === "sms") {
       fields.set("PM1", input.code.trim());
     } else if (input.action === "device") {
@@ -487,7 +493,9 @@ export class LocalSession {
     }
     await this.save(next);
     if (next.stage === "credentials") {
-      throw new AuthError(flow.stage === "credentials" ? "credentials" : "restart");
+      if (flow.stage !== "credentials") throw new AuthError("restart");
+      const firstChallenge = next.captcha && !flow.captcha;
+      throw new AuthError(next.rejection ?? (firstChallenge ? "webCaptchaRequired" : "webRejected"));
     }
     if (next.stage === "sms" && flow.stage === "sms") throw new AuthError("sms");
     if (next.stage === "device" && flow.stage === "device") throw new AuthError("device");
