@@ -63,9 +63,9 @@ export async function extractFacts(notice: IndexedNotice, model: Model): Promise
   const {title,date,text,attachments}=notice;
   const input = await structured<{matters: Raw[]}>(model,`从公开通知拆出独立校园事项。不同事项分开，同事项多步骤放 actions。
 topic 是完整事项名称，尽量保留届次、学期。audience 只列硬性对象条件，保留年级、专业、校区、教学班、教师及排除词。
-courses 是适用课程代码或名称。actions 每项摘录完整行动要求，times 每项保留原始日期、钟点和年份，区分开始、截止、活动、原定；
+courses 是适用课程代码或名称。个人缴费和统一缴费等不同办理路径拆成独立行动，把每个路径的适用条件和时间放在相应行动中；只有对整个事项都生效的条件放在 audience。actions 每项摘录完整行动要求，times 每项保留原始日期、钟点和年份，区分开始、截止、活动、原定；
 区间保留两端，延期保留新旧表述，时间未定也摘录。evidence 必须包含支持判断的关键原句，含报名限制、主办方、地点、变更依据和原通知引用。
-除 category 和 kind 外均须逐字连续摘录，缺项用空数组。不推断附件内容。无可识别事项可返回空数组。`,
+除 category 和 kind 外均须逐字连续摘录，缺项用空数组。正文可含带文件名和位置的已解析公开附件，只提取实际可见的内容。无可识别事项可返回空数组。`,
     {title,date,text,attachments:attachments.map(a=>a.name)},"notice_facts",{
       matters:list({topic:string,category:{type:"string",enum:categories},audience:strings,courses:strings,
         actions:list({text:string,times:list({kind:{type:"string",enum:["开始","截止","活动","原定"]},raw:string})}),evidence:strings}),

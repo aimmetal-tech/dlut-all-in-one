@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import type { Database } from "../database.ts";
 import { matchesSource, type Filter, type Notice } from "./feed.ts";
 
 export const normalize = (s: string) => s.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
@@ -6,6 +6,7 @@ export const normalize = (s: string) => s.normalize("NFKC").toLowerCase().replac
 type Ranks = { relevance?: number; latest?: number; expansion?: number; semantic?: number };
 export type NoticeHit = Notice & {
   key: string;
+  version?: number;
   snippet: string;
   matchedTerms: string[];
   ranks: Ranks;
@@ -27,7 +28,7 @@ export type Search = {
   scope?: { strict: boolean; matches: (title: string) => boolean };
   accepts?: (notice: Notice & { key: string }, compact: string, spaced: string) => boolean;
 };
-type Row = Notice & { key: string; text: string; attachments: string };
+type Row = Notice & { key: string; text: string; attachments: {name:string}[] };
 
 const aliases = {
   考试周: ["期末考试", "考试安排", "校内本科考试"],
@@ -36,9 +37,6 @@ const aliases = {
   形策: ["形势与政策"],
   补退选: ["补选", "退选"],
 };
-
-// 每个 Unicode 字符对应一个十六进制位置词。标点也参与短语匹配，输入不能成为 MATCH 语法。
-const tokens = (s: string) => Array.from(s, c => c.codePointAt(0)!.toString(16)).join(" ");
 
 function parts(word: string) {
   const pairs = new Set<string>();
@@ -88,109 +86,88 @@ function snippet(text: string, terms: string[]) {
 }
 
 function document({ text, attachments, ...notice }: Row) {
-  const files = (JSON.parse(attachments) as { name: string }[]).map(f => f.name);
+  const files = attachments.map(f => f.name);
   const heading = normalize(notice.title), body = normalize(text), names = files.map(normalize).join("\n");
   const spaced = [notice.title, text, ...files].map(field => field.normalize("NFKC").toLowerCase()
     .replace(/\s+/g, " ").replace(/(?<![a-z0-9]) | (?![a-z0-9])/g, "")).join("\n");
   return { notice, heading, body, names, compact: [heading, body, names].join("\n"), spaced, excerpt: [text, ...files].join("\n") };
 }
 
-// 浏览按日期索引逐条取，编号追问直接走主键。过滤通过十篇后停止读取。
-export function browse(db: DatabaseSync, { key, source, from, to, scope, accepts }: Search) {
-  const conditions: string[] = [], values: string[] = [];
-  if (key) { conditions.push("key=?"); values.push(key); }
-  if (source && source !== "software") { conditions.push("source=?"); values.push(source); }
-  if (from) { conditions.push("date>=?"); values.push(from); }
-  if (to) { conditions.push("date<=?"); values.push(to); }
-  const where = conditions.length ? "WHERE " + conditions.join(" AND ") : "";
-  const rows = db.prepare(`SELECT key, source, title, date, url, text, attachments FROM notices
-    ${where} ORDER BY date DESC, key DESC`).iterate(...values);
-  const hits: NoticeHit[] = [];
-  for (const row of rows as Iterable<Row>) {
-    if (source && !matchesSource(row.source, source)) continue;
-    if (scope?.strict && !scope.matches(row.title)) continue;
-    const { notice, compact, spaced, excerpt } = document(row);
-    if (accepts && !accepts(notice, compact, spaced)) continue;
-    const rank = hits.length + 1;
-    hits.push({ ...notice, snippet: snippet(excerpt, []), matchedTerms: [], bm25: null, matchType: "latest",
-      ranks: rank <= 5 ? { relevance: rank, latest: rank } : { relevance: rank } });
-    if (rank === 10) break;
-  }
-  if (scope && !scope.strict) hits.sort((a, b) => Number(scope.matches(b.title)) - Number(scope.matches(a.title)));
-  return hits;
+
+// 倒排索引仅缩小候选。完整短语、标识符边界和字段权重由下方复核。
+export function termsFor(text:string) {
+  const chars=Array.from(normalize(text));
+  const terms=new Set(chars);
+  for(let i=1;i<chars.length;i++) terms.add(chars[i-1]+chars[i]);
+  return [...terms];
 }
 
-export class NoticeSearch {
-  private db = new DatabaseSync(":memory:");
-  private docs = new Map<number, Omit<ReturnType<typeof document>, "body" | "names">>();
-  private ids = new Map<string, number>();
-  private next = 1;
-  readonly stats;
+export function probes(phrases:Iterable<string>) {
+  return [...new Set(Array.from(phrases,p=>Array.from(normalize(p)).slice(0,2).join("")).filter(Boolean))];
+}
 
-  constructor(source: DatabaseSync) {
-    const start = performance.now();
-    this.db.exec("CREATE VIRTUAL TABLE corpus USING fts5(heading, files, body)");
-    this.update(source);
-    const size = this.db.prepare("SELECT page_count * page_size AS bytes FROM pragma_page_count(), pragma_page_size()").get()!;
-    this.stats = { buildMs: performance.now() - start, sqliteBytes: Number(size.bytes), updated: 0 };
-  }
-
-  update(source: DatabaseSync, keys?: string[]) {
-    const rows = source.prepare(`SELECT key, source, title, date, url, text, attachments FROM notices
-      ${keys ? "WHERE key IN (SELECT value FROM json_each(?))" : ""}`)
-      .iterate(...(keys ? [JSON.stringify(keys)] : [])) as Iterable<Row>;
-    const insert = this.db.prepare("INSERT INTO corpus(rowid, heading, files, body) VALUES (?, ?, ?, ?)");
-    const remove = this.db.prepare("DELETE FROM corpus WHERE rowid=?");
-    const deleted = new Set(keys);
-    this.db.exec("BEGIN");
-    for (const key of deleted) {
-      const id = this.ids.get(key);
-      if (id !== undefined) {
-        remove.run(id);
-        this.docs.delete(id);
-      }
-    }
-    for (const row of rows) {
-      const id = this.ids.get(row.key) ?? this.next++;
-      const { heading, names, body, ...doc } = document(row);
-      insert.run(id, tokens(heading), tokens(names), tokens(body));
-      this.ids.set(row.key, id);
-      this.docs.set(id, { ...doc, heading });
-      deleted.delete(row.key);
-    }
-    for (const key of deleted) this.ids.delete(key);
-    this.db.exec("COMMIT");
-    if (keys) this.stats.updated += keys.length;
-  }
-
-  close() { this.db.close(); }
-
-  search({ terms, source, from, to, scope, accepts }: Search): NoticeHit[] {
+export async function search(db:Database, input: Search, signal?: AbortSignal):Promise<NoticeHit[]> {
+    const {terms,source,from,to,scope,accepts,key}=input;
+    signal?.throwIfAborted();
     const words = [...new Set(terms.map(normalize).filter(Boolean))];
     const queries = words.map(parts);
     const aliasesUsed = [...new Set(words.flatMap(word => Object.entries(aliases).flatMap(([term, variants]) =>
       word.includes(term) ? variants.map(variant => word.replace(term, variant)) : [])))];
     const phrases = new Set(queries.flatMap(({ word, pairs, ids }) => [word, ...pairs, ...ids]));
     const checks = new Map([...phrases, ...aliasesUsed].map(p => [p, literal(p)]));
-    const match = [...phrases].map(p => `"${tokens(p)}"`).join(" OR ");
-    const rows = this.db.prepare("SELECT rowid, bm25(corpus, 5.0, 2.0, 1.0) AS score FROM corpus WHERE corpus MATCH ?")
-      .all(match) as { rowid: number; score: number | null }[];
-
-    // 别名只扩大候选集，不能改变原始查询的 BM25 分数。
-    if (aliasesUsed.length) {
-      const ids = new Set(rows.map(r => r.rowid));
-      const aliases = aliasesUsed.map(p => `"${tokens(p)}"`).join(" OR ");
-      for (const row of this.db.prepare("SELECT rowid FROM corpus WHERE corpus MATCH ?").iterate(aliases)) {
-        const rowid = Number(row.rowid);
-        if (!ids.has(rowid)) rows.push({ rowid, score: null });
+    const seeds=probes(checks.keys());
+    const filtered=seeds.length && !key;
+    const rows=await db.all<Row & { supplement:string|null }>(`
+      SELECT n.key,n.title,n.source,n.date,n.url,n.text,n.attachments,n.version,
+        (SELECT string_agg(p.location||' '||p.body, E'\\n' ORDER BY p.position) FROM passages p
+          WHERE p.key=n.key AND p.version=n.version AND p.part<>'body' AND p.terms && $1::text[]) AS supplement
+      FROM notices n WHERE ($2::text IS NULL OR n.key=$2)
+        AND ($3::text IS NULL OR n.source=$3 OR ($3='software' AND n.source LIKE 'ss-%'))
+        AND n.date BETWEEN $4 AND $5
+        ${filtered?"AND (n.terms && $1::text[] OR (n.key,n.version) IN (SELECT key,version FROM passages WHERE part<>'body' AND terms && $1::text[]))":""}
+      ORDER BY n.date DESC,n.key DESC`,seeds,key??null,source??null,from??"",to??"9999-12-31");
+    signal?.throwIfAborted();
+    const docs=rows.map(({supplement,...row})=>document({...row,text:supplement?row.text+"\n"+supplement:row.text}));
+    if(!filtered){
+      const hits:NoticeHit[]=[];
+      for(const {notice,compact,spaced,excerpt} of docs){
+        if(source&&!matchesSource(notice.source,source) || scope?.strict&&!scope.matches(notice.title) || accepts&&!accepts(notice,compact,spaced))continue;
+        const rank=hits.length+1;
+        hits.push({...notice,snippet:snippet(excerpt,[]),matchedTerms:[],bm25:null,matchType:"latest",
+          ranks:rank<=5?{relevance:rank,latest:rank}:{relevance:rank}});
+        if(hits.length===10) break;
       }
+      if(scope&&!scope.strict)hits.sort((a,b)=>Number(scope.matches(b.title))-Number(scope.matches(a.title)));
+      return hits;
     }
+    const stats=await db.get("SELECT count(*) AS total, coalesce(avg(size),1)::float AS average FROM notices");
+    const frequencies=new Map<string,number>();
+    const entries=docs.map(doc=>{
+      const counts=new Map<string,number>();
+      for(const phrase of phrases) {
+        const count=5*(doc.heading.split(phrase).length-1)+2*(doc.names.split(phrase).length-1)+doc.body.split(phrase).length-1;
+        if(count>0){
+          counts.set(phrase,count);
+          frequencies.set(phrase,(frequencies.get(phrase)??0)+1);
+        }
+      }
+      return {doc,counts};
+    });
+    const ranked=entries.map(({doc,counts})=>{
+      let value=0;
+      for(const [phrase,tf] of counts){
+        const df=frequencies.get(phrase)!;
+        const idf=Math.max(1e-6,Math.log((Math.max(df,stats!.total)-df+0.5)/(df+0.5)));
+        value-=idf*tf*2.2/(tf+1.2*(0.25+0.75*doc.compact.length/Math.max(stats!.average,1)));
+      }
+      return {doc,score:counts.size?value:null};
+    });
     type Candidate = Pick<NoticeHit, "matchType" | "matchedTerms" | "bm25" | "ranks"> & {
       notice: Notice & { key: string }; excerpt: string; other: number; count: number; titles: number;
     };
     const candidates: Candidate[] = [];
-    for (const { rowid, score } of rows) {
-      const { notice, heading, compact, spaced, excerpt } = this.docs.get(rowid)!;
+    for (const { doc, score } of ranked) {
+      const { notice, heading, compact, spaced, excerpt } = doc;
       if ((source && !matchesSource(notice.source, source)) || (from && notice.date < from) || (to && notice.date > to)) continue;
       if (accepts && !accepts(notice, compact, spaced)) continue;
       const other = scope && !scope.matches(notice.title) ? 1 : 0;
@@ -215,7 +192,7 @@ export class NoticeSearch {
         count: aliases.length, titles: aliases.filter(a => heading.includes(a)).length });
     }
 
-    // 增量更新后 rowid 与发布日期无关。先恢复 SQLite 的日期、编号倒序。
+    // 各路候选在相关性相同时按日期和编号倒序。
     candidates.sort(({ notice: a }, { notice: b }) => {
       if (a.date !== b.date) return a.date > b.date ? -1 : 1;
       return a.key > b.key ? -1 : a.key < b.key ? 1 : 0;
@@ -241,4 +218,3 @@ export class NoticeSearch {
       .map(({ notice, matchedTerms, ranks, matchType, bm25, excerpt }) =>
         ({ ...notice, matchedTerms, ranks, matchType, bm25, snippet: snippet(excerpt, matchedTerms) }));
   }
-}

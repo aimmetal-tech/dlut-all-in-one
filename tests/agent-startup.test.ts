@@ -1,3 +1,4 @@
+import { testDatabase } from "./postgres.ts";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,8 +16,9 @@ test("跳过启动钩子时，直接提问也会补启动一次同步，等正�
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
     assert.ok(!url.startsWith("https://api.siliconflow.cn/"));
     if (url.startsWith("https://model.invalid/")) {
-      requests++;
       const body = JSON.parse(String(init?.body));
+      if(body.tools?.[0]?.name==="wiki_rules")return Response.json({content:[{type:"tool_use",name:"wiki_rules",id:"wiki",input:{rules:[]}}],stop_reason:"tool_use"});
+      requests++;
       assert.equal(body.tools, undefined);
       const { sources } = JSON.parse(body.messages[0].content[0].text);
       const article = sources.find((s: { source: string }) => s.source === "courses");
@@ -44,22 +46,18 @@ test("跳过启动钩子时，直接提问也会补启动一次同步，等正�
       <span class="l_text_22">2026年7月13日</span></div>`);
   });
   // 首次导入时让数据目录和通知读取器都绑定到本测试。
+  await testDatabase(t);
   const { handleChat } = await import("../src/lib/agent/http.ts");
   const { siteStore } = await import("../src/lib/site/store.ts");
   const { noticeIndex } = await import("../src/lib/notices/index.ts");
   const { siteCookie } = await import("../src/lib/site/http.ts");
-  const { conversationStore } = await import("../src/lib/agent/conversation.ts");
   const { startNoticeSync } = await import("../src/lib/notices/sync.ts");
   const store = siteStore();
   t.after(async () => {
-    store.close();
-    conversationStore().close();
-    (await import("../src/lib/agent/proactive/store.ts")).pushStore().db.close();
-    await (await import("../src/lib/agent/worker-client.ts")).searchWorker().close();
-    noticeIndex().close();
+
     await rm(directory, { recursive: true, force: true });
   });
-  const token = await store.register("student", "fixture-password", store.issue(null));
+  const token = await store.register("student", "fixture-password", await store.issue(null));
   const host = "127.0.0.1:3000", origin = "http://" + host;
   const res = await handleChat(new Request(origin + "/api/agent/chat", {
     method: "POST", headers: { host, origin, "content-type": "application/json", cookie: siteCookie(host) + "=" + token },
@@ -72,6 +70,6 @@ test("跳过启动钩子时，直接提问也会补启动一次同步，等正�
   startNoticeSync();
   assert.equal(pages, 8);
   assert.equal(articles, 8);
-  assert.deepEqual(noticeIndex().status(), { partial: false, stale: false });
-  assert.equal(noticeIndex().search({ terms: ["竞赛报名"], source: "software" }).length, 6);
+  assert.deepEqual(await noticeIndex().status(), { partial: false, stale: false });
+  assert.equal((await noticeIndex().search({ terms: ["竞赛报名"], source: "software" })).length, 6);
 });

@@ -13,6 +13,7 @@ previous=$app-previous
 repo=aimmetal-tech/dlut-all-in-one
 trusted_root=/etc/dlut-deploy/trusted-root.jsonl
 agent_env=/etc/dlut-deploy/agent.env
+database_env=/etc/dlut-deploy/database.env
 env_args=()
 work=
 candidate=
@@ -47,6 +48,10 @@ preflight() {
   [[ ! -w /var/run/docker.sock ]] || fail "deploy 可以操作系统 Docker，拒绝继续"
   [[ -S $XDG_RUNTIME_DIR/docker.sock && -O $XDG_RUNTIME_DIR/docker.sock ]] || fail "未找到本人的 Rootless Docker 套接字"
   [[ -s $trusted_root && ! -w $trusted_root ]] || fail "缺少管理员维护的可信根"
+  [[ -f $database_env && ! -L $database_env && -r $database_env && $(stat -c %u:%a "$database_env") =~ ^0:[46]40$ ]] ||
+    fail "需要管理员配置 database.env，权限为 0640 或 0440"
+  awk '/^DATABASE_URL=postgresql:\/\/[^[:space:]]+$/ {n++; next} {bad=1} END {exit (n!=1 || bad)}' "$database_env" ||
+    fail "database.env 只能有一行 DATABASE_URL"
   check_agent_env
   local tool platform security
   for tool in docker gh systemctl loginctl flock ss curl timeout; do
@@ -62,6 +67,7 @@ preflight() {
     linux/amd64|linux/arm64) ;;
     *) fail "不支持的服务器架构" ;;
   esac
+  docker network inspect "${app}_default" >/dev/null || fail "请先启动 PostgreSQL 容器"
   local containers name owner listeners
   containers=$(docker container ls --all --format '{{.Names}}')
   for name in "$app" "$previous"; do
@@ -148,7 +154,8 @@ release() {
   candidate=$(docker create --label "dlut.service=$app" --restart=unless-stopped \
     --publish 127.0.0.1:3000:3000 --user node --cap-drop=ALL \
     --security-opt=no-new-privileges --mount "type=volume,src=$app-data,dst=/home/node/.local/share/DLUT-DevZone-AIO" \
-    "${env_args[@]}" "$image")
+    --mount "type=volume,src=$app-files,dst=/files" --network "${app}_default" \
+    --env-file "$database_env" "${env_args[@]}" "$image")
   if grep -Fxq "$app" <<<"$containers"; then
     if grep -Fxq "$previous" <<<"$containers"; then
       retired_image=$(docker container inspect -f '{{.Config.Image}}' "$previous")

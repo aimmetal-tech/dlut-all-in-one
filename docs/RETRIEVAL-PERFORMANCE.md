@@ -1,35 +1,19 @@
-# 通知检索性能基线
+# 通知检索性能评测
 
-2026-12-14 的 Baseline V1 固定为 `78977b31facebaa4aa4df120b00e401e8ee9adeb`。本机 Windows、Ryzen 7 8845H、Node 24.22.1。1,048 篇公开通知，2,424 个 1024 维 Float32 分片，编码版本 `siliconflow:BAAI/bge-m3:dense:1024:v1`。按日期和键倒序导出的文档 SHA-256 为 `f40a5a26637265ffa03f9fda6532ac186515192d916704cc9c41f82abac00be6`。按键及分片序号升序累加分片哈希、向量原始字节的 SHA-256 为 `bffaa50a180dc0947b5e553acc51fa39f914ea233eb6175582263a406587c988`。
+## 本机 PostgreSQL 复测
 
-## 本机复测
-
-从项目根目录运行。首次备份必须具备原始公开库，后续只校验已有副本。基线固定在本机数据目录的 `benchmarks/baseline-v1/`，不含账号、会话或密钥。每个子进程使用独立的可丢弃副本。当前脚本从 Git 对象加载 V2（`2f02e14`），与工作区 V3 对照。V1 仅作为公开样本名称和历史记录保留。为问答固定北京时间 2026-12-14 14:30，保留真实超时与计时。
+先完成本机公开库和向量构建。固定样本位于数据目录下的 benchmarks/postgres-v1/public.json，已有文件时不会覆盖。回放脚本只使用独立临时 schema。不要在生产服务器运行。
 
 ```sh
-node scripts/benchmark-samples.mjs
-node scripts/benchmark-retrieval.mjs baseline
-node scripts/benchmark-retrieval.mjs compare
-pnpm build
-node scripts/benchmark-retrieval.mjs smoke
+node --env-file=.env.local scripts/benchmark-samples.mjs
+node --env-file=.env.local scripts/benchmark-retrieval.mjs baseline
+node --env-file=.env.local scripts/benchmark-retrieval.mjs compare
+node --env-file=.env.local scripts/benchmark-retrieval.mjs smoke
 ```
 
-`baseline` 或 `candidate` 单跑一版。`compare` 按 1、3、5 倍逐组轮换先后顺序。扩容只复制公开数据，更新唯一键和分片哈希，沿用对应向量。单进程预热后循环 100 次，扩容组各 21 次。使用同一篇公开文档的首段向量对照精确扫描与 HNSW，BM25 循环使用前 21 个固定检索词。另按 1、2、4 个任务同时提交，各 5 批。V2 保留原有强制重建检查，V3 核验单篇更新。smoke 在生产构建上以临时账号访问真实聊天路由，固定模拟两类模型响应，要求关键词未命中时能从向量检索获得引用，并检查同一 Worker 的 HNSW 路径。
+baseline 测量关键词耗时。compare 使用快照中的文档向量作为固定探针，只测量混合检索耗时。smoke 用模拟模型验证首题引用。生产 HTTP 路由另由 tests/image.sh 和 pnpm test 验证。
 
-以下命令调用真实模型，产生费用。rank 仅使用向量模型，其他选项需要 deepseek-flash 和独立的向量密钥。查询向量只通过内存传递。
-
-```sh
-node --env-file-if-exists=.env.local scripts/benchmark-retrieval.mjs rank
-node --env-file-if-exists=.env.local scripts/benchmark-retrieval.mjs answers
-node --env-file-if-exists=.env.local scripts/benchmark-retrieval.mjs answers --reverse
-node --env-file-if-exists=.env.local scripts/benchmark-retrieval.mjs http
-pnpm build
-node --env-file-if-exists=.env.local scripts/benchmark-retrieval.mjs next
-```
-
-rank 对 46 道非追问有据题和 18 道学院题使用同一批查询向量，逐题比对候选编号、排序、命中片段和送入生成的引用证据摘要。answers 使用固定 60 题，每批两题，记录找齐全部标注组的题数及最终判分。http 在回环端口对真实 handleChat 发起 30 次串行请求，每组取前 15 题交替，使用临时账号，含鉴权、持久化及流式传输，排除 Next.js 和学校后台同步。P50 取中位数，P95 取升序第 ceil(0.95 × n) 项。
-
-answers --reverse 交换两版运行顺序。按题号比对 inputDigest 可核查实际送入对话模型的输入是否一致。encodingMs 包含查询编码请求及等待主线程处理响应的时间，与关键词检索重叠。next 使用刚构建的工作区生产应用，在测试子进程中停用学校同步。对 1× 临时库串行回放 30 题，5× 仅回放前 6 题观察容量和进程峰值，重复的合成通知不用于质量判断。
+rank 需要独立向量密钥，使用真实问题编码并按证据组输出排名。真实问答回放使用 scripts/evaluate-answers.mjs --compare。旧版的进程、内存图和扩容压测结果只作历史参考，以下耗时不代表当前 PostgreSQL 的表现。
 
 ## V3 对照结果（2026-12-14）
 

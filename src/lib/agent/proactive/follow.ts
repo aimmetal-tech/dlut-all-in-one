@@ -28,25 +28,25 @@ function describe(f:Follow) {
 }
 
 export async function manageFollow(storage:PushStore|(()=>PushStore),user:string,channel:"web"|"qq",
-  question:string,model:Model,token:string,active:()=>boolean,now=Date.now()) {
+  question:string,model:Model,token:string,active:()=>boolean|Promise<boolean>,now=Date.now()) {
   const q=question.trim().replace(/[。！!？?]$/,"");
   const store=typeof storage==="function"?storage():storage;
   const {db}=store;
-  const previous=db.prepare("SELECT response FROM commands WHERE user=? AND token=?");
-  const existing=previous.get(user,token);
+  const previous=async ()=>await db.get(`SELECT response FROM commands WHERE "user"=$1 AND token=$2`, user, token);
+  const existing=await previous();
   if (existing) return String(existing.response);
-  const pendingRow=db.prepare("SELECT * FROM proposals WHERE user=? AND channel=? AND expires>?").get(user,channel,now);
+  const pendingRow=await db.get(`SELECT * FROM proposals WHERE "user"=$1 AND channel=$2 AND expires>$3`, user, channel, now);
   const pending:Pending=pendingRow ? JSON.parse(String(pendingRow.change)) : {};
-  const items=store.follows(user,now,true).filter(f=>f.status!=="finished");
+  const items=(await store.follows(user,now,true)).filter(f=>f.status!=="finished");
   const list=()=>items.map((f,i)=>(i+1)+". "+describe(f)).join("\n") || "暂无关注事项。";
   const confirm=control.test(q);
   if (listing.test(q)) return list();
   if (!confirm && !intent.test(q) && !pending.ask) return;
   if (!confirm && !pending.ask && /不会参加|未报名|没有报名|还没报名|是否已报名|已报名吗/.test(q)) return;
   if (!confirm && !pending.ask && /(?:怎么|如何|可以吗|什么是|能不能).*(?:关注|订阅|提醒)|(?:报名了吗|参加吗|会参加吗|提醒过吗)$/.test(q)) return;
-  const agenda=db.prepare(`SELECT m.id,m.version,json_extract(m.facts,'$.topic') topic FROM impacts i
-    JOIN matters m ON m.id=i.matter WHERE i.user=? AND i.state='open' AND m.state='open'
-    ORDER BY i.created DESC LIMIT 30`).all(user);
+  const agenda=await db.all(`SELECT m.id,m.version,(m.facts::jsonb->>'topic') topic FROM impacts i
+    JOIN matters m ON m.id=i.matter WHERE i."user"=$1 AND i.state='open' AND m.state='open'
+    ORDER BY i.created DESC LIMIT 30`, user);
   let cmd:Command|undefined;
   if (!confirm) {
     try {
@@ -67,33 +67,32 @@ qq 默认 true。仅本人明确开启夜间紧急例外才允许 urgent=true。
     } catch {
       return "暂时无法识别关注要求，未修改任何记录。";
     }
-    if (!active()) return;
+    if (!await active()) return;
     if (cmd.op==="none") return;
     if (typeof cmd.clarification!=="string" || !Number.isSafeInteger(cmd.target)) return "未能核对关注要求，请重新说明。";
     if (cmd.op==="query") return list();
   }
-  return store.transaction(()=>{
-    const prior=previous.get(user,token);
+  return await store.transaction(async ()=>{
+    await db.run("SELECT pg_advisory_xact_lock(hashtext($1))",user);
+    const prior=await previous();
     if (prior) return String(prior.response);
-    const save=(p:Pending)=>db.prepare("INSERT OR REPLACE INTO proposals VALUES(?,?,?,?)")
-      .run(user,channel,JSON.stringify(p),now+300000);
-    const answer=(response:string)=>{
-      db.prepare("INSERT INTO commands VALUES(?,?,?)").run(user,token,response);
+    const save=async (p:Pending)=>await db.run(`INSERT INTO proposals VALUES($1,$2,$3,$4) ON CONFLICT ("user",channel) DO UPDATE SET change=excluded.change,expires=excluded.expires`, user, channel, JSON.stringify(p), now+300000);
+    const answer=async (response:string)=>{
+      await db.run(`INSERT INTO commands VALUES($1,$2,$3)`, user, token, response);
       return response;
     };
-    const current=db.prepare("DELETE FROM proposals WHERE user=? AND channel=? RETURNING change,expires").get(user,channel);
+    const current=await db.get(`DELETE FROM proposals WHERE "user"=$1 AND channel=$2 RETURNING change,expires`, user, channel);
     if (confirm) {
       if (!current || current.change!==pendingRow?.change || Number(current.expires)<=now) return answer("没有有效的待确认操作。");
       if (/取消|算了/.test(q) && !q.startsWith("确认")) return answer("已放弃本次操作。");
       if (q.startsWith("撤销")) {
         if (!pending.undo) return answer("没有可以撤销的关注操作。");
         const {before,after}=pending.undo;
-        const all=store.follows(user,now,true);
+        const all=await store.follows(user,now,true);
         if (after && !all.some(f=>f.id===after.id && f.revision===after.revision && f.status===after.status) ||
             !after && all.some(f=>f.text===before?.text)) return answer("关注已变化，请重新查看。");
-        if (!store.change(user,after?.id??"",before,now,before?.source)) return answer("关注已变化，请重新查看。");
-        if (before) db.prepare("UPDATE follows SET status=?,locked=?,created=? WHERE user=? AND text=?")
-          .run(before.status,before.locked,before.created,user,before.text);
+        if (!await store.change(user,after?.id??"",before,now,before?.source)) return answer("关注已变化，请重新查看。");
+        if (before) await db.run(`UPDATE follows SET status=$1,locked=$2,created=$3 WHERE "user"=$4 AND text=$5`, before.status, before.locked, before.created, user, before.text);
         return answer("已撤销上一次关注操作。");
       }
       if (!pending.command) return answer("没有待确认的关注操作。");
@@ -103,8 +102,8 @@ qq 默认 true。仅本人明确开启夜间紧急例外才允许 urgent=true。
       cmd=pending.command;
     }
     if (!cmd) return;
-    const ask=(text:string)=>{
-      save({ask:((pending.ask??"")+" "+q).slice(-1000)});
+    const ask=async (text:string)=>{
+      await save({ask:((pending.ask??"")+" "+q).slice(-1000)});
       return answer(text);
     };
     if (cmd.op==="ask") return ask(cmd.clarification||"想关注哪件事？");
@@ -113,7 +112,7 @@ qq 默认 true。仅本人明确开启夜间紧急例外才允许 urgent=true。
       if (!row || cmd.confidence!=="high" || !/已(?:经)?报(?:了)?名|报名成功|会参加|确定参加/.test(q)) {
         return ask("请说明已经报名或确定参加的事项名称。");
       }
-      return answer(dispose(store,user,String(row.id),Number(row.version),"会参加","",now)
+      return answer(await dispose(store,user,String(row.id),Number(row.version),"会参加","",now)
         ? "已加入日程「"+row.topic+"」。" : "事项已变化，请重新查看。");
     }
     if (!["add","edit","pause","resume","remove"].includes(cmd.op)) return answer("未识别到明确的关注要求。");
@@ -126,20 +125,24 @@ qq 默认 true。仅本人明确开启夜间紧急例外才允许 urgent=true。
     const before=cmd.op==="add" ? items.find(f=>f.text===interest.text) : selected;
     if (cmd.op!=="add" && !before) return ask("请指定关注名称或编号。\n"+list());
     if (confirm && (before?.id!==pending.id || before?.revision!==pending.revision)) return answer("关注列表已变化，请重新查看。");
-    if (before && !store.follows(user,now,true).some(f=>JSON.stringify(f)===JSON.stringify(before))) return answer("关注已变化，请重试。");
+    if (before && !(await store.follows(user,now,true)).some(f=>JSON.stringify(f)===JSON.stringify(before))) return answer("关注已变化，请重试。");
+    if(add && !confirm) {
+      interest.instant=/即时|立刻|马上|一出|第一时间|立即/.test(q) || (before?.instant && !/改为汇总|取消即时/.test(q));
+      interest.eligibleOnly=/(?:仅|只).{0,12}符合|符合.{0,8}才/.test(q) || (before?.eligibleOnly && !/不论|无论/.test(q));
+    }
     if (add && interest.urgent && !before?.urgent && !confirm && !/夜间|半夜|安静时段|紧急例外/.test(q)) interest.urgent=false;
     if (!confirm && (cmd.confidence!=="high" || (cmd.op==="add" && before) ||
         /如果我|假如|比如|举例|能否介绍/.test(q))) {
       if (cmd.clarification) return ask(cmd.clarification);
-      save({command:cmd,id:before?.id,revision:before?.revision});
+      await save({command:cmd,id:before?.id,revision:before?.revision});
       const label=add ? describe({...defaults,...interest,status:"active"} as Follow) : before!.text;
       const verb={add:"关注",edit:"修改",remove:"取消关注",pause:"暂停",resume:"恢复",attend:"参加",none:"",ask:"",query:""}[cmd.op];
       return answer("请核对"+verb+"「"+label+"」，5 分钟内回复确认或取消。");
     }
-    if (cmd.op==="pause" || cmd.op==="resume") store.pause(user,before!.id,cmd.op==="pause",now);
-    else if (!store.change(user,before?.id??"",add?interest:undefined,now)) return answer("关注已变化，请重新查看。");
-    const after=store.follows(user,now,true).find(f=>before ? f.id===before.id : f.text===interest.text);
-    save({undo:{before,after}});
+    if (cmd.op==="pause" || cmd.op==="resume") await store.pause(user,before!.id,cmd.op==="pause",now);
+    else if (!await store.change(user,before?.id??"",add?interest:undefined,now)) return answer("关注已变化，请重新查看。");
+    const after=(await store.follows(user,now,true)).find(f=>before ? f.id===before.id : f.text===interest.text);
+    await save({undo:{before,after}});
     if (cmd.op==="remove") return answer("已取消关注「"+before!.text+"」。可回复撤销。");
     const verb=cmd.op==="pause"?"已暂停":cmd.op==="resume"?"已恢复":cmd.op==="edit"?"已调整":"已关注";
     return answer(verb+"「"+describe(after!)+"」。可回复撤销。");

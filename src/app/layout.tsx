@@ -16,7 +16,7 @@ export default async function Layout({ children }: { children: React.ReactNode }
   const dark = jar.get("dlut-theme")?.value === "dark";
   const host = (await headers()).get("host");
   const token = host && jar.get(siteCookie(host))?.value;
-  const user = token && siteStore().user(token);
+  const user = token && await siteStore().user(token);
   return (
     <html lang="zh-CN" theme-mode={dark ? "dark" : "light"}>
       <body data-site-user={user ? user.id : undefined}>

@@ -3,7 +3,10 @@ import { isSoftware, noticeRef } from "./feed.ts";
 import { noticeIndex, pollInterval, type NoticeIndex } from "./index.ts";
 import { getFeeds, getNoticeArchive } from "./server.ts";
 import { bgeM3 } from "./embedding.ts";
-import { searchWorker } from "../agent/worker-client.ts";
+import { compileWiki } from "../agent/wiki.ts";
+import { archiveFiles } from "./archive.ts";
+import { drain, type Job } from "./jobs.ts";
+import { syncVectors } from "./vectors.ts";
 import { createModel, modelConfig } from "../agent/model.ts";
 import { processEvents } from "../agent/proactive/delivery.ts";
 import { pushStore } from "../agent/proactive/store.ts";
@@ -16,7 +19,7 @@ function plainText(node: NoticeNode): string {
   return text;
 }
 
-export function createNoticeSync(index: NoticeIndex, readers = { getFeeds, getNoticeArchive, getArticle }) {
+export function createNoticeSync(index: NoticeIndex, readers = { getFeeds, getNoticeArchive, getArticle }, changed?:()=>void) {
   let checking: Promise<Set<string>> | undefined;
   let archiving: Promise<void> | undefined;
   let filling: Promise<[void, void]> | undefined;
@@ -32,13 +35,14 @@ export function createNoticeSync(index: NoticeIndex, readers = { getFeeds, getNo
       try {
         const article = await readers.getArticle(ref).catch(() => null);
         if (!article || article.stale) {
-          index.markStale(key);
+          await index.markStale(key);
           continue;
         }
         const text = article.body.map(plainText).join("").replace(/[ \t]*\n+/g, "\n").trim();
         // 软件学院会在列表中截短长标题，正文页保留全名。
-        index.save(key, text, article.attachments.map(({ id, name }) => ({ id, name })),
+        await index.save(key, text, article.attachments,
           isSoftware(ref.source) ? article.title : undefined);
+        changed?.();
       } finally {
         active.delete(key);
       }
@@ -46,7 +50,7 @@ export function createNoticeSync(index: NoticeIndex, readers = { getFeeds, getNo
   }
 
   function fill(keys: string[]) {
-    queue = keys.filter(key => !active.has(key));
+    queue = [...new Set([...keys,...queue])].filter(key => !active.has(key));
     return filling ??= Promise.all([worker(), worker()]).finally(() => { filling = undefined; });
   }
 
@@ -54,22 +58,24 @@ export function createNoticeSync(index: NoticeIndex, readers = { getFeeds, getNo
     // 首屏正文和历史翻页并行，首页失败的正文留到下一轮重试。
     const [feeds] = await Promise.all([
       readers.getNoticeArchive(),
-      fill(index.pending().filter(key => latest.has(key))),
+      fill((await index.pending()).filter(key => latest.has(key))),
     ]);
-    index.merge(feeds, true);
-    await fill(index.pending().filter(key => !latest.has(key)));
+    await index.merge(feeds, true);
+    await fill((await index.pending()).filter(key => !latest.has(key)));
   }
 
   return async function sync(afterCheck?: () => void) {
     checking ??= readers.getFeeds().then(feeds => index.merge(feeds, false))
       .finally(() => { checking = undefined; });
     const latest = await checking.finally(afterCheck);
-    if (index.archiveDue()) {
+    changed?.();
+    if (await index.archiveDue()) {
       archiving ??= archive(latest).finally(() => { archiving = undefined; });
+      if (filling) await fill((await index.pending()).filter(key=>latest.has(key)));
       await archiving;
     } else {
       // 长时间回填期间仍按时检查首页，新公告排到未开始读取的旧公告之前。
-      await fill(index.pending());
+      await fill(await index.pending());
     }
   };
 }
@@ -79,6 +85,8 @@ const local = globalThis as typeof globalThis & {
   dlutNoticeTask?: Promise<void>;
   dlutPushTask?: Promise<void>;
   dlutPushAgain?: boolean;
+  dlutRetryTimer?:NodeJS.Timeout;
+  dlutQueues?:Map<string,Promise<void>>;
 };
 export function analyzeNotices() {
   const config = modelConfig();
@@ -96,18 +104,34 @@ export function analyzeNotices() {
   return local.dlutPushTask;
 }
 
+export function runQueues(index:NoticeIndex) {
+  const queues=local.dlutQueues??=new Map();
+  const config=modelConfig(), client=bgeM3();
+  function start(task:Job["task"],handle:(job:Job)=>Promise<void>){
+    if(queues.has(task))return;
+    queues.set(task,drain(index.db,task,handle).catch(()=>console.warn("后台队列暂时不可用",task)).finally(()=>queues.delete(task)));
+  }
+  start("archive",job=>archiveFiles(index.db,job));
+  if(config) start("events",async job=>{
+    await processEvents(pushStore(),index,createModel(config),Date.now(),job.key);
+  });
+  if(config) start("wiki",job=>compileWiki(index,job,createModel(config)));
+  if(client) start("vectors",async job=>{await syncVectors(index.db,client,undefined,job.key);});
+}
+
 export function startNoticeSync() {
   if (local.dlutNoticeTimer || local.dlutNoticeTask) return local.dlutNoticeTask;
   const index = noticeIndex();
-  const sync = createNoticeSync(index);
+  local.dlutRetryTimer??=setInterval(()=>runQueues(index),60_000).unref();
+  const sync = createNoticeSync(index,undefined,()=>runQueues(index));
   // 首页缓存从收到响应起算，若按请求发起时间轮询会隔一轮才更新。
   function run() {
     const task = sync(() => {
       local.dlutNoticeTimer = setTimeout(run, pollInterval).unref();
     }).then(() => {
-      if (bgeM3()) void searchWorker().run().catch(error => console.warn("向量同步线程失败", error.name));
+      runQueues(index);
       void analyzeNotices();
-    }).catch(error => console.warn("公开通知索引同步失败", error)).finally(() => {
+    }).catch(error => console.warn("公开通知索引同步失败", error.name)).finally(() => {
       if (local.dlutNoticeTask === task) local.dlutNoticeTask = undefined;
     });
     local.dlutNoticeTask = task;

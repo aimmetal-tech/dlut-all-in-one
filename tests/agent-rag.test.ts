@@ -1,7 +1,5 @@
+import { testDatabase } from "./postgres.ts";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { answerNotices, type Assistant } from "../src/lib/agent/assistant.ts";
 import type { AnswerEvent, ChatInput } from "../src/lib/agent/chat.ts";
@@ -15,22 +13,18 @@ import { NoticeIndex } from "../src/lib/notices/index.ts";
 import { seedSoftware } from "./software-feeds.ts";
 
 async function fixture(t: TestContext) {
-  const dir = await mkdtemp(join(tmpdir(), "rag-"));
+  const dir = await testDatabase(t);
   const index = new NoticeIndex(dir);
-  t.after(async () => {
-    index.close();
-    await rm(dir, { recursive: true, force: true });
-  });
-  seedSoftware(index);
+  await seedSoftware(index);
   const titles = ["第43次CSP认证", "第44次CSP认证", "第45次CSP认证", "第44次其他考试"];
-  index.merge([{ source: "campus", status: "ok", notices: titles.map((title, i) => ({
+  await index.merge([{ source: "campus", status: "ok", notices: titles.map((title, i) => ({
     title, source: "campus" as const, url: noticeRef("campus", String(401 + i))!.url, date: "2026-10-0" + (i + 1),
   })) }, { source: "courses", status: "ok", notices: [
     { title: "普通通知", source: "courses", url: noticeRef("courses", "901")!.url, date: "2026-10-01" },
   ] }], true);
-  index.save("courses/901", "普通课程", []);
+  await index.save("courses/901", "普通课程", []);
   for (let i = 0; i < titles.length; i++) {
-    index.save("campus/" + (401 + i), "第" + (i + 1) + "份报名办法", [{ id: "abc", name: (i + 1) + ".pdf" }]);
+    await index.save("campus/" + (401 + i), "第" + (i + 1) + "份报名办法", [{ id: "abc", name: (i + 1) + ".pdf" }]);
   }
   return index;
 }
@@ -84,10 +78,10 @@ test("软件学院最新通知限定在六栏，文件栏问答与按编号追�
   const index = await fixture(t);
   const source = "ss-grad-files";
   const title = "硕士学位相关表格";
-  index.merge([{ source, status: "ok", notices: [
+  await index.merge([{ source, status: "ok", notices: [
     { source, title, date: "2025-05-23", url: noticeRef(source, "26831")!.url },
   ] }], true);
-  index.save("ss-grad-files/26831", "表格见附件", [{ id: "abc", name: "答辩表格.zip" }]);
+  await index.save("ss-grad-files/26831", "表格见附件", [{ id: "abc", name: "答辩表格.zip" }]);
   const result = await run("软件学院最近有哪些通知？", { index, model: async args => {
     const block = args.messages[0].content[0];
     assert.equal(block.type, "text");
@@ -124,10 +118,10 @@ test("无候选跳过模型，无证据标记跨分片不展示，无效引用�
 test("形策允许跨年级听课，追问沿用规则，具体排课仍引用原通知", async t => {
   const index = await fixture(t);
   const title = "2025级形势与政策上课安排";
-  index.merge([{ source: "campus", status: "ok", notices: [{
+  await index.merge([{ source: "campus", status: "ok", notices: [{
     source: "campus", title, date: "2026-11-30", url: noticeRef("campus", "9833")!.url,
   }] }], false);
-  index.save("campus/9833", "软智2501-2504\t2026年12月3日\t教学楼C101", []);
+  await index.save("campus/9833", "软智2501-2504\t2026年12月3日\t教学楼C101", []);
   const rule = "所有年级的同学都可以去上《形势与政策》（形策）课。";
   const model: Model = async args => {
     assert.ok(args.system.includes(rule));
@@ -172,8 +166,8 @@ test("长文保留尾部命中段，限制正文总量并只引用本次实际�
     title: "项目选课通知", source: "courses" as const, date: "2026-12-08",
     url: noticeRef("courses", String(501 + i))!.url,
   }));
-  index.merge([{ source: "courses", status: "ok", notices: entries }], true);
-  for (let i = 0; i < entries.length; i++) index.save("courses/" + (501 + i), "甲".repeat(4000) + "特殊安排", []);
+  await index.merge([{ source: "courses", status: "ok", notices: entries }], true);
+  for (let i = 0; i < entries.length; i++) await index.save("courses/" + (501 + i), "甲".repeat(4000) + "特殊安排", []);
   const result = await run("选课管理栏目里有哪些最新通知？", { index, model: async args => {
     const block = args.messages[0].content[0];
     assert.equal(block.type, "text");
@@ -198,15 +192,15 @@ test("下周考试两种问法都优先给出第16周通知，模型拒答时仍
   const titles = ["开发区校区第16周校内本科考试安排-2026年秋季", "第15周本科考试安排-2026年秋季",
     "第16周本科考试安排-2025年秋季", "第16周形势与政策", "12月19日考试安排",
     "英语考试安排", "校内课程考试安排", "本科考试安排", "关于教学楼封闭管理的通知"];
-  index.merge([{ source: "campus", status: "ok", notices: titles.map((title, i) => ({
+  await index.merge([{ source: "campus", status: "ok", notices: titles.map((title, i) => ({
     title, source: "campus" as const, date: "2026-12-09", url: noticeRef("campus", String(701 + i))!.url,
   })) }], true);
-  index.save("campus/701", "第16周校内本科考试见附件。", [{ id: "weekly", name: "16周.xlsx" }]);
-  for (const n of [702, 703, 704, 705]) index.save("campus/" + n, "见附件。", [{ id: "other", name: "其他.xlsx" }]);
-  index.save("campus/706", "考试将于2026年12月26日举行，12月15日打印准考证。", []);
-  index.save("campus/707", "考试时间为2026-12-18。", []);
-  index.save("campus/708", "2025年12月19日开考。", []);
-  index.save("campus/709", "第16周部分楼层封闭。", []);
+  await index.save("campus/701", "第16周校内本科考试见附件。", [{ id: "weekly", name: "16周.xlsx" }]);
+  for (const n of [702, 703, 704, 705]) await index.save("campus/" + n, "见附件。", [{ id: "other", name: "其他.xlsx" }]);
+  await index.save("campus/706", "考试将于2026年12月26日举行，12月15日打印准考证。", []);
+  await index.save("campus/707", "考试时间为2026-12-18。", []);
+  await index.save("campus/708", "2025年12月19日开考。", []);
+  await index.save("campus/709", "第16周部分楼层封闭。", []);
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-13T03:00:00Z") });
   const model: Model = async args => {
     assert.match(args.system, /2026-12-14至2026-12-20.*第16周/);
@@ -235,10 +229,10 @@ test("下周考试两种问法都优先给出第16周通知，模型拒答时仍
 
 test("跨年时按活动日期查考试，不按发布日筛掉提前通知", async t => {
   const index = await fixture(t);
-  index.merge([{ source: "campus", status: "ok", notices: [{
+  await index.merge([{ source: "campus", status: "ok", notices: [{
     title: "高等数学考试安排", source: "campus", date: "2026-12-25", url: noticeRef("campus", "881")!.url,
   }] }], true);
-  index.save("campus/881", "考试时间为1月5日。", []);
+  await index.save("campus/881", "考试时间为1月5日。", []);
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-31T08:00:00Z") });
   const result = await run("下周的考试安排", { index, model: stream("1月5日高等数学考试。[1]") });
   assert.equal(result.done.sources[0].href, "/notices/campus/881");
@@ -250,12 +244,12 @@ test("考试周概览按发布时间选取最近三份本科周考，并单列�
     title: `第${week}周校内本科考试安排`, source: "campus" as const,
     url: noticeRef("campus", String(week))!.url, date: `2026-11-${week}`,
   }));
-  index.merge([{ source: "campus", status: "ok", notices: rows }], true);
-  for (const n of [12, 13, 14, 15, 16]) index.save("campus/" + n, "考试见附件", [{ id: "a", name: n + "周.xlsx" }]);
-  index.merge([{ source: "courses", status: "ok", notices: [{
+  await index.merge([{ source: "campus", status: "ok", notices: rows }], true);
+  for (const n of [12, 13, 14, 15, 16]) await index.save("campus/" + n, "考试见附件", [{ id: "a", name: n + "周.xlsx" }]);
+  await index.merge([{ source: "courses", status: "ok", notices: [{
     title: "研究生课程排课工作", source: "courses", url: noticeRef("courses", "501")!.url, date: "2026-07-01",
   }] }], true);
-  index.save("courses/501", "第19周为考试周", []);
+  await index.save("courses/501", "第19周为考试周", []);
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-13T03:00:00Z") });
   const result = await run("最近一次考试周的安排", { index, model: async args => {
     const block = args.messages[0].content[0];

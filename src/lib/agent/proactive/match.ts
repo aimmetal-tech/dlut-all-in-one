@@ -10,9 +10,9 @@ export type Profile = {
     sessions:Timetable["sessions"]; periods:Timetable["periods"]};
 };
 export type Policy = {
-  include: string[]; exclude: string[]; digests: string[]; hours: number[]; urgent: boolean; qq: boolean;
+  include: string[]; exclude: string[]; digests: string[]; hours: number[]; urgent: boolean; qq: boolean; instant?:boolean; eligibleOnly?:boolean;
 };
-export const defaults: Policy = {include:[],exclude:[],digests:["09:00","18:00"],hours:[24],urgent:false,qq:true};
+export const defaults: Policy = {include:[],exclude:[],digests:["09:00","18:00"],hours:[24],urgent:false,qq:true,instant:false,eligibleOnly:false};
 export type Follow = Policy & {
   id: string; text: string; once: boolean; until: string; created: number;
   status: "active"|"paused"|"finished"; locked: string | null; source:"user"|"suggestion"; revision:number;
@@ -28,6 +28,7 @@ export function validPolicy(p:Policy) {
     arrayOfStrings(p.digests) && p.digests.length>0 && p.digests.length<=6 &&
     p.digests.every(s=>/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s)) &&
     Array.isArray(p.hours) && p.hours.length<=8 && p.hours.every(h=>Number.isInteger(h) && h>0 && h<=720) &&
+    (p.instant===undefined || typeof p.instant==="boolean") && (p.eligibleOnly===undefined || typeof p.eligibleOnly==="boolean") &&
     typeof p.urgent==="boolean" && typeof p.qq==="boolean";
 }
 

@@ -44,8 +44,9 @@ jobs:
         run: bash tests/deploy.sh
       - name: Test, lint and build standalone image
         run: |
+          docker build --target build -t dlut-devzone-aio:test .
           docker build --build-arg "GIT_SHA=$GITHUB_SHA" -t "dlut-devzone-aio:$GITHUB_SHA" .
-          bash tests/image.sh "dlut-devzone-aio:$GITHUB_SHA"
+          bash tests/image.sh "dlut-devzone-aio:$GITHUB_SHA" dlut-devzone-aio:test
       - name: Export image
         shell: bash
         run: docker save "dlut-devzone-aio:$GITHUB_SHA" | gzip -1 > image.tar.gz

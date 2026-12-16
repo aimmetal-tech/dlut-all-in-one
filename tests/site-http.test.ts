@@ -1,8 +1,6 @@
+import { testDatabase } from "./postgres.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { handleSite, siteAccess } from "../src/lib/site/http.ts";
 import { SiteStore } from "../src/lib/site/store.ts";
 import { safeReturnPath } from "../src/lib/site/navigation.ts";
@@ -17,16 +15,12 @@ function request(method: string, body?: object, cookie = "", origin = "http://" 
 }
 
 test("工具箱注册仅接受同源邀请，管理员可发码，普通用户不能越权，退出后旧会话失效", async t => {
-  const dir = await mkdtemp(join(tmpdir(), "dlut-http-"));
+  const dir = await testDatabase(t);
   const db = new SiteStore(dir);
-  t.after(async () => {
-    db.close();
-    await rm(dir, { recursive: true, force: true });
-  });
   const call = (action: string, req: Request) => handleSite(req, action, db);
   const owner = { username: "owner", password };
-  const invite = db.issue(null);
-  const guest = siteAccess(request("GET"), db);
+  const invite = await db.issue(null);
+  const guest = await siteAccess(request("GET"), db);
   assert.ok(guest instanceof Response);
   assert.equal(guest.status, 401);
   assert.equal(guest.headers.get("X-Site-Session"), "expired");
@@ -55,14 +49,14 @@ test("工具箱注册仅接受同源邀请，管理员可发码，普通用户�
   for (const method of ["GET", "POST", "DELETE"]) {
     assert.equal((await call("invites", request(method, undefined, memberCookie))).status, 403);
   }
-  const access = siteAccess(request("GET", undefined, memberCookie), db);
-  assert.ok(!(access instanceof Response) && !access.user.admin && access.active());
+  const access = await siteAccess(request("GET", undefined, memberCookie), db);
+  assert.ok(!(access instanceof Response) && !access.user.admin && await access.active());
   const stale = request("DELETE", undefined, cookie);
   stale.headers.set("X-Site-User", access.user.id);
   assert.equal((await call("session", stale)).status, 401);
   const logout = await call("session", request("DELETE", undefined, memberCookie));
   assert.match(logout.headers.get("set-cookie")!, /Max-Age=0/);
-  assert.equal(access.active(), false);
+  assert.equal(await access.active(), false);
   assert.equal((await call("session", request("GET", undefined, memberCookie))).status, 401);
   assert.equal((await call("session", request("GET", undefined, cookie))).status, 200);
   assert.equal((await call("login", request("POST", { ...owner, password: "invalid" }))).status, 401);

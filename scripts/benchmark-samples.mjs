@@ -1,16 +1,16 @@
+// 公开快照只含已发布的资料与文档向量，不导出账号或查询向量。
 import { createHash } from "node:crypto";
-import { mkdirSync, chmodSync, existsSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { backup, DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import { dataDir } from "../src/lib/site/paths.ts";
-import { NoticeIndex } from "../src/lib/notices/index.ts";
-import { chunks, vectorFile } from "../src/lib/notices/vectors.ts";
+import { Database } from "../src/lib/database.ts";
 import { embeddingVersion } from "../src/lib/notices/embedding.ts";
 import { cases } from "./answer-cases.mjs";
 
-export const baseline = "78977b31facebaa4aa4df120b00e401e8ee9adeb";
-export const sampleDir = join(dataDir, "benchmarks", "baseline-v1");
-export const fingerprint = "f40a5a26637265ffa03f9fda6532ac186515192d916704cc9c41f82abac00be6";
+export const sampleDir=join(dataDir,"benchmarks","postgres-v1");
+export const samplePath=join(sampleDir,"public.json");
+export const fingerprint=data=>createHash("sha256").update(JSON.stringify(data)).digest("hex");
 export const clock = "2026-12-14T14:30:00+08:00";
 export const campus = cases.filter(c => !c.parent && !c.absent);
 export const software = [
@@ -34,68 +34,18 @@ export const software = [
   ["ss-results/29882", "第十九届挑战杯软件学院拿了什么奖？"],
 ].map(([key, question]) => ({ id: key, question, sources: [[key]] }));
 
-// 只复制公开数据。对逻辑记录做摘要，避免 WAL 检查点和数据库页布局影响比较。
-export function verify(dir) {
-  const index = new NoticeIndex(dir, { readOnly: true });
-  const vectors = new DatabaseSync(join(dir, vectorFile), { readOnly: true });
-  try {
-    const docs = index.vectorDocuments();
-    const hash = createHash("sha256").update(JSON.stringify(docs)).digest("hex");
-    const expected = new Map(docs.flatMap(chunks).map(c => [c.hash, c]));
-    if (
-      docs.length !== 1048 ||
-      expected.size !== 2424 ||
-      hash !== fingerprint ||
-      index.status().partial ||
-      embeddingVersion !== "siliconflow:BAAI/bge-m3:dense:1024:v1"
-    )
-      throw Error("通知或编码版本与 V1 不一致");
-    const digest = createHash("sha256");
-    for (const r of vectors.prepare("SELECT * FROM chunks ORDER BY notice_key,chunk_index").iterate()) {
-      const c = expected.get(r.content_hash);
-      if (
-        !c ||
-        c.key !== r.notice_key ||
-        c.position !== r.chunk_index ||
-        c.text !== r.chunk_text ||
-        r.vector.length !== 4096 ||
-        r.model_digest !== embeddingVersion
-      )
-        throw Error("分片校验失败");
-      digest.update(c.hash).update(r.vector);
-      expected.delete(c.hash);
+if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
+  const db=new Database();
+  try{
+    const data=await db.get(`SELECT
+      (SELECT json_agg(n ORDER BY key) FROM notices n WHERE version IS NOT NULL AND NOT stale) docs,
+      (SELECT json_agg(p ORDER BY key,part,position) FROM passages p JOIN notices USING(key,version) WHERE NOT stale) parts`);
+    if(!data.docs?.length || !data.parts?.length || data.parts.some(p=>p.model!==embeddingVersion||!p.embedding)){
+      throw Error("请先完成公开通知和 BGE-M3 同步");
     }
-    if (expected.size) throw Error("向量不完整");
-    const result = digest.digest("hex");
-    if (result !== "bffaa50a180dc0947b5e553acc51fa39f914ea233eb6175582263a406587c988")
-      throw Error("向量指纹与 V1 不一致");
-    return result;
-  } finally {
-    vectors.close();
-    index.close();
-  }
+    const hash=fingerprint(data);
+    await mkdir(sampleDir,{recursive:true,mode:0o700});
+    await writeFile(samplePath,JSON.stringify({hash,data}),{flag:"wx",mode:0o600});
+    console.log(JSON.stringify({hash,articles:data.docs.length,passages:data.parts.length}));
+  }finally{await db.close();}
 }
-
-export async function copyPublic(from, to) {
-  for (const name of ["notices.sqlite", vectorFile]) {
-    const db = new DatabaseSync(join(from, name), { readOnly: true });
-    try {
-      await backup(db, join(to, name));
-    } finally {
-      db.close();
-    }
-  }
-}
-
-export async function freeze() {
-  if (!existsSync(sampleDir)) {
-    const before = verify(dataDir);
-    mkdirSync(sampleDir, { recursive: true, mode: 0o700 });
-    await copyPublic(dataDir, sampleDir);
-    if (verify(sampleDir) !== before || verify(dataDir) !== before) throw Error("备份期间数据发生变化");
-    for (const name of ["notices.sqlite", vectorFile]) chmodSync(join(sampleDir, name), 0o400);
-  }
-  console.log({ baseline, fingerprint, vectors: verify(sampleDir), embeddingVersion });
-}
-
-if (import.meta.main) await freeze();

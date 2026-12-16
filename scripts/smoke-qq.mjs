@@ -2,9 +2,9 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
+import { Database } from "../src/lib/database.ts";
+import { migrate } from "./migrate.mjs";
 import { join, resolve } from "node:path";
-import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { mock } from "node:test";
 import { NoticeIndex } from "../src/lib/notices/index.ts";
@@ -15,9 +15,12 @@ import { handleQQ } from "../src/lib/agent/proactive/qq.ts";
 
 const root = resolve(process.argv[2]);
 const python = join(root, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
-const dir = await mkdtemp(join(tmpdir(),"dlut-qq-"));
-const index = new NoticeIndex(dir);
-const store = new PushStore(dir);
+const schema="smoke_"+crypto.randomUUID().replaceAll("-","");
+const db=new Database(process.env.TEST_DATABASE_URL??process.env.DATABASE_URL,schema);
+await db.run("CREATE SCHEMA "+schema);
+await migrate(db);
+const index = new NoticeIndex(db);
+const store = new PushStore(db);
 const now = Date.parse("2026-12-14T10:00+08:00");
 mock.timers.enable({ apis:["Date"], now });
 process.env.DLUT_QQ_TOKEN = crypto.randomUUID();
@@ -86,16 +89,16 @@ try {
       .catch(e => { throw new Error(e.stderr?.slice(0,1400) || e.code); });
   };
   await run('assert await p.request(bot,"outbox") is None');
-  store.preferences("sample",{level:"",major:"",preferences:"CSP"});
-  assert.equal(store.bind("sample","23456789",now),"bound");
+  await store.preferences("sample",{level:"",major:"",preferences:"CSP"});
+  assert.equal(await store.bind("sample","23456789",now),"bound");
   for (const id of [1,2]) {
-    index.merge([{source:"campus",status:"ok",notices:[{ source:"campus", title:id===2 ? title : "静默基线",
+    await index.merge([{source:"campus",status:"ok",notices:[{ source:"campus", title:id===2 ? title : "静默基线",
       date:"2026-12-14",url:noticeRef("campus",String(id)).url }]}],false);
-    index.save("campus/"+id,"12月18日前网上报名，学院不代缴。",[]);
+    await index.save("campus/"+id,"12月18日前网上报名，学院不代缴。",[]);
   }
   await processEvents(store,index,model);
-  assert.equal(store.db.prepare("SELECT count(*) n FROM agenda_queue WHERE state='ready'").get().n,0);
-  store.change("sample","",{text:"CSP",once:false,until:"",digests:["10:00"]},now);
+  assert.equal((await db.get("SELECT count(*) n FROM agenda_queue WHERE state='ready'")).n,0);
+  await store.change("sample","",{text:"CSP",once:false,until:"",digests:["10:00"]},now);
   await processEvents(store,index,model);
   await run(`
 job = await p.request(bot,"outbox")
@@ -118,13 +121,12 @@ await ask("确认",8)
 assert "已取消" in sent[-2]
 await ask("确认",8)
 assert len(sent)==9`);
-  assert.equal(store.follows("sample").length,1);
-  assert.equal(store.db.prepare("SELECT count(*) AS n FROM messages WHERE state='sent'").get().n,9);
+  assert.equal((await store.follows("sample")).length,1);
+  assert.equal((await db.get("SELECT count(*) AS n FROM messages WHERE state='sent'")).n,9);
   console.log("QQ 跨仓模拟通过：号码直绑、首次私聊前推送、首问查学号、关注、连续追问、引用回复、取消、回执和去重");
 } finally {
   server.close();
   mock.timers.reset();
-  store.db.close();
-  index.close();
-  await rm(dir,{recursive:true,force:true});
+  await db.run("DROP SCHEMA "+schema+" CASCADE");
+  await db.close();
 }

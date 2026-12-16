@@ -91,7 +91,7 @@ test("校方要求手动验证时只打开当前附件的学校入口，不使�
   assert.equal(response.headers.has("Content-Disposition"), false);
 });
 
-test("正文并发请求合并，十分钟过期后失败回退，首次失败不缓存", async t => {
+test("正文并发请求合并，五分钟过期后失败回退，首次失败不缓存", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: 1000 });
   let calls = 0;
   const read = createArticleReader(async () => {
@@ -101,7 +101,7 @@ test("正文并发请求合并，十分钟过期后失败回退，首次失败�
   await assert.rejects(read(ref));
   const [article, same] = await Promise.all([read(ref), read(ref)]);
   assert.equal(article, same);
-  t.mock.timers.tick(599_999);
+  t.mock.timers.tick(299_999);
   assert.equal(await read(ref), article);
   assert.equal(calls, 2);
   t.mock.timers.tick(1);

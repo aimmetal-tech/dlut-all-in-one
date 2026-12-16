@@ -30,13 +30,13 @@ export async function handleQQ(req: Request, action: string, db = pushStore, not
   const { bot,qq,id,status,message } = body;
   const store = db();
   if (action === "outbox") {
-    store.db.prepare("INSERT OR REPLACE INTO robots VALUES(?,?)").run(bot,Date.now());
-    return response(claim(store,notices(),bot) ?? null);
+    await store.db.run(`INSERT INTO robots VALUES($1,$2) ON CONFLICT (bot) DO UPDATE SET seen=excluded.seen`, bot, Date.now());
+    return response(await claim(store,notices(),bot) ?? null);
   }
   if (action === "receipts") {
     if (typeof id !== "string" || !["sent","unknown","failed"].includes(status) ||
         (status === "sent" && !messageId(message))) return invalid();
-    receipt(store,bot,id,status,status === "sent" ? message : null);
+    await receipt(store,bot,id,status,status === "sent" ? message : null);
     return response(null);
   }
   if (!validQQ(qq)) return invalid();
@@ -56,12 +56,12 @@ const newTopic = /换个?话题|另外|重新问|改问|我的?学号|我叫什�
 async function privateChat(store: PushStore, bot: string, qq: string, message: string, reply: string | null,
   question: string, connect: () => Assistant | null, signal: AbortSignal) {
   const { db } = store;
-  const binding = db.prepare("SELECT user,version FROM bindings WHERE bot=? AND qq=?").get(bot,qq);
-  if (!binding || !db.prepare("INSERT OR IGNORE INTO incoming VALUES (?,?,?)").run(bot,qq,message).changes) return;
+  const binding = await db.get(`SELECT "user",version FROM bindings WHERE bot=$1 AND qq=$2`, bot, qq);
+  if (!binding || !await db.run(`INSERT INTO incoming VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, bot, qq, message)) return;
   const user = String(binding.user);
-  const active = () => store.binding(user)?.version === binding.version && !signal.aborted;
-  const respond = (text: string, refs: Reference[] = []) =>
-    active() ? outgoing(store,bot,qq,user,question,refs,text,Date.now()) : undefined;
+  const active = async () => (await store.binding(user))?.version === binding.version && !signal.aborted;
+  const respond = async (text: string, refs: Reference[] = []) =>
+    await active() ? await outgoing(store,bot,qq,user,question,refs,text,Date.now()) : undefined;
   const assistant = connect();
   if (assistant) {
     const managed = await manageFollow(store,user,"qq",question,assistant.model,
@@ -71,9 +71,8 @@ async function privateChat(store: PushStore, bot: string, qq: string, message: s
       return respond(managed);
     }
   }
-  const rows = db.prepare(`SELECT question,refs FROM messages WHERE user=? AND bot=? AND qq=? AND state='sent'
-    AND (? IS NULL OR message=?) ORDER BY stamp DESC,rowid DESC LIMIT ?`)
-    .all(user,bot,qq,reply ?? null,reply ?? null,historyLimit);
+  const rows = await db.all(`SELECT question,refs FROM messages WHERE "user"=$1 AND bot=$2 AND qq=$3 AND state='sent'
+    AND ($4::text IS NULL OR message=$5) ORDER BY stamp DESC,id DESC LIMIT $6`, user, bot, qq, reply ?? null, reply ?? null, historyLimit);
   if (reply && !rows.length) return respond("找不到这条引用，请重新发送通知标题。");
   const history: ChatInput["history"] = rows.reverse().map(r => ({
     question: String(r.question), references: JSON.parse(String(r.refs)),
@@ -101,14 +100,14 @@ async function privateChat(store: PushStore, bot: string, qq: string, message: s
   const lines: string[] = [];
   try {
     await answerForUser(user,active,{ question,history,pinned },assistant,AbortSignal.any([signal,AbortSignal.timeout(90_000)]),
-      event => {
+      async event => {
         if (event.type === "delta") text += event.text;
         if (event.type === "error") text = event.text;
         if (event.type !== "done") return;
-        if (active()) recordSignal(store,user,question,"提问");
+        if (await active()) await recordSignal(store,user,question,"提问");
         for (const source of event.sources) {
           const key = source.href.startsWith("/notices/") ? source.href.slice(9) : "wechat/" + source.href.split("/").at(-1);
-          const item = assistant.index.read(key);
+          const item = await assistant.index.read(key);
           if (item) {
             refs.push(reference(item,source.number));
             lines.push("[" + source.number + "] " + item.title + "\n" + item.url);

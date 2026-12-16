@@ -1,7 +1,5 @@
+import { testDatabase } from "./postgres.ts";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { answerNotices } from "../src/lib/agent/assistant.ts";
 import { academicCalendar, matchesTerm, noticeScope } from "../src/lib/agent/calendar.ts";
@@ -21,18 +19,12 @@ const input = { question: "本科生秋季补退选什么时候截止？", histo
 const host = "127.0.0.1:3000";
 
 async function fixture(t: TestContext) {
-  const dir = await mkdtemp(join(tmpdir(), "agent-"));
+  const dir = await testDatabase(t);
   const index = new NoticeIndex(dir);
   const store = new SiteStore(dir);
   const conversations = new ConversationStore(dir);
-  t.after(async () => {
-    store.close();
-    conversations.close();
-    index.close();
-    await rm(dir, { recursive: true, force: true });
-  });
-  seedSoftware(index);
-  index.merge([
+  await seedSoftware(index);
+  await index.merge([
     { source: "campus", status: "ok", notices: [
       { source: "campus", title: "第16周校内本科考试安排", date: "2026-12-09", url: noticeRef("campus", "9923")!.url },
       { source: "campus", title: "第44次CCF CSP认证报名通知", date: "2026-11-17", url: noticeRef("campus", "9773")!.url },
@@ -42,9 +34,9 @@ async function fixture(t: TestContext) {
       { source: "courses", title: "2026年秋季本科生选课安排", date: "2026-07-13", url: noticeRef("courses", "8943")!.url },
     ] },
   ], true);
-  index.save("courses/8943", "各学院、书院：\n选课工作安排如下。\n补退选截止到2026年9月14日17:00。", []);
-  index.save("campus/9773", "个人缴费12月6日截止，统一缴费11月29日截止。", []);
-  index.save("campus/9923", "考试安排见附件。", [{ id: "abc-16", name: "16周.xlsx" }]);
+  await index.save("courses/8943", "各学院、书院：\n选课工作安排如下。\n补退选截止到2026年9月14日17:00。", []);
+  await index.save("campus/9773", "个人缴费12月6日截止，统一缴费11月29日截止。", []);
+  await index.save("campus/9923", "考试安排见附件。", [{ id: "abc-16", name: "16周.xlsx" }]);
   return { index, store, conversations };
 }
 
@@ -73,15 +65,11 @@ test("空库同步失败不向模型发送问题，部分同步与完整检索�
   const noMatch = () => script(call("search_notices", { terms: ["不存在"] }), "结束检索");
   const complete = await run(index, noMatch());
   assert.equal(complete.at(-1)?.type, "done");
-  index.merge([{ source: "campus", status: "unavailable", notices: [] }], true);
+  await index.merge([{ source: "campus", status: "unavailable", notices: [] }], true);
   const partial = await run(index, noMatch());
   assert.deepEqual(partial, [{ type: "error", text: "部分通知同步失败，暂未找到相关内容。" }]);
-  const dir = await mkdtemp(join(tmpdir(), "empty-notices-"));
+  const dir = await testDatabase(t);
   const empty = new NoticeIndex(dir);
-  t.after(async () => {
-    empty.close();
-    await rm(dir, { recursive: true, force: true });
-  });
   const events = await run(empty, async () => assert.fail("空库不调用模型"));
   assert.deepEqual(events, [{ type: "error", text: "暂时无法同步学校通知，请稍后重试。" }]);
 });
@@ -110,13 +98,13 @@ test("截断前按标题筛选本学期，未指定时优先适用学期，比�
   const { index } = await fixture(t);
   const calendar = academicCalendar(new Date("2026-12-12T14:00:00Z"));
   const title = "2025-2026学年第一学期本科生秋季选课安排";
-  index.merge([{ source: "courses", status: "ok", notices: Array.from({ length: 12 }, (_, i) =>
+  await index.merge([{ source: "courses", status: "ok", notices: Array.from({ length: 12 }, (_, i) =>
     ({ source: "courses" as const, title, date: "2026-10-01", url: noticeRef("courses", String(200 + i))!.url })) }], false);
-  const search = (question: string) => index.search({ terms: ["选课"], scope: noticeScope(question, calendar) });
-  assert.deepEqual(search("本学期选课").map(h => h.key), ["courses/8943"]);
-  assert.equal(search("选课")[0].key, "courses/8943");
+  const search = async (question: string) => await index.search({ terms: ["选课"], scope: noticeScope(question, calendar) });
+  assert.deepEqual((await search("本学期选课")).map(h => h.key), ["courses/8943"]);
+  assert.equal((await search("选课"))[0].key, "courses/8943");
   for (const question of ["往年选课", "本学期与上学期选课对比", "2025-2026学年第一学期选课"]) {
-    assert.equal(search(question)[0].title, title);
+    assert.equal((await search(question))[0].title, title);
   }
   const previous = noticeScope("2026年春季选课", calendar)!;
   assert.equal(previous.strict, true);
@@ -138,11 +126,11 @@ test("标题核对同时识别学年与自然年，保留未注明学期和仅�
 test("下学期选课按校历定位到下一年春季，只有往年通知时不冒用旧安排", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-12T14:00:00Z") });
   const { index } = await fixture(t);
-  index.merge([{ source: "courses", status: "ok", notices: [{
+  await index.merge([{ source: "courses", status: "ok", notices: [{
     source: "courses", date: "2025-12-26", title: "2025-2026学年第二学期（春季）本科生选课工作安排",
     url: noticeRef("courses", "7733")!.url,
   }] }], false);
-  index.save("courses/7733", "补退选于2026年3月16日结束。", []);
+  await index.save("courses/7733", "补退选于2026年3月16日结束。", []);
   // 即使模型主动选中往年春季通知，也不能用它回答下学期的问题。
   const model = script(call("search_notices", { terms: ["选课"] }), call("read_notice", { keys: ["courses/7733"] }),
     "下学期选课已结束。[1]");
@@ -160,11 +148,11 @@ test("下学期选课按校历定位到下一年春季，只有往年通知时�
 test("下学期通知可以提前发布，搜索、读文与回答共用同一份校历", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-12T14:00:00Z") });
   const { index } = await fixture(t);
-  index.merge([{ source: "courses", status: "ok", notices: [{
+  await index.merge([{ source: "courses", status: "ok", notices: [{
     source: "courses", date: "2026-12-10", title: "2026-2027学年第二学期（春季）模拟选课安排",
     url: noticeRef("courses", "10001")!.url,
   }] }], false);
-  index.save("courses/10001", "模拟选课安排。", []);
+  await index.save("courses/10001", "模拟选课安排。", []);
   const model = script(call("search_notices", { terms: ["第二学期", "选课"] }),
     call("read_notice", { keys: ["courses/10001"] }), "下学期为2027年春季，已找到通知。[1]");
   const prompts: string[] = [];
@@ -201,7 +189,7 @@ test("检索仅在正文出现的词，换词、读文后只显示最终回答�
 test("引用优先展示和结论相符的退课规定，不被补充说明中的选课日期带偏", async t => {
   const { index } = await fixture(t);
   const rule = "退课后不会立刻释放容量，系统每天中午12:00释放前一天退课产生的容量。";
-  index.save("courses/8943", "2026年秋季本科生选课\n补退选：2026年8月30日到9月14日17:00\n" + rule, []);
+  await index.save("courses/8943", "2026年秋季本科生选课\n补退选：2026年8月30日到9月14日17:00\n" + rule, []);
   const events = await run(index, script(call("search_notices", { terms: ["退课"] }),
     call("read_notice", { keys: ["courses/8943"] }),
     "不会。每天中午12:00释放前一天退课产生的容量。[1]\n补退选截止到9月14日17:00。[1]"),
@@ -233,10 +221,10 @@ test("追问携带历史，按本轮结果生成微信原文与已核实的附�
 test("阅读往学期通知后可换词再搜，引用稳定且重复阅读不再次传入正文", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-12T11:00:00Z") });
   const { index } = await fixture(t);
-  index.merge([{ source: "courses", status: "ok", notices: [{
+  await index.merge([{ source: "courses", status: "ok", notices: [{
     source: "courses", title: "2025年秋季预选", date: "2025-07-16", url: noticeRef("courses", "100")!.url,
   }] }], false);
-  index.save("courses/100", "旧版独有段落，需要找本期安排。", []);
+  await index.save("courses/100", "旧版独有段落，需要找本期安排。", []);
   const plan = script(call("search_notices", { terms: ["预选"] }), call("read_notice", { keys: ["courses/100"] }),
     call("search_notices", { terms: ["补退选"] }), call("read_notice", { keys: ["courses/100", "courses/8943"] }),
     "秋季补退选截止到9月14日。[2]");
@@ -269,13 +257,13 @@ test("五次考试周回放都核对校历、研究生集中考试与最近三�
     source: "campus" as const, title: `第${week}周校内本科考试安排-2026年秋季`,
     date: `2026-11-${week + 10}`, url: noticeRef("campus", String(week))!.url,
   }));
-  index.merge([
+  await index.merge([
     { source: "campus", status: "ok", notices: weeks },
     { source: "courses", status: "ok", notices: [{ source: "courses", date: "2026-07-10",
       title: "2026-2027学年第一学期研究生排课通知", url: noticeRef("courses", "8913")!.url }] },
   ], false);
-  for (const n of [14, 15]) index.save("campus/" + n, "详情在附件", [{ id: String(n), name: n + "周.xlsx" }]);
-  index.save("courses/8913", "研究生第19周为考试周。", []);
+  for (const n of [14, 15]) await index.save("campus/" + n, "详情在附件", [{ id: String(n), name: n + "周.xlsx" }]);
+  await index.save("courses/8913", "研究生第19周为考试周。", []);
   const question = "看一下最近一次考试周的安排。";
   for (let i = 0; i < 5; i++) {
     const trace: RetrievalTrace[] = [];
@@ -322,10 +310,10 @@ test("五次考试周回放都核对校历、研究生集中考试与最近三�
 
 test("Agentic 模式也接受形策跨年级听课规则，不给规则本身附加通知编号", async t => {
   const { index } = await fixture(t);
-  index.merge([{ source: "campus", status: "ok", notices: [{
+  await index.merge([{ source: "campus", status: "ok", notices: [{
     source: "campus", title: "2025级形势与政策上课安排", date: "2026-11-30", url: noticeRef("campus", "9833")!.url,
   }] }], false);
-  index.save("campus/9833", "12月3日教学楼C101", []);
+  await index.save("campus/9833", "12月3日教学楼C101", []);
   const rule = "所有年级的同学都可以去上《形势与政策》（形策）课。";
   const plan = script(call("search_notices", { terms: ["形势与政策"] }), call("read_notice", { keys: ["campus/9833"] }), rule);
   const events = await run(index, async args => {
@@ -338,12 +326,12 @@ test("Agentic 模式也接受形策跨年级听课规则，不给规则本身附
 test("本学期本科考试周不引用研究生排课和往年通知", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-13T04:00:00Z") });
   const { index } = await fixture(t);
-  index.merge([{ source: "courses", status: "ok", notices: [
+  await index.merge([{ source: "courses", status: "ok", notices: [
     { source: "courses", title: "研究生考试周安排", date: "2026-10-01", url: noticeRef("courses", "22")!.url },
     { source: "courses", title: "2025年秋季本科生考试周通知", date: "2025-12-01", url: noticeRef("courses", "23")!.url },
   ] }], false);
-  index.save("courses/22", "研究生考试周", []);
-  index.save("courses/23", "往年考试周", []);
+  await index.save("courses/22", "研究生考试周", []);
+  await index.save("courses/23", "往年考试周", []);
   const plan = script(call("search_notices", { terms: ["考试周"] }), call("read_notice", { keys: [] }));
   const events = await run(index, async args => {
     assert.doesNotMatch(JSON.stringify(args.messages), /courses\/(22|23)/);
@@ -392,7 +380,7 @@ test("考试人群筛选先于排名截断，研究生通知不会挤掉本科�
   const notices = Array.from({ length: 12 }, (_, i) => ({
     source: "campus" as const, title: "研究生考试安排", date: "2026-12-12", url: noticeRef("campus", String(600 + i))!.url,
   }));
-  index.merge([{ source: "campus", status: "ok", notices }], false);
+  await index.merge([{ source: "campus", status: "ok", notices }], false);
   const now = new Date();
   const harness = buildHarness({ question: "本科考试周", history: [] }, academicCalendar(now), now);
   const tools = createRetrieval(index, harness, new AbortController().signal);
@@ -402,10 +390,10 @@ test("考试人群筛选先于排名截断，研究生通知不会挤掉本科�
 
 test("发现较新的更正时先读更正，复查后仍可主动换词，过渡文字不进入流式回答", async t => {
   const { index } = await fixture(t);
-  index.merge([{ source: "campus", status: "ok", notices: [{
+  await index.merge([{ source: "campus", status: "ok", notices: [{
     source: "campus", title: "第44次CSP报名更正通知", date: "2026-11-18", url: noticeRef("campus", "9780")!.url,
   }] }], false);
-  index.save("campus/9780", "个人缴费时间有调整。", []);
+  await index.save("campus/9780", "个人缴费时间有调整。", []);
   const plan = script(call("search_notices", { terms: ["CSP"] }), call("read_notice", { keys: ["campus/9773"] }),
     call("read_notice", { keys: ["campus/9780"] }), call("search_notices", { terms: ["CSP", "更正"] }));
   const events: AnswerEvent[] = [];
@@ -438,8 +426,8 @@ test("每次阅读至多三篇、累计至多五篇，第六次只能基于已�
   const notices = Array.from({ length: 6 }, (_, i) => ({
     source: "campus" as const, title: "测试安排", date: "2026-12-12", url: noticeRef("campus", String(i))!.url,
   }));
-  index.merge([{ source: "campus", status: "ok", notices }], false);
-  notices.forEach((_, i) => index.save("campus/" + i, "样例正文" + i, []));
+  await index.merge([{ source: "campus", status: "ok", notices }], false);
+  for(const i of notices.keys()) await index.save("campus/" + i, "样例正文" + i, []);
   const read = (...ids: number[]) => call("read_notice", { keys: ids.map(n => "campus/" + n) });
   const plan = script(call("search_notices", { terms: ["测试安排"] }), read(0, 1, 2, 3), read(0, 1, 2),
     read(1), read(3, 4, 5), "找到以下通知。[1][5]");
@@ -474,7 +462,7 @@ test("模型不能读取本轮未命中的编号或伪造引用，最多调用�
     await assert.rejects(run(index, script(call("search_notices", { terms: ["CSP"] }),
       call("read_notice", { keys: ["campus/9773"] }), answer)), /引用/);
   }
-  index.markStale("courses/8943");
+  await index.markStale("courses/8943");
   const empty = await run(index, script(call("search_notices", { terms: ["不存在"] }), "模型猜测的答案"));
   assert.match(JSON.stringify(empty), /更新延迟/);
   assert.doesNotMatch(JSON.stringify(empty), /模型猜测/);
@@ -490,7 +478,7 @@ function request(token: string, body: unknown = prompt, origin = "http://" + hos
 
 test("登录后恢复已提交问答，追问使用服务端引用，旧页面不能覆盖或清空记录", async t => {
   const { store, index, conversations } = await fixture(t);
-  let token = await store.register("student", "mock-password", store.issue(null));
+  let token = await store.register("student", "mock-password", await store.issue(null));
   const execute = (req: Request, model?: Model) => handleChat(req, store,
     () => model ? { index, model } : null, conversations);
   const read = async () => (await execute(request(token, undefined, undefined, "GET"))).json();
@@ -498,7 +486,7 @@ test("登录后恢复已提交问答，追问使用服务端引用，旧页面�
   const reply = () => script("9月14日17:00。[1]");
   const first = await execute(request(token), reply());
   assert.match(await first.text(), /"revision":1/);
-  store.logout(token);
+  await store.logout(token);
   token = await store.login("student", "mock-password");
   const saved = await read();
   assert.equal(saved.turns[0].sources[0].href, "/notices/courses/8943");
@@ -521,7 +509,7 @@ test("登录后恢复已提交问答，追问使用服务端引用，旧页面�
 
 test("接口只接受已登录的同源请求，拒绝客户端历史，未配置时返回503，会话退出后终止输出", async t => {
   const { store, index, conversations } = await fixture(t);
-  const token = await store.register("student", "mock-password", store.issue(null));
+  const token = await store.register("student", "mock-password", await store.issue(null));
   const check = (req: Request) => handleChat(req, store, () => null, conversations);
   for (const method of ["GET", "POST", "DELETE"]) {
     assert.equal((await check(request("", undefined, undefined, method))).status, 401);
@@ -530,7 +518,7 @@ test("接口只接受已登录的同源请求，拒绝客户端历史，未配�
   assert.equal((await check(request(token, { ...prompt, history: [{ question: "a", answer: "b" }] }))).status, 400);
   assert.equal((await check(request(token))).status, 503);
   const res = await handleChat(request(token), store, () => ({ index, model: async ({ onText }) => {
-    store.logout(token);
+    await store.logout(token);
     onText("此回答不能展示。[1]");
     return [];
   } }), conversations);
@@ -542,23 +530,23 @@ test("接口只接受已登录的同源请求，拒绝客户端历史，未配�
 
 test("生成过程中另一个页面新建对话，旧请求只返回冲突，不写回已清空的内容", async t => {
   const { store, index, conversations } = await fixture(t);
-  const token = await store.register("student", "mock-password", store.issue(null));
-  const userId = store.user(token)!.id;
+  const token = await store.register("student", "mock-password", await store.issue(null));
+  const userId = (await store.user(token))!.id;
   const reply = script("9月14日17:00。[1]");
   const response = await handleChat(request(token), store, () => ({ index, model: async args => {
     const content = await reply(args);
-    if (content[0].type === "text") conversations.reset(userId, 0);
+    if (content[0].type === "text") await conversations.reset(userId, 0);
     return content;
   } }), conversations);
   const events = await response.text();
   assert.match(events, /"type":"conflict"/);
   assert.doesNotMatch(events, /"type":"done"/);
-  assert.deepEqual(conversations.read(userId), { revision: 1, turns: [] });
+  assert.deepEqual(await conversations.read(userId), { revision: 1, turns: [] });
 });
 
 test("取消读取时中止模型请求，模型故障不暴露第三方响应", async t => {
   const { store, index, conversations } = await fixture(t);
-  const token = await store.register("student", "mock-password", store.issue(null));
+  const token = await store.register("student", "mock-password", await store.issue(null));
   let active: AbortSignal | undefined;
   const res = await handleChat(request(token), store, () => ({ index, model: async ({ signal }) => {
     active = signal;
@@ -575,5 +563,5 @@ test("取消读取时中止模型请求，模型故障不暴露第三方响应",
   const body = await failure.text();
   assert.match(body, /暂时无法完成/);
   assert.doesNotMatch(body, /private upstream/);
-  assert.deepEqual(conversations.read(store.user(token)!.id), { revision: 0, turns: [] });
+  assert.deepEqual(await conversations.read((await store.user(token))!.id), { revision: 0, turns: [] });
 });

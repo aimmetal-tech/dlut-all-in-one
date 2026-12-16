@@ -55,7 +55,24 @@ bash scripts/setup-server.sh /root/actions.pub
 
 脚本会验证 `sshd -t` 和 `sshd -T` 的生效规则，检查 root 的配置未变，通过后重新加载 `ssh.service` 或 `sshd.service`。为避免非交互 SSH 读取用户可改写的 Bash 启动文件，必要时会将 deploy 的登录 shell 更改为 `/bin/sh`。应用过程中失败会尝试恢复原文件及 shell。更新服务端入口、轮换公钥或刷新可信根时，用审核过的文件再次执行安装命令。普通工作流没有更新这些文件的权限。
 
-保留管理员会话，另开终端使用**部署密钥**验证。将占位符替换成自己的路径、端口和主机名。
+### 数据库与存储
+
+首次切换使用独立的 PostgreSQL 空库。旧版账号、登录状态、历史问答、关注和 QQ 绑定均不导入。原卷留作回退。首次发布后需要重新签发管理员首码、注册、登录大工和绑定 QQ。
+
+管理员在服务器放置经审核的 `compose.yaml`。仅用生产配置启动同机数据库服务，不叠加开发端口配置。准备以下两个由 root 管理的文件，属组 deploy、权限 0640，使用同一个新生成的十六进制数据库口令。
+
+- `/etc/dlut-deploy/postgres.env` 仅有 `POSTGRES_PASSWORD=<口令>`。
+- `/etc/dlut-deploy/database.env` 仅有 `DATABASE_URL=postgresql://dlut:<口令>@postgres:5432/dlut`。
+
+在 deploy 的 Rootless Docker 环境运行以下命令。数据库使用独立命名卷且不发布端口，默认网络为 `dlut-devzone-aio_default`。
+
+```sh
+docker compose -f compose.yaml --env-file /etc/dlut-deploy/postgres.env up -d --wait postgres
+```
+
+更新服务器已安装的受限入口。启动应用时先执行数据库迁移，再运行服务。健康接口会检查当前迁移及向量扩展，数据库不可用时返回 503。数据库启动独立于应用发布流程，回滚应用不会还原数据库。
+
+保留管理员会话，另开终端使用**部署密钥**验证。将占位符替换成自己的路径、端口和主机。
 
 ```bash
 ssh -T -o StrictHostKeyChecking=yes -i <部署私钥路径> -p <SSH端口> deploy@<主机> check
@@ -94,7 +111,7 @@ install -o root -g deploy -m 0640 /root/agent.env /etc/dlut-deploy/agent.env
 
 预检拒绝符号链接、非 root 所有、权限不符或包含额外变量的配置。服务器上的部署脚本在创建容器时通过 `--env-file` 传入配置，更新后重新发布才会生效。回滚会恢复旧容器创建时的配置。未安装此文件时仍可发布并使用普通通知检索，登录后访问 `POST /api/agent/chat` 返回 503。健康检查不调用模型。
 
-首次启用时，后台将公开通知的栏目、标题、网页正文片段和附件名称发给向量服务，生成本地数据卷中的 `notice-vectors-bge-m3.sqlite`。旧版 Qwen 向量库独立保留。提问时发送检索文本及相关追问上下文，不上传附件文件、学校会话或历史回答全文。未配置向量密钥、索引未就绪、服务故障或查询超过 3 秒时，助手仍使用关键词检索。健康接口不验证向量服务，验收时还应检查新库和实际通知问答。不要将容器环境或密钥原文写入日志。
+后台每 5 分钟检查通知。附件写入独立的 `dlut-devzone-aio-files` 卷，挂载到 `/files`。原站验证受阻时保留下载入口，只有允许检索的公开正文和附件片段进入编码。pgvector 保存 1024 维 BGE-M3 向量。向量服务不可用时保留关键词检索，Wiki 或文件解析异常不阻塞新通知。
 
 ## 学校会话与旧版升级
 
@@ -108,7 +125,7 @@ install -o root -g deploy -m 0640 /root/agent.env /etc/dlut-deploy/agent.env
 
 在 GitHub → Actions → Deploy → Run workflow 中选择 `main` 并点击运行。工作流按顺序预检、构建、签名和发布，正在执行的部署不会被新一次运行取消。
 
-- GitHub 选择同架构 Runner，使用 Node.js 24、pnpm 12.6.0 和锁文件在镜像中执行测试、Lint 及 Next.js Standalone 构建。本机 `pnpm dev` 和 `pnpm start` 沿用原配置。
+- 同架构 Runner 按锁文件构建 Node 24 镜像。使用构建阶段镜像和一次性 pgvector 实例运行测试，Lint 和 standalone 构建无需数据库凭据。
 - 临时容器验证健康接口、静态资源、非 root 身份及数据卷跨容器重建。镜像和证明作为当前运行的构件保留一天，超期后重新运行整个工作流。
 - 只有签名任务获得 OIDC 和构建证明写权限。SSH 私钥仅用于预检和传输。SSH 严格校验固定主机记录。发布命令为 `release <40 位小写提交 SHA>`，标准输入依次为十进制证明长度及换行、对应字节的 JSONL 签名证明和压缩镜像。证明上限 4 MiB，压缩包上限 1 GiB。
 - 服务器在 `docker load` 前用 [gh attestation verify](https://cli.github.com/manual/gh_attestation_verify) 离线校验压缩包内容、`aimmetal-tech/dlut-all-in-one`、`.github/workflows/deploy.yml`、`refs/heads/main` 和本次提交。拒绝自托管 Runner。验签能拦截伪造的发布包，不能阻止持有有效旧包和证明的人重放该版本。请保护 main 和工作流的写入权限。
@@ -130,7 +147,7 @@ runuser -u deploy -- docker --host "unix:///run/user/$(id -u deploy)/docker.sock
 2. 管理员在「个人生活 → 工具箱账号」生成、复制或撤销邀请码。普通邀请码只能注册一个普通账号，7 天内有效，完整内容仅在生成时展示。
 3. 每位用户在面板中选择「大工统一登录」完成学校验证。首次升级后，旧单人版的学校会话不会分给新用户。退出工具箱仅结束当前浏览器的站点登录。如需删除学校会话，先在「大工账号管理」退出大工账号。
 
-站点账号和会话位于现有命名卷的 `accounts.sqlite`，学校会话按用户存放在 `users/<UUID>/session.json`。备份时停服并保护整个卷，包括 SQLite 日志。不要将未设置登录保护的旧版本开放给其他用户。
+备份时停服并分别保留 PostgreSQL 逻辑备份、`dlut-devzone-aio-files` 附件卷和 `dlut-devzone-aio-data` 学校会话卷。数据库、附件与会话应按同一恢复点恢复。保留旧版卷不等于迁移账号。降级至旧应用只会看到旧库中的记录。
 
 本地开发环境使用独立的数据库。在项目目录运行 `pnpm run invite` 取得本机首码。不要把本机邀请码用在服务器。
 
@@ -142,8 +159,9 @@ runuser -u deploy -- docker --host "unix:///run/user/$(id -u deploy)/docker.sock
 actionlint .github/workflows/deploy.yml
 shellcheck -x scripts/*.sh tests/*.sh
 bash tests/deploy.sh
+docker build --target build -t dlut-devzone-aio:test .
 docker build --build-arg "GIT_SHA=$(git rev-parse HEAD)" -t dlut-devzone-aio:check .
-bash tests/image.sh dlut-devzone-aio:check
+bash tests/image.sh dlut-devzone-aio:check dlut-devzone-aio:test
 ```
 
 部署模拟测试使用本地摘要和命令替身检查传输协议、错误输入、容器切换及回滚。正式 GitHub 签名和目标服务器的互通性在第一次手动发布时验证。

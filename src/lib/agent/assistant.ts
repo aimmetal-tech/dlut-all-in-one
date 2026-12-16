@@ -1,3 +1,4 @@
+import { generalRule, type WikiRule } from "./wiki.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { noticePath } from "../notices/feed.ts";
 import type { IndexedNotice, NoticeIndex } from "../notices/index.ts";
@@ -10,10 +11,11 @@ import { attachmentRule, createRetrieval, noticeScopePrompt, read, search, type 
 import type { SemanticBackend, SearchIndex } from "./semantic.ts";
 import { studentContext, type StudentData, type StudentRequest } from "./student.ts";
 
-type Index = Pick<NoticeIndex, "read" | "status" | "hasContent"> & SearchIndex;
+type Index = Pick<NoticeIndex, "read" | "status" | "hasContent"> & SearchIndex & Partial<Pick<NoticeIndex,"evidence"|"current">>;
 export type Assistant = {
   index: Index;
   model: Model;
+  wiki?: (question:string)=>Promise<WikiRule[]>;
   vectors?: SemanticBackend;
   student?: (request: StudentRequest) => Promise<StudentData>;
   sync?: Promise<void>;
@@ -81,13 +83,32 @@ ${calendar.prompt}${prompt}`,
       }
       personalPrompt = prompt;
     }
+    const wiki = mode==="rag" && assistant.wiki && !harness.reference && !harness.data.followUp
+      && !/最新|近期|最近|名单|公示|截止时间|第.{1,6}周|附件下载/.test(question) ? await assistant.wiki(question) : [];
+    signal.throwIfAborted();
+    if (wiki.length && generalRule(question) && !harness.student && !harness.attendance && !harness.data.identifiers.length) {
+      const sources:Citation[]=[];
+      const lines:string[]=[];
+      for(const rule of wiki) {
+        if(index.current && !await index.current(rule.evidence.key,rule.evidence.version)) continue;
+        const number=sources.length+1;
+        sources.push(citation(rule.article,rule.evidence.location+" · "+rule.rule,number));
+        lines.push((rule.scope?rule.scope+"，":"")+rule.rule+" ["+number+"]");
+      }
+      if(lines.length) {
+        emit({type:"delta",text:lines.join("\n")});
+        emit({type:"done",sources});
+        end="answered";
+        return;
+      }
+    }
     let preparing = false;
-    if (sync && index.status().partial) {
+    if (sync && !await index.hasContent() && (await index.status()).partial) {
       emit({ type: "status", text: "正在同步通知…" });
       // 首次回填可能很慢，等待时间计入本轮预算，取消提问不影响共享同步任务。
       preparing = await Promise.race([sync.then(() => false), delay(15_000, true, { signal, ref: false })]);
     }
-    if (!index.hasContent()) {
+    if (!await index.hasContent()) {
       emit({ type: "error", text: preparing ? "通知正在同步，请稍后重试。" : "暂时无法同步学校通知，请稍后重试。" });
       end = "unavailable";
       return;
@@ -109,7 +130,7 @@ ${calendar.prompt}${prompt}`,
       signal.throwIfAborted();
       if (hits.size) {
         round = 1;
-        answer = await generateRag(harness, time, tools, assistant, signal, emit);
+        answer = await generateRag(harness, time, tools, assistant, signal, emit, wiki);
       }
     } else {
       const system = `${noticeScopePrompt}
@@ -186,7 +207,7 @@ matchType 为 partial 表示片段匹配，semantic 只表示语义接近，必�
       }
     }
 
-    const { partial, stale } = index.status();
+    const { partial, stale } = await index.status();
     const warning = [partial && (preparing ? "历史通知正在同步。" : "部分通知同步失败。"),
       stale && "通知更新延迟，结果可能已过期。"].filter(Boolean).join("") || undefined;
     // 模型拒答时，只补回标题直接覆盖所问事项、正文明确指向附件的目标周通知。
@@ -224,6 +245,9 @@ matchType 为 partial 表示片段匹配，semantic 只表示语义接近，必�
     if ((!numbers.size && answer.trim() !== harness.attendance) || [...numbers].some(n => n < 1 || n > selected.size)) {
       end = "invalid-citation";
       throw new Error("回答引用无效");
+    }
+    for (const {article,number} of selected.values()) {
+      if(numbers.has(number) && article.version && index.current && !await index.current(article.key,article.version))throw Error("来源已更新");
     }
     const sources = [...selected.values()].flatMap(({ article, number, snippet }) => {
       if (!numbers.has(number)) return [];

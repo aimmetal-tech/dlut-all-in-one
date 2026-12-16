@@ -1,12 +1,8 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { literal, normalize, type ArticleRules, type NoticeHit, type Search } from "../notices/bm25.ts";
 import { dimensions, EmbeddingError, type Embedder } from "../notices/embedding.ts";
 import type { IndexedNotice, NoticeIndex } from "../notices/index.ts";
-import { candidates } from "../notices/hnsw.ts";
-import { vectorFile, type Passage, type PassageIndex } from "../notices/vectors.ts";
+import { type Passage } from "../notices/vectors.ts";
 import { matchesSource } from "../notices/feed.ts";
-import { dataDir } from "../site/paths.ts";
 import type { buildHarness } from "./harness.ts";
 
 
@@ -15,28 +11,44 @@ export type SearchIndex = {
 };
 type Encoded = { digest: string; vector: Float32Array };
 export type SemanticBackend = {
-  revision?: () => number;
+  revision?: () => number | Promise<number>;
   encode: (query: string, signal: AbortSignal) => Promise<Encoded>;
   rank?: (digest: string, vector: Float32Array, search: Search, signal: AbortSignal) => NoticeHit[] | undefined | Promise<NoticeHit[] | undefined>;
-  snapshot: (digest: string) => Passage[] | undefined;
+  snapshot?: (digest: string) => Passage[] | undefined;
 };
 export type SemanticStatus = { status: string; reused: boolean; ms: number };
 
-export function noticeVectors(index: Pick<NoticeIndex, "vectorSnapshot" | "revision" | "vectorIndex" | "rangeKeys">, client: Embedder, directory = dataDir): SemanticBackend {
+export function noticeVectors(index:NoticeIndex,client:Embedder):SemanticBackend {
   return {
-    revision: () => index.revision("vectors"),
-    async encode(query, signal) {
-      if (!existsSync(join(directory, vectorFile))) throw new EmbeddingError("not-ready");
-      const [vector] = await client.embed([query], signal);
-      return { digest: client.version, vector };
+    revision:()=>index.revision(),
+    async encode(query,signal) {
+      const [vector]=await client.embed([query],signal);
+      return {digest:client.version,vector};
     },
-    rank(digest, vector, search) {
-      const data = index.vectorIndex(directory, digest);
-      if (!data?.count) return;
-      return ranked(data, vector, search, index).hits;
-    },
-    snapshot(digest) {
-      return index.vectorSnapshot(directory, digest);
+    async rank(digest,vector,input,signal) {
+      signal.throwIfAborted();
+      const rows=await index.db.all(`SELECT n.key,n.source,n.date,n.title,n.url,n.version,n.text,n.attachments,
+        best.similarity,best.body,best.part,best.location FROM notices n CROSS JOIN LATERAL (
+          SELECT 1-(p.embedding <=> $1::vector) AS similarity,p.body,p.part,p.location FROM passages p
+          WHERE p.key=n.key AND p.version=n.version AND p.model=$2
+          AND NOT EXISTS (SELECT 1 FROM passages other WHERE other.key=p.key AND other.version=p.version
+            AND other.part=p.part AND other.model IS DISTINCT FROM $2)
+          ORDER BY p.embedding <=> $1::vector LIMIT 1) best
+        WHERE NOT n.stale AND n.date BETWEEN $3 AND $4 AND ($5::text IS NULL OR n.source=$5 OR ($5='software' AND n.source LIKE 'ss-%'))
+        ORDER BY best.similarity DESC,n.date DESC,n.key DESC`,JSON.stringify([...vector]),digest,input.from??"",input.to??"9999-12-31",input.source??null);
+      signal.throwIfAborted();
+      if(!rows.length) return;
+      const hits:NoticeHit[]=[];
+      for(const row of rows){
+        if(row.similarity<similarityThreshold) break;
+        const {similarity,body,part,location,...article}=row;
+        if(part!=="body")article.text+="\n"+body;
+        if(!eligible(article as IndexedNotice,input))continue;
+        hits.push({key:row.key,source:row.source,title:row.title,date:row.date,url:row.url,version:row.version,
+          similarity,snippet:(part==="body"?"":location+" ")+body,matchedTerms:[],bm25:null,matchType:"semantic",ranks:{}});
+      }
+      if(input.scope) hits.sort((a,b)=>Number(input.scope!.matches(b.title))-Number(input.scope!.matches(a.title)));
+      return hits.slice(0,10).map((hit,i)=>({...hit,ranks:{semantic:i+1}}));
     },
   };
 }
@@ -79,29 +91,6 @@ export function nearest(passages: Passage[], vector: Float32Array, search: Searc
   const other = (h: NoticeHit) => search.scope && !search.scope.matches(h.title) ? 1 : 0;
   return [...best.values()].sort((a, b) => other(a) - other(b) || b.similarity! - a.similarity!
     || b.date.localeCompare(a.date) || b.key.localeCompare(a.key)).slice(0, 10);
-}
-
-export function ranked(data: PassageIndex, vector: Float32Array, search: Search,
-  index: Pick<NoticeIndex, "rangeKeys">) {
-  const exact = (path: "exact" | "fallback") => {
-    const subset = search.source || search.from || search.to;
-    const rows = subset ? index.rangeKeys(search).flatMap(k => data.articles.get(k) ?? []) : data.all();
-    return { hits: nearest(rows, vector, search), path, scanned: rows.length };
-  };
-  if (data.count <= 512 || search.scope?.strict || search.accepts || search.source || search.from || search.to) {
-    return exact("exact");
-  }
-  for (const limit of [100, 400]) {
-    const keys = candidates(data, vector, limit);
-    if (!keys) break;
-    if (keys.size < 10) continue;
-    const rows = [...keys].flatMap(key => data.articles.get(key)!);
-    const hits = nearest(rows, vector, search);
-    // 软学期优先级高于相似度，不能让往期内容挤掉较远的本学期命中。
-    if (search.scope && hits.some(hit => !search.scope!.matches(hit.title))) continue;
-    return { hits, path: "hnsw" as const, scanned: rows.length };
-  }
-  return exact("fallback");
 }
 
 export function fuse(lexical: NoticeHit[], semantic: NoticeHit[], latest: boolean, scope: Search["scope"], topic?: string) {
@@ -191,38 +180,39 @@ export function createHybridSearch(
       cache.set(query, pending);
     }
     // 查询向量只在本轮复用。等待云端编码时先完成本地关键词检索。
-    const revision = backend.revision?.();
+
     // 先接住编码失败，避免 Worker 冷启动期间产生未处理的 rejection。
     const encoding = pending.then(value => ({ value }), (error: unknown) => ({ error }));
+    const revision = backend.revision ? await backend.revision() : undefined;
     let lexical = await index.search(filtered, signal);
     const elapsed = () => Math.round((performance.now() - start) * 100) / 100;
     try {
       const encoded = await encoding;
       if ("error" in encoded) throw encoded.error;
       const { digest, vector } = encoded.value;
-      const beforeRank = backend.revision?.();
+      const beforeRank = await backend.revision?.();
       signal.throwIfAborted();
       let semantic;
       if (backend.rank) semantic = await backend.rank(digest, vector, filtered, signal);
       else {
-        const passages = backend.snapshot(digest);
+        const passages = backend.snapshot?.(digest);
         if (passages?.length) semantic = nearest(passages, vector, filtered);
       }
       signal.throwIfAborted();
-      if (beforeRank !== backend.revision?.()) throw new EmbeddingError("catalog-changed");
+      if (beforeRank !== await backend.revision?.()) throw new EmbeddingError("catalog-changed");
       if (!semantic) throw new EmbeddingError("not-ready");
       // 云端编码期间可能发生改稿或撤稿，不把旧候选与新快照合并。
-      if (revision !== backend.revision?.()) lexical = await index.search(filtered, signal);
-      if (beforeRank !== backend.revision?.()) return skip("catalog-changed");
+      if (revision !== await backend.revision?.()) lexical = await index.search(filtered, signal);
+      if (beforeRank !== await backend.revision?.()) return skip("catalog-changed");
       return { results: fuse(lexical, semantic, latest, input.scope, input.terms.length > 1 ? topic : undefined),
         semantic: { status: semantic.length ? "ok" : "below-threshold", reused, ms: elapsed() } };
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof EmbeddingError) unavailable = error.message;
       else if (error instanceof Error && error.name === "TimeoutError") unavailable = "timeout";
-      else if (error instanceof Error && "code" in error && error.code === "ERR_SQLITE_ERROR") unavailable = "index-error";
+      else if (error instanceof Error && "code" in error && error.code === "57014") unavailable = "index-error";
       else throw error;
-      return { results: filtered === fallback && revision === backend.revision?.() ? lexical : await index.search(fallback, signal),
+      return { results: filtered === fallback && revision === await backend.revision?.() ? lexical : await index.search(fallback, signal),
         semantic: { status: unavailable, reused, ms: elapsed() } };
     }
   };

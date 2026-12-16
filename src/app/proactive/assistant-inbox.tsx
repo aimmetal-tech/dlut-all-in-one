@@ -13,7 +13,7 @@ import type { Citation } from "@/lib/agent/chat";
 import Administration from "./administration";
 import CitationPreview from "../agent/citation-preview";
 
-type Card = ReturnType<typeof inbox>["cards"][number];
+type Card = Awaited<ReturnType<typeof inbox>>["cards"][number];
 type History = {stamp:number;topic:string;reason:string;action?:string;purpose?:string;state:string;planned:number;attempts?:number};
 type Data = Omit<Profile,"term"> & {learning:boolean;suggestions:{topic:string;days:number}[];term?:{start:string;end:string;courses:string[]};fresh:boolean;cards:Card[];muted:string[];history:History[];follows:Follow[];qq?:string;enabled:boolean;today:string;now:number};
 const field="mt-1 block w-full rounded-md border border-control bg-surface px-3 py-2 text-sm text-ink";
@@ -67,6 +67,7 @@ export default function AssistantInbox() {
       if (signal.aborted) return;
       if (!result.ok) return setError(value.error);
       setData(value);
+      if(input)window.dispatchEvent(new Event("dlut-inbox-change"));
       setConfirm(undefined);
       setEdit(undefined);
       setLater(undefined);
@@ -91,6 +92,25 @@ export default function AssistantInbox() {
     const timer=setTimeout(()=>void load(),0);
     return ()=>{clearTimeout(timer);request.current?.abort();};
   },[]);
+  useEffect(()=>{
+    if(tab!=="收件箱" || edit!==undefined || later || confirm || preview || busy)return;
+    const controller=new AbortController();
+    const refresh=async()=>{
+      if(document.hidden)return;
+      try {
+        const result=await siteFetch("/api/agent/proactive?inbox=1",{signal:controller.signal,cache:"no-store"});
+        if(result.ok) {
+          const next=await result.json();
+          if(!controller.signal.aborted)setData(next);
+        }
+      } catch {
+        // 静默刷新失败保留在读的卡片，手动刷新仍显示错误。
+      }
+    };
+    const timer=setInterval(refresh,60_000);
+    document.addEventListener("visibilitychange",refresh);
+    return ()=>{clearInterval(timer);controller.abort();document.removeEventListener("visibilitychange",refresh);};
+  },[tab,edit,later,confirm,preview,busy]);
   const op=(c:Card,operation:string,target="")=>({action:"outcome",id:c.id,version:c.version,operation,target});
   function open(c:Card,n=c.notice) {
     setPreview({number:1,title:n.title,date:n.date,href:noticePath(n.url)??n.url,files:[],snippet:c.facts.evidence[0].text});
@@ -139,8 +159,9 @@ export default function AssistantInbox() {
         </div>
         <h2 className="section-title wrap-anywhere">{c.facts.topic}</h2>
         <p className="my-2 text-secondary">{c.detail.reason}</p>
+        {c.detail.advice && <p className="my-2 whitespace-pre-line leading-6">{c.detail.advice}</p>}
         {c.facts.actions.map((a,i)=><div key={i} className="my-2 leading-6 wrap-anywhere">
-          {c.detail.summary && c.facts.actions.length===1 ? c.detail.summary : a.text}
+          {c.detail.advice ? null : a.text}
           <div className="flex flex-wrap gap-x-4 text-sm font-medium">
             {[...new Set(a.times.filter(t=>t.kind!=="原定").map(t=>t.kind+" "+t.raw))].map(t=>
               <span key={t} className={t.startsWith("截止")?"text-danger":"text-secondary"}>{t}</span>)}
@@ -176,7 +197,7 @@ export default function AssistantInbox() {
       {data.follows.map(f=><div className="flex flex-wrap items-center gap-3 border-t border-line py-4" key={f.id}>
         <div className="min-w-48 flex-1 wrap-anywhere"><strong>{f.text}</strong>
           <div className="mt-1 text-secondary">{[f.source==="user"?"本人设置":"已接受建议",f.once?"仅下一件":"持续关注",
-            f.until && "截至 "+f.until,f.qq?f.digests.join("、")+" 汇总":"仅站内",f.hours.length && "提前 "+f.hours.join("、")+" 小时",
+            f.until && "截至 "+f.until,f.qq?f.instant?"即时提醒":f.digests.join("、")+" 汇总":"仅站内",f.hours.length && "提前 "+f.hours.join("、")+" 小时",
             f.status==="finished"?"已结束":f.status==="paused"?"已暂停":""].filter(Boolean).join(" · ")}</div></div>
         {f.status!=="finished" && <button className={plain} disabled={busy} onClick={()=>void load({action:"pause",id:f.id,enabled:f.status==="paused"})}>
           {f.status==="paused"?"恢复":"暂停"}</button>}
@@ -192,7 +213,7 @@ export default function AssistantInbox() {
       <form className={block+" space-y-4"} onSubmit={e=>{
         e.preventDefault(); void load({action:"preferences",...Object.fromEntries(new FormData(e.currentTarget))});
       }}>
-        <h2 className="section-title">本人设置</h2>
+        <h2 className="section-title">本人设置{data.year && <span className="ml-2 text-sm text-secondary">{data.year} 级</span>}</h2>
         <div className="grid gap-3 sm:grid-cols-2">
           <label>培养层次<select className={field} name="level" defaultValue={data.level}><option value="">未设置</option>
             {["本科生","硕士生","博士生","研究生"].map(l=><option key={l}>{l}</option>)}</select></label>
@@ -208,14 +229,14 @@ export default function AssistantInbox() {
         <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="section-title">教务同步</h2>
           {data.synced ? <div className="flex gap-4">
             <button className={plain} disabled={busy} onClick={()=>void syncSchool()}>刷新课表</button>
-            <button className="text-danger" onClick={()=>setConfirm({title:"停止同步并删除入学年份和课程快照",body:{action:"school",enabled:false}})}>停止并删除</button>
+            <button className="text-danger" onClick={()=>setConfirm({title:"停止课表同步并删除课程快照",body:{action:"school",enabled:false}})}>停止并删除</button>
           </div> : <button disabled={busy} className={plain} onClick={()=>void load({action:"school",enabled:true})}>开启同步</button>}
         </div>
         {data.synced && data.updated>0 && <div>
           <div className="mb-2 font-medium">{data.year && data.year+" 级 · "}{time(data.updated)} 更新 · {data.fresh?"有效":"已过期"}</div>
           {data.term && <p className="leading-6">{data.term.start} 至 {data.term.end}<br/>{data.term.courses.join("、")}</p>}
         </div>}
-        <p className="text-secondary">开启后在使用工具箱时同步入学年份和当学期课表。本地判断冲突，24 小时后或学期结束时失效。</p>
+        <p className="text-secondary">登录大工后按学号前四位识别入学年份。课表单独授权，24 小时后或学期结束时失效。</p>
       </section>
       <section className={block}>
         <div className="flex items-center justify-between"><h2 className="section-title">关注建议</h2>
@@ -235,7 +256,7 @@ export default function AssistantInbox() {
         const f=new FormData(e.currentTarget);
         void load({action:"follow",id:edit?.id??"",text:f.get("text"),until:f.get("until"),once:f.has("once"),
           policy:{include:split(f.get("include")),exclude:split(f.get("exclude")),digests:split(f.get("digests")),
-            hours:split(f.get("hours")).map(Number),urgent:f.has("urgent"),qq:f.has("qq")}});
+            hours:split(f.get("hours")).map(Number),urgent:f.has("urgent"),qq:f.has("qq"),instant:f.has("instant"),eligibleOnly:f.has("eligibleOnly")}});
       }}>
         <label className="block">关注主题<input required minLength={2} maxLength={200} className={field} name="text" defaultValue={edit?.text}/></label>
         <div className="grid grid-cols-2 gap-3">{[["include","包含条件"],["exclude","排除条件"],["digests","汇总时段"],["hours","截止前提醒（小时）"]].map(([name,label])=>
@@ -245,6 +266,8 @@ export default function AssistantInbox() {
         <div className="flex flex-wrap gap-3">
           <label><input type="checkbox" name="once" defaultChecked={edit?.once}/> 仅下一件</label>
           <label><input type="checkbox" name="qq" defaultChecked={edit?.qq??true}/> QQ 提醒</label>
+          <label><input type="checkbox" name="instant" defaultChecked={edit?.instant}/> 命中即提醒</label>
+          <label><input type="checkbox" name="eligibleOnly" defaultChecked={edit?.eligibleOnly}/> 仅确认符合条件时推送</label>
           <label><input type="checkbox" name="urgent" defaultChecked={edit?.urgent}/> 紧急时允许夜间提醒</label>
         </div>
         {error && <p role="alert" className="text-danger">{error}</p>}

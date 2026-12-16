@@ -14,7 +14,7 @@ export type Matter = {
   state:string; observed:number; silent:number; change:string; ends:number|null;
 };
 export type Detail = Assessment & { reason:string; matches:(Match & {id:string;text:string})[];
-  why:string; priority:number; rule:string; summary:string;
+  why:string; priority:number; rule:string; summary:string; advice:string;
 };
 export type Impact = {
   user:string; matter:string; version:number; state:string; seen:number|null; created:number;
@@ -25,91 +25,90 @@ export function matterOf(row:Record<string,unknown>):Matter {
   return {...row,facts:JSON.parse(String(row.facts)),notice:JSON.parse(String(row.notice))} as Matter;
 }
 
-export function getImpact(store:PushStore,user:string,matter:string):Impact|undefined {
-  const row = store.db.prepare("SELECT * FROM impacts WHERE user=? AND matter=?").get(user,matter);
+export async function getImpact(store:PushStore,user:string,matter:string):Promise<Impact|undefined> {
+  const row = await store.db.get(`SELECT * FROM impacts WHERE "user"=$1 AND matter=$2`, user, matter);
   if (row) return {...row,detail:JSON.parse(String(row.detail))} as Impact;
 }
 
-export function outcome(store:PushStore,user:string,matter:string,version:number,action:string,target:string,now:number) {
-  store.db.prepare("INSERT INTO outcomes VALUES(?,?,?,?,?,?)").run(user,matter,version,action,target,now);
+export async function outcome(store:PushStore,user:string,matter:string,version:number,action:string,target:string,now:number) {
+  await store.db.run(`INSERT INTO outcomes VALUES($1,$2,$3,$4,$5,$6)`, user, matter, version, action, target, now);
 }
 
-export function finish(store:PushStore,user:string,id:string,state:string,now:number) {
+export async function finish(store:PushStore,user:string,id:string,state:string,now:number) {
   const {db}=store;
-  const row = db.prepare(`UPDATE impacts SET state=? WHERE user=? AND matter=? AND state='open' RETURNING version`)
-    .get(state,user,id);
-  if (row) outcome(store,user,id,Number(row.version),state,"",now);
-  store.cancel(user,state,id,now);
-  db.prepare("UPDATE follows SET status='finished' WHERE user=? AND locked=? AND once_only=1").run(user,id);
+  const row = await db.get(`UPDATE impacts SET state=$1 WHERE "user"=$2 AND matter=$3 AND state='open' RETURNING version`, state, user, id);
+  if (row) await outcome(store,user,id,Number(row.version),state,"",now);
+  await store.cancel(user,state,id,now);
+  await db.run(`UPDATE follows SET status='finished' WHERE "user"=$1 AND locked=$2 AND once_only=1`, user, id);
 }
 
-function closeMatter(store:PushStore,id:string,state:string,now:number) {
-  store.db.prepare("UPDATE matters SET state=? WHERE id=?").run(state,id);
-  for (const {user} of store.db.prepare("SELECT user FROM impacts WHERE matter=?").all(id)) {
-    finish(store,String(user),id,state,now);
+async function closeMatter(store:PushStore,id:string,state:string,now:number) {
+  await store.db.run(`UPDATE matters SET state=$1 WHERE id=$2`, state, id);
+  for (const {user} of await store.db.all(`SELECT "user" FROM impacts WHERE matter=$1`, id)) {
+    await finish(store,String(user),id,state,now);
   }
 }
 
-export function expire(store:PushStore,now:number) {
+export async function expire(store:PushStore,now:number) {
   const {db}=store;
-  for (const {id} of db.prepare("SELECT id FROM matters WHERE state='open' AND ends<=?").all(now)) {
-    closeMatter(store,String(id),"已过期",now);
+  for (const {id} of await db.all(`SELECT id FROM matters WHERE state='open' AND ends<=$1`, now)) {
+    await closeMatter(store,String(id),"已过期",now);
   }
-  db.prepare("UPDATE follows SET status='finished' WHERE until_day!='' AND until_day<?").run(beijing(now));
-  db.prepare("UPDATE agenda_queue SET state='expired',reason='已过期',stamp=? WHERE state='ready' AND expires<=?").run(now,now);
-  db.prepare("UPDATE messages SET state='unknown' WHERE state='sending' AND stamp<=?").run(now-120000);
-  db.prepare(`UPDATE agenda_queue SET state='unknown',reason='回执超时',stamp=? WHERE state='sending'
-    AND batch IN (SELECT id FROM messages WHERE state='unknown')`).run(now);
-  db.prepare(`UPDATE deliveries SET state='unknown' WHERE state='sending' AND claimed<=?`).run(now-120000);
+  await db.run(`UPDATE follows SET status='finished' WHERE until_day!='' AND until_day<$1`, beijing(now));
+  await db.run(`UPDATE agenda_queue SET state='expired',reason='已过期',stamp=$1 WHERE state='ready' AND expires<=$2`, now, now);
+  await db.run(`UPDATE messages SET state='unknown' WHERE state='sending' AND stamp<=$1`, now-120000);
+  await db.run(`UPDATE agenda_queue SET state='unknown',reason='回执超时',stamp=$1 WHERE state='sending'
+    AND batch IN (SELECT id FROM messages WHERE state='unknown')`, now);
+  await db.run(`UPDATE deliveries SET state='unknown' WHERE state='sending' AND claimed<=$1`, now-120000);
 }
 
-export function dispose(store:PushStore,user:string,id:string,version:number,action:string,target:string,now:number) {
+export async function dispose(store:PushStore,user:string,id:string,version:number,action:string,target:string,now:number) {
   const {db}=store;
-  const impact = getImpact(store,user,id);
-  const row = db.prepare("SELECT * FROM matters WHERE id=? AND version=? AND state='open'").get(id,version);
+  const impact = await getImpact(store,user,id);
+  const row = await db.get(`SELECT * FROM matters WHERE id=$1 AND version=$2 AND state='open'`, id, version);
   if (!row || !impact || impact.version!==version || impact.state!=="open") return false;
   const m = matterOf(row);
   if (action==="已处理") {
-    recordSignal(store,user,m.facts.topic,action,now);
-    finish(store,user,id,action,now);
+    await recordSignal(store,user,m.facts.topic,action,now);
+    await finish(store,user,id,action,now);
     return true;
   }
   if (action==="已读") {
-    db.prepare("UPDATE evaluations SET seen=coalesce(seen,?) WHERE user=? AND matter=? AND version=?").run(now,user,id,version);
-    return !!db.prepare("UPDATE impacts SET seen=coalesce(seen,?) WHERE user=? AND matter=?").run(now,user,id).changes;
+    await db.run(`UPDATE evaluations SET seen=coalesce(seen,$1) WHERE "user"=$2 AND matter=$3 AND version=$4`, now, user, id, version);
+    return !!await db.run(`UPDATE impacts SET seen=coalesce(seen,$1) WHERE "user"=$2 AND matter=$3`, now, user, id);
   }
   if (action==="稍后") {
-    const next = db.prepare(`SELECT id,available,expires FROM agenda_queue WHERE user=? AND matter=? AND state='ready'
-      ORDER BY available LIMIT 1`).get(user,id);
+    const next = await db.get(`SELECT id,available,expires FROM agenda_queue WHERE "user"=$1 AND matter=$2 AND state='ready'
+      ORDER BY available LIMIT 1`, user, id);
     const time = Number(target);
     const limit=next?.expires??m.ends;
     if (!Number.isSafeInteger(time) || time<=Math.max(now,Number(next?.available??0)) ||
         (limit!==null && time>=Number(limit))) return false;
-    if (next) db.prepare("UPDATE agenda_queue SET available=?,reason='稍后提醒' WHERE id=?").run(time,next.id);
-    else db.prepare("UPDATE impacts SET snooze=? WHERE user=? AND matter=?").run(time,user,id);
+    if (next) await db.run(`UPDATE agenda_queue SET available=$1,reason='稍后提醒' WHERE id=$2`, time, next.id);
+    else await db.run(`UPDATE impacts SET snooze=$1 WHERE "user"=$2 AND matter=$3`, time, user, id);
   } else if (action==="不相关") {
     if (target ? !impact.detail.matches.some(r=>r.id===target) : impact.detail.matches.length) return false;
-    store.cancel(user,"不相关",id,now);
-    db.prepare("UPDATE follows SET locked=NULL WHERE user=? AND id=? AND locked=?").run(user,target,id);
-    if (impact.detail.matches.length<=1) db.prepare("UPDATE impacts SET state='hidden' WHERE user=? AND matter=?").run(user,id);
+    await store.cancel(user,"不相关",id,now);
+    await db.run(`UPDATE follows SET locked=NULL WHERE "user"=$1 AND id=$2 AND locked=$3`, user, target, id);
+    if (impact.detail.matches.length<=1) await db.run(`UPDATE impacts SET state='hidden' WHERE "user"=$1 AND matter=$2`, user, id);
   } else if (action==="关闭此类") {
-    db.prepare("INSERT OR IGNORE INTO muted VALUES(?,?)").run(user,m.facts.category);
-    for (const item of db.prepare(`SELECT id FROM matters WHERE json_extract(facts,'$.category')=?`).all(m.facts.category)) {
-      store.cancel(user,"已关闭此类",String(item.id),now);
-      db.prepare("UPDATE impacts SET state='hidden' WHERE user=? AND matter=? AND state='open'").run(user,item.id);
+    await db.run(`INSERT INTO muted VALUES($1,$2) ON CONFLICT DO NOTHING`, user, m.facts.category);
+    for (const item of await db.all(`SELECT id FROM matters WHERE (facts::jsonb->>'category')=$1`, m.facts.category)) {
+      await store.cancel(user,"已关闭此类",String(item.id),now);
+      await db.run(`UPDATE impacts SET state='hidden' WHERE "user"=$1 AND matter=$2 AND state='open'`, user, item.id);
     }
     target=m.facts.category;
   } else if (action==="会参加" || action==="取消参加") {
-    db.prepare("UPDATE impacts SET attending=? WHERE user=? AND matter=?").run(+(action==="会参加"),user,id);
+    await db.run(`UPDATE impacts SET attending=$1 WHERE "user"=$2 AND matter=$3`, +(action==="会参加"), user, id);
   } else return false;
-  if (["不相关","关闭此类","会参加"].includes(action)) recordSignal(store,user,m.facts.topic,action,now);
-  outcome(store,user,id,version,action,target,now);
+  if (["不相关","关闭此类","会参加"].includes(action)) await recordSignal(store,user,m.facts.topic,action,now);
+  await outcome(store,user,id,version,action,target,now);
   return true;
 }
 
-export function currentMatter(store:PushStore,index:NoticeIndex,id:string) {
-  const rows=store.db.prepare("SELECT key,version FROM matter_sources WHERE matter=? AND current=1").all(id);
-  return rows.length>0 && rows.every(r=>index.current(String(r.key),Number(r.version)));
+export async function currentMatter(store:PushStore,index:NoticeIndex,id:string) {
+  const rows=await store.db.all(`SELECT key,version FROM matter_sources WHERE matter=$1 AND current=1`, id);
+  return rows.length>0 && (await Promise.all(rows.map(async r=>await index.current(String(r.key),Number(r.version))))).every(Boolean);
 }
 
 const keyName=(topic:string)=>normalize(topic).replace(/关于|的?通知|补充|延期|延长|更正|调整|变更|取消|撤销|撤回|[《》“”()]/g,"")
@@ -161,13 +160,13 @@ function material(f:Facts) {
     f.evidence.filter(e=>/地点|考场|教室|改为|重新提交/.test(e.text)).map(e=>normalize(e.text))]);
 }
 
-function applyVersion(store:PushStore,v:NoticeVersion,notice:IndexedNotice|undefined,items:Facts[],now:number) {
+async function applyVersion(store:PushStore,v:NoticeVersion,notice:IndexedNotice|undefined,items:Facts[],now:number) {
   const {db}=store;
-  const keys=db.prepare("SELECT matter FROM matter_sources WHERE key=? AND current=1").all(v.key);
+  const keys=await db.all(`SELECT matter FROM matter_sources WHERE key=$1 AND current=1`, v.key);
   const affected=new Set(keys.map(k=>String(k.matter)));
-  const candidates=db.prepare(`SELECT * FROM matters WHERE state='open' OR key=? OR
-    (state='已过期' AND ends>=?)`).all(v.key,now-30*86400000).map(matterOf);
-  db.prepare("UPDATE matter_sources SET current=0 WHERE key=?").run(v.key);
+  const candidates=(await db.all(`SELECT * FROM matters WHERE state='open' OR key=$1 OR
+    (state='已过期' AND ends>=$2)`, v.key, now-30*86400000)).map(matterOf);
+  await db.run(`UPDATE matter_sources SET current=0 WHERE key=$1`, v.key);
   const assigned=new Set<string>();
   if (notice) for (const [i,facts] of items.entries()) {
     const same=candidates.filter(m=>affected.has(m.id) && related(m,notice,facts));
@@ -176,16 +175,15 @@ function applyVersion(store:PushStore,v:NoticeVersion,notice:IndexedNotice|undef
     const id=prior?.id ?? hash([v.key,v.id,i]);
     assigned.add(id);
     affected.add(id);
-    db.prepare("INSERT INTO matter_sources VALUES(?,?,?,?,?,1)")
-      .run(id,v.key,v.id,JSON.stringify(facts),JSON.stringify(notice));
+    await db.run(`INSERT INTO matter_sources VALUES($1,$2,$3,$4,$5,1)`, id, v.key, v.id, JSON.stringify(facts), JSON.stringify(notice));
   }
   for (const id of affected) {
-    const rows=db.prepare(`SELECT * FROM matter_sources WHERE matter=? AND current=1 ORDER BY
-      json_extract(notice,'$.date'),version`).all(id).map(matterOf);
+    const rows=(await db.all(`SELECT * FROM matter_sources WHERE matter=$1 AND current=1 ORDER BY
+      (notice::jsonb->>'date'),version`, id)).map(matterOf);
     const latest=rows.at(-1);
     const prior=candidates.find(m=>m.id===id);
     if (!latest) {
-      closeMatter(store,id,"已撤回",now);
+      await closeMatter(store,id,"已撤回",now);
       continue;
     }
     const facts=rows.slice(1).reduce((f,r)=>combine(f,r.facts,r.notice),rows[0].facts);
@@ -194,12 +192,11 @@ function applyVersion(store:PushStore,v:NoticeVersion,notice:IndexedNotice|undef
     if (calledOff) facts.actions=[{text:latest.notice.title,times:[]}];
     const same=prior && prior.state==="open" && material(prior.facts)===material(facts) && !cancelled;
     const reason=calledOff?"安排取消":!prior?"首次发现":same?prior.change:cancelled?"已撤回":"事项变更";
-    db.prepare(`INSERT OR REPLACE INTO matters(id,version,key,facts,notice,state,observed,silent,change,ends)
-      VALUES(?,?,?,?,?,'open',?,?,?,?)`).run(id,same?prior.version:v.id,latest.key,JSON.stringify(facts),
-      JSON.stringify(latest.notice),same?prior.observed:v.observed,same?prior.silent:v.silent,reason,schedule(facts).end);
-    if (cancelled) closeMatter(store,id,"已撤回",now);
-    else if (!same && prior) db.prepare(`UPDATE agenda_queue SET state='cancelled',reason='事项变更',stamp=?
-      WHERE matter=? AND state='ready'`).run(now,id);
+    await db.run(`INSERT INTO matters(id,version,key,facts,notice,state,observed,silent,change,ends)
+      VALUES($1,$2,$3,$4,$5,'open',$6,$7,$8,$9) ON CONFLICT (id) DO UPDATE SET version=excluded.version,key=excluded.key,facts=excluded.facts,notice=excluded.notice,state=excluded.state,observed=excluded.observed,silent=excluded.silent,change=excluded.change,ends=excluded.ends`, id, same?prior.version:v.id, latest.key, JSON.stringify(facts), JSON.stringify(latest.notice), same?prior.observed:v.observed, same?prior.silent:v.silent, reason, schedule(facts).end);
+    if (cancelled) await closeMatter(store,id,"已撤回",now);
+    else if (!same && prior) await db.run(`UPDATE agenda_queue SET state='cancelled',reason='事项变更',stamp=$1
+      WHERE matter=$2 AND state='ready'`, now, id);
   }
 }
 
@@ -213,32 +210,37 @@ function historicalCandidate(n:IndexedNotice,from:string,today:number,terms:stri
   return false;
 }
 
-export async function updateMatters(store:PushStore,index:NoticeIndex,model:Model,now:number) {
+export async function updateMatters(store:PushStore,index:NoticeIndex,model:Model,now:number,key?:string) {
   const {db}=store;
   const from = academicCalendar(new Date(now)).current?.start ?? beijing(now-90*86400000);
-  const terms = db.prepare("SELECT text FROM follows WHERE status='active'").all()
+  const terms = (await db.all(`SELECT text FROM follows WHERE status='active'`))
     .flatMap(r=>normalize(String(r.text)).match(/[a-z]+\d*|[\u4e00-\u9fa5]{2,}/g)??[]);
-  const processed = db.prepare("SELECT version FROM consumed WHERE key=?");
-  for (const v of index.versions()) {
-    if (processed.get(v.key)?.version===v.id) continue;
-    const n = index.read(v.key);
+  const processed = async (key:string) => await db.get(`SELECT version FROM consumed WHERE key=$1`, key);
+  for (const v of await index.versions(key)) {
+    if ((await processed(v.key))?.version===v.id) continue;
+    const n = await index.read(v.key);
     if (n && v.silent && !historicalCandidate(n,from,now,terms)) continue;
     let facts:Facts[]=[];
     if (n) {
-      const saved=index.facts(v,extractor);
+      const attachment=await index.evidence(v.key,v.id);
+      if(attachment)n.text+="\n"+attachment;
+      const saved=await index.facts(v,extractor);
       try {
         facts = saved ? JSON.parse(saved) : await extractFacts(n,model);
-        if (!saved) index.facts(v,extractor,JSON.stringify(facts));
+        if (!saved) await index.facts(v,extractor,JSON.stringify(facts));
       } catch {
+        if(key) throw Error("事项抽取未完成");
         console.warn("事项抽取未完成",v.key,v.id);
         continue;
       }
     }
-    if (index.version(v.key)?.id!==v.id || (n && !index.current(v.key,v.id))) continue;
-    store.transaction(()=>{
-      if (processed.get(v.key)?.version===v.id) return;
-      applyVersion(store,v,n,facts,now);
-      db.prepare("INSERT OR REPLACE INTO consumed VALUES(?,?)").run(v.key,v.id);
+    if ((await index.version(v.key))?.id!==v.id || (n && !await index.current(v.key,v.id))) continue;
+    await store.transaction(async ()=>{
+      await db.run("SELECT pg_advisory_xact_lock(12092161)");
+      if ((await processed(v.key))?.version===v.id || (await index.version(v.key))?.id!==v.id) return;
+      await applyVersion(store,v,n,facts,now);
+      await db.run("UPDATE notice_versions SET analyzed=$1 WHERE id=$2",Date.now(),v.id);
+      await db.run(`INSERT INTO consumed VALUES($1,$2) ON CONFLICT (key) DO UPDATE SET version=excluded.version`, v.key, v.id);
     });
   }
 }

@@ -83,7 +83,7 @@ test("先按来源筛选，再按时间倒序合并，去重且保留同日顺�
   assert.deepEqual(filterNotices(feeds, "all", "不存在"), []);
 });
 
-test("单栏失败时保留其他栏，合并并发请求，10 分钟后失败沿用旧数据并可恢复", async (t) => {
+test("单栏失败时保留其他栏，合并并发请求，5 分钟后失败沿用旧数据并可恢复", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 10000 });
   t.mock.method(console, "warn", () => {});
   let calls = 0;
@@ -96,7 +96,7 @@ test("单栏失败时保留其他栏，合并并发请求，10 分钟后失败�
   assert.equal(first.status, "ok");
   assert.equal(other.status, "unavailable");
   assert.equal(duplicate, first);
-  t.mock.timers.tick(599999);
+  t.mock.timers.tick(299999);
   assert.deepEqual(await read("campus"), first);
   assert.equal(calls, 2);
   t.mock.timers.tick(1);

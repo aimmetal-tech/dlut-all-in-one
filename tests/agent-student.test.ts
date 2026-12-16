@@ -1,3 +1,4 @@
+import { testDatabase } from "./postgres.ts";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -100,22 +101,21 @@ test("聊天接口按工具箱用户读取教务数据，未登录不采信客�
   const { SiteStore } = await import("../src/lib/site/store.ts");
   const { ConversationStore } = await import("../src/lib/agent/conversation.ts");
   const { pushStore } = await import("../src/lib/agent/proactive/store.ts");
-  const store = new SiteStore(dir);
-  const db = new ConversationStore(dir);
+  const pg=await testDatabase(t);
+  const store = new SiteStore(pg);
+  const db = new ConversationStore(pg);
   t.after(async () => {
-    store.close();
-    db.close();
-    pushStore().db.close();
+
     await rm(dir, { recursive: true, force: true });
   });
-  const token = await store.register("student", "test-password", store.issue(null));
-  const id = store.user(token)!.id;
-  const other = await store.register("student2", "test-password", store.issue(id));
+  const token = await store.register("student", "test-password", await store.issue(null));
+  const id = (await store.user(token))!.id;
+  const other = await store.register("student2", "test-password", await store.issue(id));
   const account = schoolAccount(id);
   await account.session.submit({ action: "start" });
   const host = "127.0.0.1:3000", origin = "http://" + host;
   const assistant: Assistant = {
-    index: { status: () => assert.fail(), hasContent: () => false, search: () => assert.fail(), read: () => assert.fail() },
+    index: { status: async () => assert.fail(), hasContent: async () => false, search: () => assert.fail(), read: () => assert.fail() },
     model: async ({tools}) => {
       if (tools[0]?.name==="concern_intent") return [{type:"tool_use",name:"concern_intent",id:"1",
         input:{op:"add",target:0,confidence:"high",clarification:"",interest:{text:"CSP 报名",once:false,until:"",
@@ -139,19 +139,19 @@ test("聊天接口按工具箱用户读取教务数据，未登录不采信客�
   assert.match(loggedOut, /登录大工/);
   assert.doesNotMatch(loggedOut, /示例甲|伪造/);
   assert.equal(reads, 1);
-  pushStore().consent(id,true);
-  pushStore().snapshot(id,profile.studentNumber);
-  assert.equal(pushStore().profile(id).year,"2023");
+  await pushStore().consent(id,true);
+  await pushStore().snapshot(id,profile.studentNumber);
+  assert.equal((await pushStore().profile(id)).year,"2023");
   const stale = await send(token, "看一下我的课表", 2);
   assert.match(stale, /"type":"error"/);
   assert.doesNotMatch(stale, /已退出的课表|"done"/);
   assert.equal(account.session.version, undefined);
-  assert.equal(pushStore().profile(id).year,undefined);
-  assert.equal(db.read(id).revision, 2);
+  assert.equal((await pushStore().profile(id)).year,undefined);
+  assert.equal((await db.read(id)).revision, 2);
   assert.match(await send(token,"以后有 CSP 报名通知告诉我",2),/已关注/);
-  assert.equal(pushStore().follows(id).length,1);
-  assert.equal(pushStore().follows(id)[0].text,"CSP 报名");
-  assert.equal(pushStore().follows(store.user(other)!.id).length,0);
+  assert.equal((await pushStore().follows(id)).length,1);
+  assert.equal((await pushStore().follows(id))[0].text,"CSP 报名");
+  assert.equal((await pushStore().follows((await store.user(other))!.id)).length,0);
 });
 
 test("个人课表绕过通知同步和检索，混合问题保留通知证据和引用校验", async () => {
@@ -159,7 +159,7 @@ test("个人课表绕过通知同步和检索，混合问题保留通知证据�
   const events: AnswerEvent[] = [];
   const signal = new AbortController().signal;
   const assistant: Assistant = {
-    index: { status: () => assert.fail(), hasContent: () => false, search: () => assert.fail(), read: () => assert.fail() },
+    index: { status: async () => assert.fail(), hasContent: async () => false, search: () => assert.fail(), read: () => assert.fail() },
     student: async request => {
       assert.ok(request.timetable);
       return { timetable };
@@ -181,9 +181,9 @@ test("个人课表绕过通知同步和检索，混合问题保留通知证据�
   const item = { source: "campus" as const, key: "campus/1234", title: "讲座通知",
     date: "2026-12-10", url: "https://example.org/1234", text: "12月14日早上8点讲座。", attachments: [] };
   assistant.index = {
-    status: () => ({ partial: false, stale: false }), hasContent: () => true,
+    status: async () => ({ partial: false, stale: false }), hasContent: async () => true,
     search: () => [{ ...item, snippet: item.text, matchedTerms: ["讲座"], bm25: -1, matchType: "exact", ranks: { relevance: 1 } }],
-    read: () => item,
+    read: async () => item,
   };
   let query = "";
   assistant.vectors = { snapshot: () => undefined, encode: async text => {

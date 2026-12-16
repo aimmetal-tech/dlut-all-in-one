@@ -5,7 +5,6 @@ import { createModel, modelConfig } from "../src/lib/agent/model.ts";
 import { noticeVectors } from "../src/lib/agent/semantic.ts";
 import { bgeM3 } from "../src/lib/notices/embedding.ts";
 import { NoticeIndex } from "../src/lib/notices/index.ts";
-import { dataDir } from "../src/lib/site/paths.ts";
 import { cases, covers, grade, groups } from "./answer-cases.mjs";
 
 const option = process.argv[2];
@@ -16,7 +15,8 @@ if (!config) throw new Error("真实回放需要配置对话模型。");
 const model = createModel(config);
 const client = bgeM3();
 if (!client) throw new Error("请配置独立的 EMBEDDING_API_KEY。");
-const index = new NoticeIndex(dataDir, { readOnly: true });
+const index = new NoticeIndex();
+const documents=()=>index.db.all("SELECT key,title,source,date,text,attachments,version FROM notices ORDER BY key");
 const fingerprint = docs => createHash("sha256").update(JSON.stringify(docs)).digest("hex");
 const histories = new Map(modes.map(mode => [mode, new Map()]));
 
@@ -124,22 +124,22 @@ function report(results) {
 }
 
 try {
-  const docs = index.vectorDocuments();
+  const docs = await documents();
   const hash = fingerprint(docs);
-  const passages = noticeVectors(index, client).snapshot(client.version);
-  if (index.status().partial || !passages?.length) throw new Error("请等待全部公开栏目和本机向量库同步完毕。");
+  const passages=await index.db.get("SELECT count(*) AS length,bool_and(model IS NOT DISTINCT FROM $1) AS ready FROM passages JOIN notices USING(key,version)",client.version);
+  if ((await index.status()).partial || !passages.length || !passages.ready) throw new Error("请等待全部公开栏目和本机向量库同步完毕。");
   for (const sample of cases) {
-    const targets = sample.sources.flat().map(k => index.read(k));
+    const targets = await Promise.all(sample.sources.flat().map(k => index.read(k)));
     if (targets.some(t => !t) || (sample.file && !targets.some(t => t.attachments.some(f => f.name === sample.file))) ||
         (sample.absent && docs.some(d => [d.title, d.text, ...d.attachments.map(f => f.name)].some(s => s.includes(sample.absent))))) {
       throw new Error(sample.id + " 的标注和本机通知不符，请先复核测试集。");
     }
   }
   console.log(JSON.stringify({ model: config.model, documents: docs.length, chunks: passages.length,
-    hash, embeddingVersion: client.version, status: index.status(), started: new Date().toISOString() }));
+    hash, embeddingVersion: client.version, status: (await index.status()), started: new Date().toISOString() }));
   // 对照时预热共享的检索服务。相邻两题在同一模式下并发运行，逐批轮换先后顺序。
   if (modes.length > 1) {
-    index.search({ terms: ["教学通知"] });
+    await index.search({ terms: ["教学通知"] });
     await client.embed(["教学通知"], AbortSignal.timeout(120_000));
   }
   const results = new Map(modes.map(mode => [mode, []]));
@@ -154,7 +154,7 @@ try {
       }
     }
   }
-  if (fingerprint(index.vectorDocuments()) !== hash) {
+  if (fingerprint(await documents()) !== hash) {
     throw new Error("测试期间通知发生变化，请在同步结束后重新测试。");
   }
   for (const [mode, rows] of results) {
@@ -164,5 +164,5 @@ try {
         || rows.some(r => ["error", "timeout"].includes(r.reason))) process.exitCode = 1;
   }
 } finally {
-  index.close();
+  await index.db.close();
 }

@@ -1,22 +1,17 @@
 // 在同一份现有通知库上比较检索结果，不调用对话模型，也不把问题或向量写回数据库。
-import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
 import { academicCalendar, noticeScope } from "../src/lib/agent/calendar.ts";
 import { buildHarness } from "../src/lib/agent/harness.ts";
 import { createRetrieval } from "../src/lib/agent/retrieval.ts";
-import { noticeVectors, nearest, similarityThreshold } from "../src/lib/agent/semantic.ts";
+import { noticeVectors, similarityThreshold } from "../src/lib/agent/semantic.ts";
 import { bgeM3 } from "../src/lib/notices/embedding.ts";
 import { NoticeIndex } from "../src/lib/notices/index.ts";
-import { dataDir } from "../src/lib/site/paths.ts";
 import { exact, paraphrase, multi, metrics, weekly } from "./notice-samples.mjs";
 
 const now = new Date("2026-12-13T12:00:00+08:00");
 const calendar = academicCalendar(now);
 const client = bgeM3();
 if (!client) throw new Error("请配置独立的 EMBEDDING_API_KEY。");
-const index = new NoticeIndex(dataDir, { readOnly: true });
-const db = new DatabaseSync(join(dataDir, "notices.sqlite"), { readOnly: true });
-const version = () => db.prepare("PRAGMA data_version").get().data_version;
+const index = new NoticeIndex();
 const vectors = noticeVectors(index, client);
 const graduate = "courses/8913", csp = "campus/9773", cet = "campus/9893", hall = "campus/9913";
 const course = "campus/8953";
@@ -76,11 +71,8 @@ async function calibrate() {
   for (const [question, target] of calibration) {
     const harness = buildHarness({ question, history: [] }, calendar, now);
     const { vector, digest } = await vectors.encode(harness.query([question]), AbortSignal.timeout(120000));
-    const docs = vectors.snapshot(digest);
-    if (!docs) throw new Error("本机向量库未就绪。");
-    const pool = target ? docs.filter(d => d.article.key === target) : docs;
-    if (!pool.length) throw new Error("缺少校准通知。");
-    const score = nearest(pool, vector, {}, -1)[0].similarity;
+    const { score }=await index.db.get("SELECT max(1-(p.embedding <=> $1::vector)) AS score FROM passages p JOIN notices n USING(key,version) WHERE p.model=$2 AND ($3::text IS NULL OR p.key=$3)",JSON.stringify([...vector]),digest,target??null);
+    if(score===null)throw Error("缺少校准向量。");
     (target ? positive : negative).push(score);
   }
   console.log(JSON.stringify({ minPositive: Math.min(...positive), maxNegative: Math.max(...negative), threshold: similarityThreshold }));
@@ -90,15 +82,15 @@ const latencies = [];
 async function compare([term, targets, previous, keys = []]) {
   const terms = [term].flat();
   const question = terms.join(" ");
-  if ([...targets, ...keys].some(k => !index.read(k))) throw new Error("本地快照缺少验收通知。");
-  const references = keys.map((key, i) => {
-    const article = index.read(key);
+  if ((await Promise.all([...targets,...keys].map(k=>index.read(k)))).some(a=>!a)) throw new Error("本地快照缺少验收通知。");
+  const references = await Promise.all(keys.map(async (key, i) => {
+    const article = await index.read(key);
     return { key, number: i + 1, title: article.title, date: article.date, files: article.attachments.map(a => a.name) };
-  });
+  }));
   const history = previous ? [{ question: previous, references }] : [];
   const harness = buildHarness({ question, history }, calendar, now);
   const scope = noticeScope(question, calendar);
-  const original = index.search({ terms, scope });
+  const original = await index.search({ terms, scope });
   const trace = [];
   const tools = createRetrieval(index, harness, AbortSignal.timeout(10000), e => trace.push(e), vectors);
   await tools.run({ type: "tool_use", id: "test", name: "search_notices", input: { terms } }, 1);
@@ -110,7 +102,7 @@ async function compare([term, targets, previous, keys = []]) {
 }
 
 try {
-  const before = version();
+  const before = await index.revision();
   await calibrate();
   let failed = false;
   for (const [name, cases] of [["original", [...exact, ...paraphrase, ...multi]], ["oral", oral], ["follow", followUps]]) {
@@ -136,9 +128,8 @@ try {
   latencies.sort((a, b) => a - b);
   console.log(JSON.stringify({ unrelated: negatives, medianMs: latencies[Math.floor(latencies.length / 2)],
     p95Ms: latencies[Math.floor(latencies.length * 0.95)] }));
-  if (before !== version()) throw new Error("评估时通知库有更新，请重新对照。");
+  if (before !== await index.revision()) throw new Error("评估时通知库有更新，请重新对照。");
   if (failed || negatives.some(n => n > 0)) process.exitCode = 1;
 } finally {
-  db.close();
-  index.close();
+  await index.db.close();
 }

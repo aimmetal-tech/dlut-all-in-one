@@ -5,7 +5,7 @@ import { Button, Dialog } from "tdesign-react/lib";
 import { siteFetch } from "@/lib/site/navigation";
 import type { dashboard } from "@/lib/agent/proactive/metrics";
 
-type Report=ReturnType<typeof dashboard>;
+type Report=Awaited<ReturnType<typeof dashboard>>;
 const time=(value:number)=>new Date(value).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",dateStyle:"short",timeStyle:"short"});
 
 export default function Administration() {

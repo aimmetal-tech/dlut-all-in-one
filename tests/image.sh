@@ -3,15 +3,31 @@
 set -euo pipefail
 image=${1:?需要指定镜像}
 volume=$(docker volume create)
+files=$(docker volume create)
+network=$(docker network create "dlut-smoke-$$")
+database=
 container=
 cleanup() {
   if [[ -n $container ]]; then docker rm -f "$container" >/dev/null; fi
-  docker volume rm "$volume" >/dev/null
+  if [[ -n $database ]]; then docker rm -f "$database" >/dev/null; fi
+  docker volume rm "$volume" "$files" >/dev/null
+  docker network rm "$network" >/dev/null
 }
 trap cleanup EXIT
+database=$(docker run -d --network "$network" --network-alias postgres --tmpfs /var/lib/postgresql/data \
+  -e POSTGRES_PASSWORD=fixture pgvector/pgvector:pg17-bookworm)
+for _ in {1..60}; do
+  if docker exec "$database" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+url=postgresql://postgres:fixture@postgres:5432/postgres
+if [[ -n ${2:-} ]]; then
+  docker run --rm --network "$network" -e TEST_DATABASE_URL="$url" "$2" node scripts/test.mjs
+fi
 
 start() {
   container=$(docker run -d --publish 127.0.0.1::3000 --cap-drop=ALL --security-opt=no-new-privileges \
+    --network "$network" -e DATABASE_URL="$url" --mount "type=volume,src=$files,dst=/files" \
     --mount "type=volume,src=$volume,dst=/home/node/.local/share/DLUT-DevZone-AIO" "$image")
   local address
   address=$(docker port "$container" 3000/tcp)
@@ -28,41 +44,15 @@ start() {
 }
 
 start
-# 在最终镜像中用独立目录检验 Worker、FTS5、原生 HNSW 和离线精排。
 docker exec -i "$container" node --input-type=module <<'JS'
 import assert from "node:assert/strict";
-import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
-import { Worker } from "node:worker_threads";
-import { NoticeIndex } from "./src/lib/notices/index.ts";
-import { noticeRef } from "./src/lib/notices/feed.ts";
-const dir = await mkdtemp("/tmp/retrieval-");
-const index = new NoticeIndex(dir);
-const docs = Array.from({ length: 520 }, (_, i) => ({
-  source: "campus", title: "教学通知" + i, date: "2026-12-01", url: noticeRef("campus", String(i)).url,
-}));
-index.merge([{ source: "campus", notices: docs, status: "ok" }], true);
-for (const [i, doc] of docs.entries()) index.save("campus/" + i, doc.title, []);
-const vector = new Float32Array(1024);
-vector[0] = 1;
-await index.syncVectors({ version: "fixture", embed: async texts => texts.map(() => vector) });
-const worker = new Worker("/app/src/lib/agent/search-worker.ts", { workerData: { directory: dir }, execArgv: [] });
-try {
-  for (const id of [1, 2]) {
-    const response = once(worker, "message", { signal: AbortSignal.timeout(30000) });
-    worker.postMessage({ id, search: { terms: ["教学"] }, cancelled: new Int32Array(new SharedArrayBuffer(4)),
-      encoded: id === 2 ? { vector, digest: "fixture" } : undefined });
-    const [message] = await response;
-    if (message.error) throw message.error;
-    assert.ok(message.result.hits.length >= 10 && message.result.hits.length <= (id === 1 ? 15 : 10));
-    if (id === 2) assert.equal(message.result.path, "hnsw");
-  }
-} finally {
-  await worker.terminate();
-  index.close();
-  await rm(dir, { recursive: true });
-}
-console.log("镜像内 Worker、FTS5 和 HNSW 检索通过");
+import { database } from "./src/lib/database.ts";
+import { extract } from "@xberg-io/xberg";
+const db=database();
+const row=await db.get("SELECT '[1,0]'::vector <=> '[0,1]'::vector AS distance");
+assert.equal(row.distance,1);
+assert.equal(typeof extract,"function");
+await db.close();
 JS
 docker exec -i "$container" node --input-type=module <<'JS'
 import assert from "node:assert/strict";
@@ -111,6 +101,7 @@ docker exec "$container" sh -ec '
   mkdir -p users/00000000-0000-4000-8000-000000000001
   echo fixture > users/00000000-0000-4000-8000-000000000001/credentials.enc
   echo ok > .probe
+  echo files > /files/.probe
 '
 docker rm -f "$container" >/dev/null
 container=
@@ -127,5 +118,5 @@ const result = await fetch(origin + "/api/auth", { headers: { origin, cookie } }
 assert.equal(result.status, 200);
 assert.deepEqual(await result.json(), { stage: "idle" });
 JS
-docker exec "$container" sh -ec 'cd "$HOME/.local/share/DLUT-DevZone-AIO" && test -s accounts.sqlite && test -s conversations.sqlite && test "$(cat .probe)" = ok'
+docker exec "$container" sh -ec 'cd "$HOME/.local/share/DLUT-DevZone-AIO" && test "$(cat /files/.probe)" = files && test "$(cat .probe)" = ok'
 echo '健康检查、静态资源、非特权运行和重建后数据卷复用均通过'

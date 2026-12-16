@@ -68,7 +68,7 @@ export function createFeedReader(request: typeof fetch) {
           if (key.startsWith(prefix)) entry.expires = 0;
         }
       }
-      const ttl = first ? 10 * 60_000 : 60 * 60_000;
+      const ttl = first ? 5 * 60_000 : 60 * 60_000;
       cache.set(url, { ...page, expires: Date.now() + ttl });
       return { source, status: "ok", notices: page.notices };
     } catch (error) {

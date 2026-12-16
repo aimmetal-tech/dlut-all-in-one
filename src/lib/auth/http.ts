@@ -43,7 +43,7 @@ function validAction(data: unknown): data is AuthAction {
   }
 }
 
-type AccessCheck = () => Response | undefined;
+type AccessCheck = () => Response | undefined | Promise<Response | undefined>;
 
 export function createAuthHandler(session: LocalSession) {
   let sequence = 0;
@@ -51,14 +51,14 @@ export function createAuthHandler(session: LocalSession) {
 
   async function run(req: Request, image: boolean, order: number, check?: AccessCheck) {
     let restoring: Extract<AuthAction, { action: "restore" }> | undefined;
-    const json = (code: number, error?: string | AuthError) => {
+    const json = async (code: number, error?: string | AuthError) => {
       const headers = new Headers(noStore);
       if (session.version) headers.set("X-Account-Version", session.version);
       const profile = req.method === "GET" && !image ? session.currentProfile : undefined;
       const feedback = error instanceof AuthError ? error.feedback(!!session.version) : error ? { error } : {};
       const response = Response.json({ ...session.status(), profile, ...feedback }, { status: code, headers });
       // 已排队的同版本请求复用结果，包括断网和认证失败，避免批量重试。
-      if (restoring && order < sequence && !check?.()) {
+      if (restoring && order < sequence && !await check?.()) {
         recovery = { through: sequence, version: restoring.version, response: response.clone() };
       }
       return response;
@@ -69,7 +69,7 @@ export function createAuthHandler(session: LocalSession) {
         await session.clear();
         return json(200);
       }
-      const active = () => !check?.();
+      const active = async () => !await check?.();
       await session.restore(req.method === "GET" && !image ? active : undefined);
       if (image) {
         const data = await session.captcha();
@@ -86,7 +86,7 @@ export function createAuthHandler(session: LocalSession) {
         }
         const input: unknown = await req.json().catch(() => null);
         if (!validAction(input)) return json(400, "请检查登录信息是否完整。");
-        const denied = check?.();
+        const denied = await check?.();
         if (denied) return denied;
         if (input.action === "restore") {
           if (recovery && order <= recovery.through && recovery.version === input.version) return recovery.response.clone();
@@ -111,7 +111,7 @@ export function createAuthHandler(session: LocalSession) {
     if (!permitted(req)) return new Response(null, { status: 403, headers: noStore });
     // 排队期间可能已退出工具箱，取出请求时复核，避免旧请求修改学校会话。
     const order = ++sequence;
-    return session.runExclusive(async () => check?.() ?? run(req, image, order, check))
-      .then(response => check?.() ?? response);
+    return session.runExclusive(async () => await check?.() ?? run(req, image, order, check))
+      .then(async response => await check?.() ?? response);
   };
 }

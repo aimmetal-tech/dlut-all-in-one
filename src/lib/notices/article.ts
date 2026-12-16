@@ -100,7 +100,7 @@ export function createArticleReader(request: typeof fetch) {
   }
   return function get(ref: Reference) {
     const previous = cache.get(ref.url);
-    if (previous && Date.now() - previous.time < 600_000) return Promise.resolve(previous.article);
+    if (previous && Date.now() - previous.time < 300_000) return Promise.resolve(previous.article);
     const active = pending.get(ref.url);
     if (active) return active;
     const task = read(ref).catch(error => {
@@ -112,15 +112,21 @@ export function createArticleReader(request: typeof fetch) {
   };
 }
 
-// 预览、详情和下载校验共享同一份文章，不缓存附件内容。
+// 预览、详情和下载校验共享同一份文章，归档仅复用本篇的已核验附件。
 const local = globalThis as typeof globalThis & { dlutArticles?: ReturnType<typeof createArticleReader> };
 export const getArticle = local.dlutArticles ??= createArticleReader(fetch);
 
 export async function downloadAttachment(article: NoticeArticle, id: string, request = fetch) {
   const file = article.attachments.find(item => item.id === id);
   if (!file) return new Response("通知中没有此附件。", { status: 404 });
+  const result=await fetchAttachment(file,article.url,request);
+  if(result.status===303) return result;
+  return attachmentResponse(file.name,result.body!);
+}
+
+export async function fetchAttachment(file:Attachment,referer:string,request=fetch) {
   const result = await request(file.url, {
-    headers: { Referer: article.url }, redirect: "error", cache: "no-store", signal: AbortSignal.timeout(60_000),
+    headers: { Referer: referer }, redirect: "error", cache: "no-store", signal: AbortSignal.timeout(60_000),
   });
   if (!result.ok || !result.body) {
     await result.body?.cancel();
@@ -136,8 +142,12 @@ export async function downloadAttachment(article: NoticeArticle, id: string, req
       Location: file.url, "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
     } });
   }
-  const filename = encodeURIComponent(file.name).replace(/'/g, "%27");
-  return new Response(result.body, { headers: {
+  return result;
+}
+
+export function attachmentResponse(name:string,body:ReadableStream<Uint8Array>) {
+  const filename = encodeURIComponent(name).replace(/'/g, "%27");
+  return new Response(body, { headers: {
     "Content-Disposition": `attachment; filename*=UTF-8''${filename}`,
     "Content-Type": "application/octet-stream",
     "X-Content-Type-Options": "nosniff",

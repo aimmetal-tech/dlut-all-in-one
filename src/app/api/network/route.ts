@@ -5,7 +5,7 @@ export const runtime = "nodejs";
 
 export async function GET(request: Request) {
   const headers = { "Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin" };
-  const access = siteAccess(request);
+  const access = await siteAccess(request);
   if (access instanceof Response) return access;
   return Response.json({ webvpn: await isOffCampus() }, { headers });
 }

@@ -1,9 +1,7 @@
+import { normalize } from "../src/lib/notices/bm25.ts";
 // 以 2026 年秋季学期为参照，固定查询和相关通知编号，不调用模型。
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { academicCalendar, noticeScope } from "../src/lib/agent/calendar.ts";
 import { NoticeIndex } from "../src/lib/notices/index.ts";
-import { dataDir } from "../src/lib/site/paths.ts";
 import { exact, paraphrase, multi, metrics } from "./notice-samples.mjs";
 
 // 独立复现 8ac8e59 的三路检索，避免在生产路径里保留旧版开关。
@@ -28,12 +26,11 @@ function baseline(rows, terms, scope) {
     .sort(priority).map(r => r.key);
 }
 
-const db = new DatabaseSync(join(dataDir, "notices.sqlite"), { readOnly: true });
-const index = new NoticeIndex(dataDir, { readOnly: true });
+const index = new NoticeIndex();
 try {
-  const version = () => db.prepare("PRAGMA data_version").get().data_version;
-  const before = version();
-  const rows = db.prepare("SELECT key, title, heading, content FROM notices ORDER BY date DESC, key DESC").all();
+  const before = await index.revision();
+  const rows = (await index.db.all("SELECT key,title,text,attachments FROM notices ORDER BY date DESC,key DESC"))
+    .map(r=>({...r,heading:normalize(r.title),content:normalize([r.text,...r.attachments.map(f=>f.name)].join(" "))}));
   const calendar = academicCalendar(new Date("2026-12-12T12:00:00+08:00"));
   const v2 = [], v3 = [], times = [];
   let lost = 0, missedRequired = 0;
@@ -44,7 +41,7 @@ try {
     const ranks = keys => targets.map(key => keys.indexOf(key) + 1);
     const old = ranks(baseline(rows, terms, scope));
     const start = performance.now();
-    const hits = index.search({ terms, scope });
+    const hits = await index.search({ terms, scope });
     times.push(performance.now() - start);
     const next = ranks(hits.map(h => h.key));
     if (v2.length < exact.length) lost += old.filter((rank, i) => rank && !next[i]).length;
@@ -53,15 +50,14 @@ try {
     v3.push(next);
     console.log(JSON.stringify({ id: v2.length, targets, v2: old, v3: next }));
   }
-  if (before !== version()) throw new Error("评估期间通知库发生变更，请在同步完成后重新运行。");
+  if (before !== await index.revision()) throw new Error("评估期间通知库发生变更，请在同步完成后重新运行。");
   const coldMs = times.shift();
   times.sort((a, b) => a - b);
   const a = metrics(v2), b = metrics(v3);
   console.log(JSON.stringify({ documents: rows.length, queries: v2.length, exact: exact.length, lost, missedRequired, v2: a, v3: b,
-    buildMs: +index.searchStats.buildMs.toFixed(2), sqliteKiB: index.searchStats.sqliteBytes / 1024,
+    indexKiB:(await index.db.get("SELECT pg_relation_size('notice_terms')/1024 AS kib")).kib,
     coldMs: +coldMs.toFixed(2), warmMedianMs: +times[Math.floor(times.length / 2)].toFixed(2) }));
   if (lost || missedRequired || b.recall10 <= a.recall10 || b.recall20 < a.recall20 || b.mrr <= a.mrr) process.exitCode = 1;
 } finally {
-  db.close();
-  index.close();
+  await index.db.close();
 }

@@ -1,3 +1,4 @@
+import { lookupWiki } from "./wiki.ts";
 import { AuthError, isWhistleExpired, whistleExpired } from "../auth/errors.ts";
 import { schoolAccount } from "../auth/school.ts";
 import { accountVersion } from "../auth/session.ts";
@@ -19,37 +20,40 @@ import { manageFollow } from "./proactive/follow.ts";
 import { pushStore } from "./proactive/store.ts";
 import { conversationStore, type ConversationStore } from "./conversation.ts";
 import { createModel, modelConfig } from "./model.ts";
-import { workerRetrieval } from "./worker-client.ts";
+import { noticeVectors } from "./semantic.ts";
 
 const headers = { "Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin" };
 
-async function readStudent(userId: string, request: StudentRequest, active: () => boolean): Promise<StudentData> {
+async function readStudent(userId: string, request: StudentRequest, active: () => boolean | Promise<boolean>): Promise<StudentData> {
   const { session } = schoolAccount(userId);
   const login = { unavailable: "请先在「账号管理」登录大工或重新验证。" };
   try {
     const jar = await session.schoolSession(active);
-    if (!jar || !active()) return login;
+    if (!jar || !await active()) return login;
     const version = accountVersion(jar);
     const campus = campusAccess(jar);
     const existing = campus.current();
     const cached = existing && peekStudentProfile(existing);
     const school = existing && cached && !request.timetable ? existing : await campus.connect();
     const current = () => session.version === version && campus.current() === school;
-    if (!current() || !active()) return login;
+    if (!current() || !await active()) return login;
     try {
       const [profile, timetable] = await Promise.all([
         request.profile ? getStudentProfile(school) : undefined,
         request.timetable ? getTimetable(school, new URLSearchParams()) : undefined,
       ]);
-      if (await session.schoolSession() !== jar || !current() || !active()) return login;
-      if (profile) session.setProfile(jar, profile);
+      if (await session.schoolSession() !== jar || !current() || !await active()) return login;
+      if (profile) {
+        session.setProfile(jar, profile);
+        if (await pushStore().rememberYear(userId, profile.studentNumber)) void analyzeNotices();
+      }
       return { profile, timetable, active: current };
     } catch (cause) {
       if (cause instanceof CampusError && [401, 403].includes(cause.status)) {
         if (current()) {
           campus.invalidate(school);
           session.setProfile(jar, undefined);
-        pushStore().clearSchool(userId);
+          await pushStore().clearSchool(userId);
         }
         return login;
       }
@@ -70,11 +74,12 @@ export function service() {
   const config = modelConfig();
   if (!config) return null;
   const index = noticeIndex();
-  return { model: createModel(config), sync: startNoticeSync(), ...workerRetrieval(index, bgeM3()) };
+  const client=bgeM3();
+  return { model:createModel(config), index, wiki:(question:string)=>lookupWiki(index,question), vectors:client && noticeVectors(index,client), sync:startNoticeSync() };
 }
 
-export async function answerForUser(user: string, active: () => boolean, input: ChatInput, assistant: Assistant,
-  signal: AbortSignal, emit: (event: AnswerEvent) => void) {
+export async function answerForUser(user: string, active: () => boolean | Promise<boolean>, input: ChatInput, assistant: Assistant,
+  signal: AbortSignal, emit: (event: AnswerEvent) => void | Promise<void>) {
   let current: StudentData["active"];
   const student = async (request: StudentRequest) => {
     const data = assistant.student ? await assistant.student(request)
@@ -82,35 +87,40 @@ export async function answerForUser(user: string, active: () => boolean, input: 
     current = data.active;
     return data;
   };
+  let pending = Promise.resolve();
   await answerNotices(input, { ...assistant, student }, signal, event => {
-    signal.throwIfAborted();
-    if (!active() || (current && !current())) throw new Error("会话已失效");
-    emit(event);
+    pending = pending.then(async () => {
+      signal.throwIfAborted();
+      if (!await active() || (current && !current())) throw new Error("会话已失效");
+      await emit(event);
+    });
+    void pending.catch(()=>undefined);
   });
+  await pending;
 }
 
 export async function handleChat(req: Request, store?: SiteStore, connect: () => Assistant | null = service,
   conversations?: ConversationStore) {
-  const access = siteAccess(req, store);
+  const access = await siteAccess(req, store);
   if (access instanceof Response) return access;
   const userId = access.user.id;
   const db = conversations ?? conversationStore();
-  if (req.method === "GET") return Response.json(db.read(userId), { headers });
+  if (req.method === "GET") return Response.json(await db.read(userId), { headers });
   const error = (message: string, status: number) => Response.json({ error: message }, { status, headers });
   if (req.headers.get("content-type")?.split(";")[0].trim() !== "application/json") {
     return error("请求格式错误。", 415);
   }
   const input = await req.json().catch(() => null);
   if (!input || !Number.isSafeInteger(input.revision) || input.revision < 0) return error("请刷新页面后重试。", 400);
-  if (!access.active()) return siteUnauthorized();
+  if (!await access.active()) return siteUnauthorized();
   const { question, revision, retry = false } = input;
   if (req.method === "DELETE") {
-    const next = db.reset(userId, revision);
+    const next = await db.reset(userId, revision);
     return next === null ? error(conflictMessage, 409) : Response.json({ revision: next, turns: [] }, { headers });
   }
   if (typeof question !== "string" || !question.trim() || question.length > questionLimit
       || typeof retry !== "boolean" || "history" in input) return error("请检查问题和对话记录。", 400);
-  const history = db.context(userId, revision, retry);
+  const history = await db.context(userId, revision, retry);
   if (!history) return error(conflictMessage, 409);
   const assistant = connect();
   if (!assistant) return error("智能助手尚未配置。", 503);
@@ -124,27 +134,27 @@ export async function handleChat(req: Request, store?: SiteStore, connect: () =>
       const send = (event: ChatEvent) => controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
       try {
         let answer = "";
-        const emit = (event: AnswerEvent) => {
+        const emit = async (event: AnswerEvent) => {
           if (event.type === "delta") answer += event.text;
           if (event.type !== "done") return send(event);
-          const next = db.save(userId, revision, { question, answer, sources: event.sources, warning: event.warning }, retry);
-          if (next!==null && !retry && !managed) recordSignal(pushStore(),userId,question,"提问");
+          const next = await db.save(userId, revision, { question, answer, sources: event.sources, warning: event.warning }, retry);
+          if (next!==null && !retry && !managed) await recordSignal(pushStore(),userId,question,"提问");
           send(next === null ? { type: "conflict", text: conflictMessage } : { ...event, revision: next });
         };
         const token="web:"+(retry?revision-1:revision)+":"+hash(question);
-        const stored=retry && pushStore().db.prepare("SELECT response FROM commands WHERE user=? AND token=?").get(userId,token);
+        const stored=retry && await pushStore().db.get(`SELECT response FROM commands WHERE "user"=$1 AND token=$2`,userId,token);
         const managed=stored ? String(stored.response) : !retry && await manageFollow(pushStore,userId,"web",question,assistant.model,
-          token,()=>access.active() && !signal.aborted && db.context(userId,revision,false)!==null,Date.now());
+          token,async ()=>await access.active() && !signal.aborted && await db.context(userId,revision,false)!==null,Date.now());
         if (managed && connect===service) void analyzeNotices();
         if (managed) {
-          emit({ type: "delta", text: managed });
-          emit({ type: "done", sources: [] });
+          await emit({ type: "delta", text: managed });
+          await emit({ type: "done", sources: [] });
         } else {
           await answerForUser(userId,access.active,{ question,history },assistant,signal,emit);
         }
       } catch {
         if (!stop.signal.aborted && !req.signal.aborted) {
-          const text = !access.active() ? "登录状态已变化，请刷新页面。"
+          const text = !await access.active() ? "登录状态已变化，请刷新页面。"
             : timeout.aborted ? "检索超时，请重试。" : "暂时无法完成回答，请重试。";
           send({ type: "error", text });
         }

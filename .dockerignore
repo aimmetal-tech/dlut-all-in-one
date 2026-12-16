@@ -16,3 +16,7 @@
 !public/**/*.svg
 !public/**/*.png
 **/.env*
+
+!scripts/test.mjs
+!scripts/migrate.mjs
+!scripts/migrations/*.sql

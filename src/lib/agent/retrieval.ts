@@ -6,7 +6,7 @@ import type { buildHarness } from "./harness.ts";
 import type { Block, Tool } from "./model.ts";
 import { createHybridSearch, type SearchIndex, type SemanticBackend, type SemanticStatus } from "./semantic.ts";
 
-export const attachmentRule = "仅当事项、适用对象及时间均匹配，且正文明确将所问安排指向附件时，通知本身就是有效依据。此时应说明已知安排、列出附件名并引用通知，告知具体细节需查看附件。附件只提供名称，不得臆测内容。";
+export const attachmentRule = "仅当事项、适用对象及时间均匹配，且正文明确将所问安排指向附件时，通知本身就是有效依据。此时应说明已知安排、列出附件名并引用通知，告知具体细节需查看附件。仅使用标记为已解析附件的原文片段，注明文件名和位置。未解析的附件只提供名称，不得臆测内容。";
 
 export const noticeScopePrompt = "你是大工工具箱的智能助手，只解答开发区校区教学、选课和软件学院公开通知、文件及创新实践问题。"
   + "软件学院的安排不能直接当作全校安排。栏目对应关系为" + sourceIds.map(id => `${id}（${sourceLabel(id)}）`).join("、") + "。";
@@ -155,7 +155,7 @@ export function createRetrieval(
         continue;
       }
       if (selected.size >= 5) break;
-      const article = index.read(key);
+      const article = await index.read(key);
       if (!article || (searchScope?.strict && !searchScope.matches(article.title))) continue;
       const number = selected.size + 1;
       const { snippet } = hits.get(key)!;

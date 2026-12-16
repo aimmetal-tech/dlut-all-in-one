@@ -4,7 +4,6 @@ import { createModel, modelConfig } from "../src/lib/agent/model.ts";
 import { noticeVectors } from "../src/lib/agent/semantic.ts";
 import { bgeM3 } from "../src/lib/notices/embedding.ts";
 import { NoticeIndex } from "../src/lib/notices/index.ts";
-import { dataDir } from "../src/lib/site/paths.ts";
 import { weekly } from "./notice-samples.mjs";
 
 const config = modelConfig();
@@ -12,7 +11,7 @@ if (!config) throw new Error("请配置 LLM_API_KEY 和 LLM_BASE_URL。");
 const model = createModel(config);
 const client = bgeM3();
 if (!client) throw new Error("请配置独立的 EMBEDDING_API_KEY。");
-const index = new NoticeIndex(dataDir, { readOnly: true });
+const index = new NoticeIndex();
 
 async function replay(question, scenario) {
   let answer = "";
@@ -48,8 +47,8 @@ async function replay(question, scenario) {
 }
 
 try {
-  if (!index.hasContent()) throw new Error("请先启动工具箱并完成通知同步。");
-  console.log(JSON.stringify(index.status()));
+  if (!await index.hasContent()) throw new Error("请先启动工具箱并完成通知同步。");
+  console.log(JSON.stringify((await index.status())));
   const runs = [];
   for (let i = 1; i <= 5; i++) runs.push(await replay("看一下最近一次考试周的安排。", "exam-" + i));
   const ordinary = await replay("第44次CSP个人缴费报名截止到什么时候？", "csp");
@@ -61,5 +60,5 @@ try {
   if (!covered || !ordinary.citations.includes("campus/9773") ||
       [...runs, ordinary].some(r => r.round !== 1 || r.embeddingCalls !== 1 || !r.semantic.includes("ok"))) process.exitCode = 1;
 } finally {
-  index.close();
+  await index.db.close();
 }

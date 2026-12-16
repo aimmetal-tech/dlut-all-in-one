@@ -4,13 +4,13 @@ import { siteCookie } from "./lib/site/http";
 import { safeReturnPath } from "./lib/site/navigation";
 import { siteStore } from "./lib/site/store";
 
-export function proxy(req: NextRequest) {
+export async function proxy(req: NextRequest) {
   const host = localHost(req);
   if (!host) return new Response(null, { status: 403 });
   const url = req.nextUrl;
   const signIn = url.pathname === "/sign-in";
   const token = req.cookies.get(siteCookie(host))?.value;
-  const authenticated = token && siteStore().user(token);
+  const authenticated = token && await siteStore().user(token);
   if (authenticated && !signIn) return NextResponse.next();
   if (!authenticated && signIn) return NextResponse.next();
   const next = safeReturnPath(url.pathname + url.search);

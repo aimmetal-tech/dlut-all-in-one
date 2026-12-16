@@ -18,7 +18,7 @@ export const runtime = "nodejs";
 const headers = { "Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin" };
 
 async function handle(req: Request, { params }: { params: Promise<{ view: string }> }) {
-  const access = siteAccess(req);
+  const access = await siteAccess(req);
   if (access instanceof Response) return access;
   const userId = access.user.id;
   const { session } = schoolAccount(userId);
@@ -39,26 +39,29 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
   const origin = studentAffairs ? affairs : teaching;
   try {
     const jar = await session.schoolSession(write ? undefined : access.active);
-    if (!access.active()) return siteUnauthorized();
+    if (!await access.active()) return siteUnauthorized();
     if (!jar) return error("请先使用大工统一身份认证登录。", 401);
     version = accountVersion(jar);
     const campus = campusAccess(jar, origin);
     const responseHeaders = view === "profile" ? { ...headers, "X-Account-Version": version } : headers;
     const refresh = req.headers.get("x-campus-refresh") === "1";
     const push = view==="profile" ? pushStore() : undefined;
-    const profileSettings = push?.profile(access.user.id);
     const remember = async (number:string) => {
-      if (!push || !profileSettings?.synced || session.status().relogin || !access.active()) return;
+      if (!push || session.status().relogin || !await access.active()) return;
+      if (session.version!==version) return;
+      if (await push.rememberYear(userId,number)) void analyzeNotices();
+      const profileSettings=await push.profile(userId);
+      if (!profileSettings.synced) return;
       const connection=campus.current();
       if (!connection || session.version!==version) return;
       try {
         const table=await getTimetable(connection,new URLSearchParams(),refresh);
-        if (session.version!==version || campus.current()!==connection || !access.active() ||
-            push.profile(access.user.id).revision!==profileSettings.revision) return;
-        if (push.snapshot(access.user.id,number,table)) void analyzeNotices();
+        if (session.version!==version || campus.current()!==connection || !await access.active() ||
+            (await push.profile(userId)).revision!==profileSettings.revision) return;
+        if (await push.snapshot(access.user.id,number,table)) void analyzeNotices();
       } catch (cause) {
         if (session.version===version && cause instanceof CampusError && [401,403].includes(cause.status)) {
-          push.clearSchool(access.user.id);
+          await push.clearSchool(access.user.id);
         }
         if (req.headers.get("x-assistant-sync")==="1") throw cause;
         console.warn("主动助手未能更新课程快照");
@@ -68,14 +71,14 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
       const existing = campus.current();
       const profile = existing && peekStudentProfile(existing);
       if (profile) {
-        void remember(profile.studentNumber);
+        await remember(profile.studentNumber);
         return Response.json(profile, { headers: responseHeaders });
       }
     }
     const school = await campus.connect();
     const checkSession = async () => {
       if (await session.schoolSession() !== jar || campus.current() !== school ||
-          !access.active() || req.signal.aborted) {
+          !await access.active() || req.signal.aborted) {
         throw new CampusError("本次登录已结束。", 401);
       }
     };
@@ -87,11 +90,11 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
       : view === "course-table" ? getTimetable(school, query, refresh)
       : view === "profile" ? getStudentProfile(school, refresh)
       : view === "program" ? getProgram(school, refresh) : getAffairs(school, query, refresh);
-    const data = await request.catch(cause => {
+    const data = await request.catch(async cause => {
       if (cause instanceof CampusError && (cause.status === 401 || cause.status === 403) &&
-          campus.current() === school && access.active()) {
+          campus.current() === school && await access.active()) {
         campus.invalidate(school);
-        if (!studentAffairs) pushStore().clearSchool(access.user.id);
+        if (!studentAffairs) await pushStore().clearSchool(access.user.id);
         if (view === "profile") session.setProfile(jar, undefined);
       }
       throw cause;
@@ -99,15 +102,14 @@ async function handle(req: Request, { params }: { params: Promise<{ view: string
     await checkSession();
     if ("studentNumber" in data) {
       session.setProfile(jar, data);
-      if (req.headers.get("x-assistant-sync")==="1") await remember(data.studentNumber);
-      else void remember(data.studentNumber);
+      await remember(data.studentNumber);
     }
     if ("bytes" in data) {
       return new Response(data.bytes, { headers: { ...headers, "Content-Type": data.type, "X-Content-Type-Options": "nosniff" } });
     }
     return Response.json(data, { headers: responseHeaders });
   } catch (cause) {
-    if (!access.active()) return siteUnauthorized();
+    if (!await access.active()) return siteUnauthorized();
     if (isWhistleExpired(cause)) return error(whistleExpired.error, 401);
     if (cause instanceof CampusError) return error(cause.message, cause.status);
     if (cause instanceof SyntaxError) return error("学校服务返回的格式异常，请重新加载。", 502);

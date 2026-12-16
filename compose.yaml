@@ -1,0 +1,18 @@
+name: dlut-devzone-aio
+services:
+  postgres:
+    image: pgvector/pgvector:pg17-bookworm
+    environment:
+      POSTGRES_DB: dlut
+      POSTGRES_USER: dlut
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.local}
+    restart: unless-stopped
+    volumes:
+      - dlut-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dlut -d dlut"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  dlut-postgres:

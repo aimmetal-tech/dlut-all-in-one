@@ -4,6 +4,7 @@ import "tdesign-react/lib/_util/react-19-adapter";
 import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { siteFetch } from "@/lib/site/navigation";
 import { usePathname } from "next/navigation";
 import { Button, Drawer, Layout, Menu } from "tdesign-react/lib";
 import {
@@ -107,6 +108,37 @@ function Workspace({ children, initialDark }: ShellProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const toggle = useRef<HTMLElement>(null);
+  const [unread,setUnread]=useState(0);
+  useEffect(()=>{
+    let controller:AbortController|undefined;
+    async function refresh(){
+      controller?.abort();
+      if(document.hidden)return;
+      controller=new AbortController();
+      const {signal}=controller;
+      try {
+        const response=await siteFetch("/api/agent/proactive?unread=1",{signal,cache:"no-store"});
+        if(response.ok) {
+          const result=await response.json();
+          if(!signal.aborted)setUnread(result.unread);
+        }
+      } catch {
+        // 离线时保留上次计数，恢复联网后立即更新。
+      }
+    }
+    void refresh();
+    const timer=setInterval(refresh,60_000);
+    document.addEventListener("visibilitychange",refresh);
+    window.addEventListener("online",refresh);
+    window.addEventListener("dlut-inbox-change",refresh);
+    return ()=>{
+      clearInterval(timer);
+      controller?.abort();
+      document.removeEventListener("visibilitychange",refresh);
+      window.removeEventListener("online",refresh);
+      window.removeEventListener("dlut-inbox-change",refresh);
+    };
+  },[]);
   const close = () => setDrawer(false);
 
   useEffect(() => {
@@ -148,6 +180,10 @@ function Workspace({ children, initialDark }: ShellProps) {
             <span className="campus-name"><LocationIcon size={17} />开发区校区</span>
           </div>
           <div className="toolbar-end">
+            {unread>0 && <Link href="/proactive" aria-label={"主动助手，"+unread+" 条未读提醒"}
+              className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-sm font-medium text-brand hover:bg-subtle">
+              <NotificationIcon size={18} />{unread>99?"99+":unread}
+            </Link>}
             <WebVpnLink />
             <ThemeToggle initialDark={initialDark} />
           </div>

@@ -69,7 +69,7 @@ export class LocalSession {
   private attemptedAt = -Infinity;
   private profile?: StudentProfile;
   private request: typeof fetch;
-  private resetProfile: () => void;
+  private resetProfile: () => void | Promise<void>;
   private readonly clientId: string;
   private readonly whistleSigner = new WhistleSigner();
   private whistlePending?: WhistleLogin;
@@ -78,7 +78,7 @@ export class LocalSession {
   constructor(
     file: string,
     request: typeof fetch,
-    resetProfile = () => {},
+    resetProfile: () => void | Promise<void> = () => {},
     options: { clientId?: string } = {},
   ) {
     this.resetProfile = resetProfile;
@@ -137,7 +137,7 @@ export class LocalSession {
     this.loaded = true;
   }
 
-  async restore(active?: () => boolean) {
+  async restore(active?: () => boolean | Promise<boolean>) {
     if (!this.loaded) await this.load();
     const flow = this.flow;
     if (isWhistleFlow(flow)) {
@@ -163,7 +163,7 @@ export class LocalSession {
       trigger = this.cas.ticketExpiry() === undefined ? "missing_ticket" :
         saved.refreshAt === undefined ? "unscheduled" : Date.now() >= saved.refreshAt ? "due" : null;
     }
-    if (trigger && active()) await this.refresh(active, trigger);
+    if (trigger && await active()) await this.refresh(active, trigger);
   }
 
   status(): AuthStatus {
@@ -191,7 +191,7 @@ export class LocalSession {
   }
 
   // 仅在读取入口传入站点有效性检查。写入及在途请求的身份复核只读取本地状态。
-  schoolSession(active?: () => boolean) {
+  schoolSession(active?: () => boolean | Promise<boolean>) {
     return this.runExclusive(async () => {
       await this.restore(active);
       return this.flow.stage === "saved" ? this.cas.jar : null;
@@ -199,7 +199,7 @@ export class LocalSession {
   }
 
   async clear() {
-    this.resetProfile();
+    await this.resetProfile();
     await rm(this.file, { force: true });
     this.attemptedAt = -Infinity;
     this.profile = undefined;
@@ -211,7 +211,7 @@ export class LocalSession {
   }
 
   private async save(flow: SessionFlow, jar = this.cas.jar) {
-    if (flow.stage !== "saved" || this.flow.stage !== "saved") this.resetProfile();
+    if (flow.stage !== "saved" || this.flow.stage !== "saved") await this.resetProfile();
     if (flow.stage === "credentials") {
       if (this.flow.stage !== "idle" && this.flow.stage !== "credentials") {
         await rm(this.file, { force: true });
@@ -267,7 +267,7 @@ export class LocalSession {
   }
 
   // 使用独立 Cookie 副本，网络失败或工具箱中途退出时不覆盖原会话。
-  private async refresh(active: () => boolean, trigger: RefreshTrigger) {
+  private async refresh(active: () => boolean | Promise<boolean>, trigger: RefreshTrigger) {
     const previous = this.flow;
     const started = performance.now();
     const automatic = trigger !== "manual";
@@ -285,7 +285,7 @@ export class LocalSession {
     let result = "request_error";
     try {
       const next = await client.authenticate(url.href);
-      if (!active()) {
+      if (!await active()) {
         result = "discarded";
         return;
       }
@@ -299,7 +299,7 @@ export class LocalSession {
         }
       }
       result = "save_error";
-      if (!automatic) this.resetProfile();
+      if (!automatic) await this.resetProfile();
       await this.save(next, client.jar);
       if (!automatic) this.profile = undefined;
       result = next.stage === "saved" ? "success" : next.stage;
@@ -315,7 +315,7 @@ export class LocalSession {
   }
 
   // 微哨会话按 skey 与首张 CAS 票据的半有效期检查，业务失效时强制 checkCasService。
-  private async refreshWhistle(previous: WhistleFlow, active: () => boolean, trigger: RefreshTrigger,
+  private async refreshWhistle(previous: WhistleFlow, active: () => boolean | Promise<boolean>, trigger: RefreshTrigger,
     started: number, automatic: boolean) {
     const current = this.whistle;
     if (!current) throw new AuthError("expired");
@@ -337,7 +337,7 @@ export class LocalSession {
         await client.refreshCas();
         refreshedCas = true;
       }
-      if (!active()) {
+      if (!await active()) {
         result = "discarded";
         return;
       }
@@ -354,15 +354,15 @@ export class LocalSession {
         refreshAt = previous.refreshAt;
       }
       result = "save_error";
-      if (!automatic) this.resetProfile();
+      if (!automatic) await this.resetProfile();
       const next: WhistleFlow = { stage: "saved", method: "whistle", refreshAt, whistle: state };
       await this.save(next, jar);
       if (!automatic) this.profile = undefined;
       result = "success";
     } catch (error) {
       // 账号栏和登录页会分别查询状态，后一次读取受续期节流限制。
-      if (error instanceof AuthError && error.feedback(true).relogin && active()) {
-        this.resetProfile();
+      if (error instanceof AuthError && error.feedback(true).relogin && await active()) {
+        await this.resetProfile();
         if (isWhistleExpired(error)) previous.verifyExpired = true;
       }
       if (error instanceof AuthError) result = "cas_error";
@@ -389,7 +389,7 @@ export class LocalSession {
     await this.save(flow, jar);
   }
 
-  async submit(input: AuthAction, active = () => true) {
+  async submit(input: AuthAction, active: () => boolean | Promise<boolean> = () => true) {
     const flow = this.flow;
     if (input.action === "cancel") {
       if (this.whistlePending) {
@@ -424,7 +424,7 @@ export class LocalSession {
         throw error;
       }
       if (outcome.kind === "captcha") throw new AuthError("captcha");
-      if (!active()) {
+      if (!await active()) {
         await this.clear();
         return;
       }
@@ -454,7 +454,7 @@ export class LocalSession {
         throw error;
       }
       if (outcome.kind === "captcha") return;
-      if (!active()) {
+      if (!await active()) {
         await this.clear();
         return;
       }
@@ -481,7 +481,7 @@ export class LocalSession {
       fields.set("check_user_device", String(input.trust));
     }
     const next = await this.cas.authenticate(flow.action, fields, flow.stage === "sms" ? flow.resendAt : 0);
-    if (!active()) {
+    if (!await active()) {
       await this.clear();
       return;
     }

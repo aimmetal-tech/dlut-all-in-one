@@ -40,9 +40,8 @@ export function assessImpact(profile:Profile,facts:Facts,now:number,explicit:boo
   const years=Array.from(audience.matchAll(/((?:19|20)\d\d)(?=\s*(?:级|、|，|和|及))/g),m=>m[1]);
   if (attendance || /全年级|所有年级|各年级/.test(audience)) codes.push("全年级适用");
   else if (years.length) {
-    school=true;
     const denied=/不含|除外|不包括/.test(audience);
-    check(ready && profile.year ? years.includes(profile.year)!==denied : undefined,"入学年份");
+    check(profile.year ? years.includes(profile.year)!==denied : undefined,"入学年份");
   }
   const levels=audience.match(/本科|硕士(?:研究生)?|博士(?:研究生)?|研究生/g);
   const level=profile.level.replace(/^(本科|硕士|博士)生$/,"$1");
@@ -77,6 +76,7 @@ export function assessImpact(profile:Profile,facts:Facts,now:number,explicit:boo
   }
   const personal=attending || !!matched.length || codes.includes("入学年份匹配") || codes.includes("专业匹配");
   if (attending) codes.push("已确认参加");
+  if (/未(?:使用|享受|参加)过|仅限.{0,10}首次|尚未享受/.test(audience)) check(undefined,"既往使用情况");
   const required=personal && /务必|必须|须在|须于|应当|全体.{0,12}须|重新提交|重新报名/.test(text);
   const slots=intervals(facts);
   const busy=[...calendar];

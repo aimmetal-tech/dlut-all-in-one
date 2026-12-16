@@ -68,6 +68,8 @@ docker() {
       ;;
     create)
       [[ " $* " == *" --publish 127.0.0.1:3000:3000 "* &&
+         " $* " == *" --network ${app}_default "* && " $* " == *" --env-file $database_env "* &&
+         " $* " == *" --mount type=volume,src=$app-files,dst=/files "* &&
          " $* " == *" --user node "* && " $* " == *" --cap-drop=ALL "* &&
          " $* " == *" --security-opt=no-new-privileges "* &&
          " $* " == *" --mount type=volume,src=$app-data,dst=/home/node/.local/share/DLUT-DevZone-AIO "* ]] || return 1
@@ -110,6 +112,7 @@ invoke() {
     source scripts/deploy.sh
     export XDG_RUNTIME_DIR="$fixture/run" SSH_ORIGINAL_COMMAND="$requested"
     agent_env="$fixture/agent.env"
+    database_env="$fixture/database.env"
     # 临时文件由测试用户创建，只模拟所有者，权限仍取自文件。
     stat() {
       if [[ $2 == %u:%a && $3 == "$agent_env" ]]; then
@@ -174,7 +177,7 @@ packet "$first"
 invoke reject "release $first" "$first"
 [[ ! -e $fixture/running && ! -e $fixture/names/$expected_app ]] || fail "首次发布失败后候选容器仍存在"
 invoke ok "release $first"
-if grep -Fq -- '--env-file' "$fixture/log"; then fail "无模型配置时仍传入环境文件"; fi
+if grep -Fq -- "--env-file $fixture/agent.env" "$fixture/log"; then fail "无模型配置时仍传入环境文件"; fi
 
 packet "$second"
 printf 'LLM_API_KEY=mock-secret\n' > "$fixture/agent.env"

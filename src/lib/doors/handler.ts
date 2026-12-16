@@ -41,20 +41,20 @@ function parseAction(method: string, body: unknown): { id: string; action: DoorA
   throw new CampusError("请选择有效的门禁操作并确认。", 400);
 }
 
-export function createDoorHandler(getSession: (active?: () => boolean) => Promise<CookieJar | null>, visit: typeof withDoorPanel) {
+export function createDoorHandler(getSession: (active?: () => boolean | Promise<boolean>) => Promise<CookieJar | null>, visit: typeof withDoorPanel) {
   const states = new WeakMap<CookieJar, State>();
-  return async function handle(req: Request, active = () => true) {
+  return async function handle(req: Request, active: () => boolean | Promise<boolean> = () => true) {
     if (!permitted(req)) return error("仅允许从本机工具箱访问。", 403);
     if (req.method !== "GET" && req.headers.get("content-type")?.split(";")[0].trim() !== "application/json") {
       return error("请求格式错误。", 415);
     }
     try {
       const session = await getSession(req.method === "GET" ? active : undefined);
-      if (!session || !active()) return error("请先使用大工统一身份认证登录。", 401);
+      if (!session || !await active()) return error("请先使用大工统一身份认证登录。", 401);
       const state: State = states.get(session) ?? { expires: 0, references: new Map(), busy: false };
       states.set(session, state);
       async function checkSession() {
-        if (await getSession() !== session || !active() || req.signal.aborted) {
+        if (await getSession() !== session || !await active() || req.signal.aborted) {
           throw new CampusError("本次登录已结束，请重新加载。", 401);
         }
       }

@@ -4,7 +4,7 @@ import { allRules, dashboard, setRule } from "@/lib/agent/proactive/metrics";
 import { analyzeNotices } from "@/lib/notices/sync";
 
 async function handle(req:Request) {
-  const access=siteAccess(req);
+  const access=await siteAccess(req);
   if (access instanceof Response) return access;
   const headers={"Cache-Control":"private, no-store"};
   if (!access.user.admin) return Response.json({error:"仅管理员可查看。"},{status:403,headers});
@@ -17,15 +17,15 @@ async function handle(req:Request) {
   if (req.method==="POST") {
     if (!req.headers.get("content-type")?.startsWith("application/json")) return invalid();
     const body=await req.json().catch(()=>null);
-    if (!body || !access.active()) return invalid();
+    if (!body || !await access.active()) return invalid();
     if (body.action==="review" && Number.isSafeInteger(body.id) && ["准确","误判"].includes(body.review)) {
-      if (!store.db.prepare("UPDATE evaluations SET review=? WHERE rowid=?").run(body.review,body.id).changes) return invalid();
+      if (!await store.db.run(`UPDATE evaluations SET review=$1 WHERE id=$2`, body.review, body.id)) return invalid();
     } else if (body.action==="mode" && typeof body.enabled==="boolean") {
-      if (!store.transaction(()=>setRule(store,body.rule,body.enabled,Date.now()))) return invalid();
+      if (!await store.transaction(async ()=>await setRule(store,body.rule,body.enabled,Date.now()))) return invalid();
       void analyzeNotices();
     } else return invalid();
   }
-  return Response.json(dashboard(store,rule,days,Date.now()),{headers});
+  return Response.json(await dashboard(store,rule,days,Date.now()),{headers});
 }
 
 export {handle as GET,handle as POST};

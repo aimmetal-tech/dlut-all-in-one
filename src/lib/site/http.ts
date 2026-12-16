@@ -22,14 +22,14 @@ function cookieValue(req: Request) {
   return req.headers.get("cookie")?.split(";").map(s => s.trim()).find(s => s.startsWith(prefix))?.slice(prefix.length);
 }
 
-export function siteAccess(req: Request, store = siteStore()) {
+export async function siteAccess(req: Request, store = siteStore()) {
   const token = cookieValue(req);
   if (!token) return siteUnauthorized();
   if (!permitted(req)) return error("仅允许本站访问。", 403);
-  const user = store.user(token);
+  const user = await store.user(token);
   const expected = req.headers.get("X-Site-User");
   if (!user || (expected && expected !== user.id)) return siteUnauthorized();
-  return { user, active: () => store.user(token)?.id === user.id };
+  return { user, active: async () => (await store.user(token))?.id === user.id };
 }
 
 function setSession(req: Request, token: string, status = 200) {
@@ -51,31 +51,31 @@ export async function handleSite(req: Request, action: string, store: SiteStore 
   try {
     const { method } = req;
     if (method === "POST" && (action === "login" || action === "register")) {
-      if (store.user(cookieValue(req))) return error("请先退出当前工具箱账号。", 409);
+      if (await store.user(cookieValue(req))) return error("请先退出当前工具箱账号。", 409);
       const { username, password, invite } = await input(req);
       if (typeof username !== "string" || typeof password !== "string") throw new SiteError("请输入用户名和密码。");
       if (action === "login") return setSession(req, await store.login(username.trim(), password));
       if (!hasInvite(invite)) throw new SiteError(inviteRequired);
       return setSession(req, await store.register(username.trim(), password, invite.trim()), 201);
     }
-    const access = siteAccess(req, store);
+    const access = await siteAccess(req, store);
     if (access instanceof Response) return access;
     if (action === "session" && method === "DELETE") {
-      store.logout(cookieValue(req)!);
+      await store.logout(cookieValue(req)!);
       return setSession(req, "");
     }
     if (action === "session" && method === "GET") return Response.json(access.user, { headers });
     if (action === "invites") {
       if (!access.user.admin) return error("仅管理员可以管理邀请码。", 403);
       let code: string | undefined;
-      if (method === "POST") code = store.issue(access.user.id);
+      if (method === "POST") code = await store.issue(access.user.id);
       if (method === "DELETE") {
         const { id } = await input(req);
         if (typeof id !== "string") throw new SiteError("请选择邀请码。");
-        if (!access.active()) return siteUnauthorized();
-        store.revoke(id);
+        if (!await access.active()) return siteUnauthorized();
+        await store.revoke(id);
       }
-      return Response.json({ code, invites: store.invites() }, { headers });
+      return Response.json({ code, invites: await store.invites() }, { headers });
     }
     return error("无效的账号操作。", 404);
   } catch (cause) {
