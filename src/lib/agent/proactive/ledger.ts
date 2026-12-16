@@ -56,7 +56,7 @@ export async function expire(store:PushStore,now:number) {
   }
   await db.run(`UPDATE follows SET status='finished' WHERE until_day!='' AND until_day<$1`, beijing(now));
   await db.run(`UPDATE agenda_queue SET state='expired',reason='已过期',stamp=$1 WHERE state='ready' AND expires<=$2`, now, now);
-  await db.run(`UPDATE messages SET state='unknown' WHERE state='sending' AND stamp<=$1`, now-120000);
+  await db.run(`UPDATE messages SET state='unknown',public_answer=NULL WHERE state='sending' AND stamp<=$1`, now-120000);
   await db.run(`UPDATE agenda_queue SET state='unknown',reason='回执超时',stamp=$1 WHERE state='sending'
     AND batch IN (SELECT id FROM messages WHERE state='unknown')`, now);
   await db.run(`UPDATE deliveries SET state='unknown' WHERE state='sending' AND claimed<=$1`, now-120000);

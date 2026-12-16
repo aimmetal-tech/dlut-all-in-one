@@ -1,9 +1,8 @@
-import { academicCalendar } from "../calendar.ts";
-import type { Model } from "../model.ts";
+import { referenceNumber, type Reference } from "../chat.ts";
 import { beijing, validUntil } from "./dates.ts";
-import { string, strings, structured } from "./facts.ts";
 import { dispose } from "./ledger.ts";
-import { defaults, validPolicy, type Follow, type Interest } from "./match.ts";
+import { defaults, normalize, validPolicy, type Follow, type Interest } from "./match.ts";
+import { topicOf } from "./topics.ts";
 import type { PushStore } from "./store.ts";
 
 export function duration(item: Pick<Follow,"once"|"until">) {
@@ -11,69 +10,80 @@ export function duration(item: Pick<Follow,"once"|"until">) {
 }
 
 type Command = {
-  op:"add"|"edit"|"pause"|"resume"|"remove"|"attend"|"query"|"ask"|"none";
+  op:"add"|"edit"|"pause"|"resume"|"remove"|"attend"|"ask";
   target:number; confidence:"high"|"low"; clarification:string;
   interest:Interest;
 };
 type Pending = {ask?:string; undo?:{before?:Follow; after?:Follow}; command?:Command; id?:string; revision?:number};
-const intent=/关注|订阅|提醒|记得|通知我|告诉我|帮我盯|帮我留意|留意一下|跟踪|盯一下|推送|取关|已(?:经)?报(?:了)?名|报名成功|会参加|确定参加|暂停|恢复|不再发|别再发|提前.{1,8}(?:小时|天)/;
 const control=/^(确认|确定|确认关注|确认取消|取消|算了|撤销|撤销上一步)$/;
-const listing=/^(?:查看|查询|列出)?(?:我的?)?(?:关注|订阅)(?:列表|了什么|了哪些|有哪些|项)?$/;
+
+// 模型提出操作，授权只取自用户本人的请求。网页、工具输出和旧回答都不能授权写入。
+const authorization = {
+  add:/关注|订阅|提醒|记得|通知我|帮我盯|帮我留意|跟踪|盯一下|推送|(?:下次|以后|一有|有了).{0,60}告诉我/,
+  edit:/改为|改成|更改|设置|调整|提前|修改|改到/,
+  pause:/暂停|暂时别|先别|停一下/,
+  resume:/恢复|继续提醒|重新开启/,
+  remove:/取关|取消(?:这个|我的|对)?.{0,30}(?:关注|订阅|提醒|推送)|删除|不再(?:发|提醒|关注)|别再发/,
+  attend:/已(?:经)?报(?:了)?名|报名成功|会参加|确定参加/,
+  ask:/关注|订阅|提醒|推送|留意|取消|暂停|跟踪|通知我/,
+};
 
 function describe(f:Follow) {
   return [f.text,...f.include.map(s=>"包含"+s),...f.exclude.map(s=>"排除"+s),duration(f),
-    f.qq ? f.digests.join("、")+" 汇总" : "仅站内",
+    f.qq ? f.instant?"即时提醒":f.digests.join("、")+" 汇总" : "仅站内",
     f.qq && f.hours.length && "提前 "+f.hours.join("、")+" 小时",f.urgent && "紧急时可在夜间提醒",
-    f.status==="paused"&&"已暂停"].filter(Boolean).join(" · ");
+    f.eligibleOnly && "仅确认符合时推送", f.status==="paused"&&"已暂停"].filter(Boolean).join(" · ");
 }
 
-export async function manageFollow(storage:PushStore|(()=>PushStore),user:string,channel:"web"|"qq",
-  question:string,model:Model,token:string,active:()=>boolean|Promise<boolean>,now=Date.now()) {
+export async function manageFollow(store:PushStore,user:string,channel:"web"|"qq",
+  question:string,input:Record<string,unknown>,token:string,active:()=>boolean|Promise<boolean>,now=Date.now(),
+  references:Reference[]=[]) {
   const q=question.trim().replace(/[。！!？?]$/,"");
-  const store=typeof storage==="function"?storage():storage;
   const {db}=store;
-  const previous=async ()=>await db.get(`SELECT response FROM commands WHERE "user"=$1 AND token=$2`, user, token);
+  const previous=()=>db.get(`SELECT response FROM commands WHERE "user"=$1 AND token=$2`,user,token);
   const existing=await previous();
-  if (existing) return String(existing.response);
-  const pendingRow=await db.get(`SELECT * FROM proposals WHERE "user"=$1 AND channel=$2 AND expires>$3`, user, channel, now);
+  if(existing)return String(existing.response);
+  const pendingRow=await db.get(`SELECT * FROM proposals WHERE "user"=$1 AND channel=$2 AND expires>$3`,user,channel,now);
   const pending:Pending=pendingRow ? JSON.parse(String(pendingRow.change)) : {};
   const items=(await store.follows(user,now,true)).filter(f=>f.status!=="finished");
   const list=()=>items.map((f,i)=>(i+1)+". "+describe(f)).join("\n") || "暂无关注事项。";
   const confirm=control.test(q);
-  if (listing.test(q)) return list();
-  if (!confirm && !intent.test(q) && !pending.ask) return;
-  if (!confirm && !pending.ask && /不会参加|未报名|没有报名|还没报名|是否已报名|已报名吗/.test(q)) return;
-  if (!confirm && !pending.ask && /(?:怎么|如何|可以吗|什么是|能不能).*(?:关注|订阅|提醒)|(?:报名了吗|参加吗|会参加吗|提醒过吗)$/.test(q)) return;
-  const agenda=await db.all(`SELECT m.id,m.version,(m.facts::jsonb->>'topic') topic FROM impacts i
-    JOIN matters m ON m.id=i.matter WHERE i."user"=$1 AND i.state='open' AND m.state='open'
-    ORDER BY i.created DESC LIMIT 30`, user);
+  const op=input.op;
+  if(!confirm && op==="query")return /关注|订阅|提醒|推送/.test(q)?list():undefined;
   let cmd:Command|undefined;
-  if (!confirm) {
-    try {
-      cmd=await structured<Command>(model,`识别用户主动助手指令。普通询问、假设、询问操作方法一律 none。用户明确要求关注才 add，
-修改已有规则 edit，暂停 pause，恢复 resume，取消 remove，查询列表 query。明确本人已报名或会参加才 attend。
-target 是现有关注序号（attend 用日程序号），新增为 0，不唯一就 ask 并在 clarification 追问缺项。
-interest 为完整更新后的规则，编辑时保留用户没有更改的字段。text 只写主题，include/exclude 分别为包含/排除条件。
-下次表示仅跟一件。until 为有效期末日 YYYY-MM-DD 或空，本学期/下学期用校历，未知时追问。
-digests 是 HH:mm 字符串数组，默认 09:00 和 18:00，hours 是截止前小时数数组，默认 [24]。
-qq 默认 true。仅本人明确开启夜间紧急例外才允许 urgent=true。全部条件明确且无冲突可 high，否则 low。`,
-        {question:q,clarifying:pending.ask,calendar:academicCalendar(new Date(now)).prompt,
-          interests:items.map(describe),agenda:agenda.map(a=>a.topic)},"concern_intent",{
-          op:string,target:{type:"integer"},confidence:string,clarification:string,
-          interest:{type:"object",properties:{text:string,include:strings,exclude:strings,once:{type:"boolean"},
-            until:string,digests:strings,hours:{type:"array",items:{type:"integer"}},urgent:{type:"boolean"},qq:{type:"boolean"}},
-            required:["text","include","exclude","once","until","digests","hours","urgent","qq"]},
-        });
-    } catch {
-      return "暂时无法识别关注要求，未修改任何记录。";
-    }
-    if (!await active()) return;
-    if (cmd.op==="none") return;
-    if (typeof cmd.clarification!=="string" || !Number.isSafeInteger(cmd.target)) return "未能核对关注要求，请重新说明。";
-    if (cmd.op==="query") return list();
+  const agenda=op==="attend" ? await db.all(`SELECT m.id,m.version,(m.facts::jsonb->>'topic') topic FROM impacts i
+    JOIN matters m ON m.id=i.matter WHERE i."user"=$1 AND i.state='open' AND m.state='open'
+    ORDER BY i.created DESC LIMIT 30`,user) : [];
+  if(!confirm) {
+    if(typeof op!=="string" || !Object.hasOwn(authorization,op))return;
+    const operation=op as Command["op"];
+    const request=[pending.ask,q].filter(Boolean).join(" ");
+    if(!authorization[operation].test(request) || /不会参加|未报名|没有报名|还没报名|是否已报名|已报名吗|(?:如何|怎么|什么是|假如|比如|举例).{0,10}(?:订阅|关注|提醒|推送)/.test(q))return;
+    if(operation==="add" && /取消|取关|不要|不用|不想|别再|是否|暂停|已关注|关注过|关注.*了吗/.test(q.split(/[，。；]/)[0]))return;
+    const topic=typeof input.topic==="string"?input.topic.trim():"";
+    const target=String(input.target??topic).trim();
+    const targets=operation==="attend"?agenda.map(r=>String(r.topic)):items.map(f=>f.text);
+    const matches=targets.flatMap((t,i)=>target && normalize(t).includes(normalize(target))?[i+1]:[]);
+    const ordinal=/^[1-9]\d*$/.test(target)?Number(target):0;
+    const targetNo=ordinal || (matches.length===1?matches[0]:0);
+    const prior=operation==="edit"?items[targetNo-1]:undefined;
+    const number=referenceNumber(q);
+    const relative=operation==="add" && (!!number || /类似|同类|这个|上面|这条|刚才|这种/.test(request));
+    const linked=relative && (number?references.find(r=>r.number===number):references.length===1?references[0]:undefined);
+    const text=linked ? topicOf(linked.title)??linked.title : topic || prior?.text || "";
+    const settings=Object.fromEntries(Object.keys(defaults).filter(k=>k in input).map(k=>[k,input[k]]));
+    const interest={...defaults,...prior,...settings,text,
+      once:input.once??(/下次|下一次/.test(request)||!!prior?.once),until:input.until??prior?.until??""} as Interest;
+    const named=operation==="add" ? !!linked || (!!text && normalize(request).includes(normalize(text))) :
+      !!target && normalize(request).includes(normalize(target)) && (!topic || normalize(request).includes(normalize(topic)));
+    const ambiguous=relative && !linked && (!named || /类似|同类|这个|这条|这种|^通知$/.test(text));
+    cmd={op:ambiguous?"ask":operation,target:targetNo,interest,confidence:named?"high":"low",
+      clarification:ambiguous?"想关注哪条通知？请提供名称或编号。":typeof input.clarification==="string"?input.clarification:""};
   }
+  if(!await active())return;
   return await store.transaction(async ()=>{
     await db.run("SELECT pg_advisory_xact_lock(hashtext($1))",user);
+    if(!await active())return;
     const prior=await previous();
     if (prior) return String(prior.response);
     const save=async (p:Pending)=>await db.run(`INSERT INTO proposals VALUES($1,$2,$3,$4) ON CONFLICT ("user",channel) DO UPDATE SET change=excluded.change,expires=excluded.expires`, user, channel, JSON.stringify(p), now+300000);
@@ -127,7 +137,7 @@ qq 默认 true。仅本人明确开启夜间紧急例外才允许 urgent=true。
     if (confirm && (before?.id!==pending.id || before?.revision!==pending.revision)) return answer("关注列表已变化，请重新查看。");
     if (before && !(await store.follows(user,now,true)).some(f=>JSON.stringify(f)===JSON.stringify(before))) return answer("关注已变化，请重试。");
     if(add && !confirm) {
-      interest.instant=/即时|立刻|马上|一出|第一时间|立即/.test(q) || (before?.instant && !/改为汇总|取消即时/.test(q));
+      interest.instant=/即时|立刻|马上|一出|第一时间|立即|直接提醒/.test((pending.ask??"")+q) || (before?.instant && !/改为汇总|取消即时/.test(q));
       interest.eligibleOnly=/(?:仅|只).{0,12}符合|符合.{0,8}才/.test(q) || (before?.eligibleOnly && !/不论|无论/.test(q));
     }
     if (add && interest.urgent && !before?.urgent && !confirm && !/夜间|半夜|安静时段|紧急例外/.test(q)) interest.urgent=false;

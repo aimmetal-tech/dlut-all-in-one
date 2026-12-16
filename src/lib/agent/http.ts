@@ -19,7 +19,7 @@ import { recordSignal } from "./proactive/learning.ts";
 import { manageFollow } from "./proactive/follow.ts";
 import { pushStore } from "./proactive/store.ts";
 import { conversationStore, type ConversationStore } from "./conversation.ts";
-import { createModel, modelConfig } from "./model.ts";
+import { createModel, modelConfig, ModelBillingError } from "./model.ts";
 import { noticeVectors } from "./semantic.ts";
 
 const headers = { "Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin" };
@@ -75,23 +75,28 @@ export function service() {
   if (!config) return null;
   const index = noticeIndex();
   const client=bgeM3();
-  return { model:createModel(config), index, wiki:(question:string)=>lookupWiki(index,question), vectors:client && noticeVectors(index,client), sync:startNoticeSync() };
+  return { model:createModel(config), index, wiki:(question:string)=>lookupWiki(index,question), vectors:client && noticeVectors(index,client), sync:startNoticeSync };
 }
 
 export async function answerForUser(user: string, active: () => boolean | Promise<boolean>, input: ChatInput, assistant: Assistant,
   signal: AbortSignal, emit: (event: AnswerEvent) => void | Promise<void>) {
-  let current: StudentData["active"];
+  const checks: (()=>boolean)[]=[];
   const student = async (request: StudentRequest) => {
     const data = assistant.student ? await assistant.student(request)
       : await readStudent(user, request, () => !signal.aborted && active());
-    current = data.active;
+    if(data.active)checks.push(data.active);
     return data;
   };
   let pending = Promise.resolve();
-  await answerNotices(input, { ...assistant, student }, signal, event => {
+  const model:Assistant["model"]=async args=>{
+    signal.throwIfAborted();
+    if(!await active() || checks.some(check=>!check()))throw Error("会话已失效");
+    return assistant.model(args);
+  };
+  await answerNotices(input, { ...assistant, student, model }, signal, event => {
     pending = pending.then(async () => {
       signal.throwIfAborted();
-      if (!await active() || (current && !current())) throw new Error("会话已失效");
+      if (!await active() || checks.some(check=>!check())) throw new Error("会话已失效");
       await emit(event);
     });
     void pending.catch(()=>undefined);
@@ -122,6 +127,8 @@ export async function handleChat(req: Request, store?: SiteStore, connect: () =>
       || typeof retry !== "boolean" || "history" in input) return error("请检查问题和对话记录。", 400);
   const history = await db.context(userId, revision, retry);
   if (!history) return error(conflictMessage, 409);
+  const prior=retry?await db.last(userId):undefined;
+  if(retry && prior?.question!==question)return error(conflictMessage,409);
   const assistant = connect();
   if (!assistant) return error("智能助手尚未配置。", 503);
 
@@ -137,25 +144,28 @@ export async function handleChat(req: Request, store?: SiteStore, connect: () =>
         const emit = async (event: AnswerEvent) => {
           if (event.type === "delta") answer += event.text;
           if (event.type !== "done") return send(event);
-          const next = await db.save(userId, revision, { question, answer, sources: event.sources, warning: event.warning }, retry);
-          if (next!==null && !retry && !managed) await recordSignal(pushStore(),userId,question,"提问");
+          const next = await db.save(userId, revision, { question, answer, sources:event.sources, warning:event.warning,
+            steps:event.steps,reusable:event.reusable }, retry);
+          if (next!==null && !retry && !event.steps?.some(s=>s.tool==="manage_follow")) await recordSignal(pushStore(),userId,question,"提问");
           send(next === null ? { type: "conflict", text: conflictMessage } : { ...event, revision: next });
         };
-        const token="web:"+(retry?revision-1:revision)+":"+hash(question);
-        const stored=retry && await pushStore().db.get(`SELECT response FROM commands WHERE "user"=$1 AND token=$2`,userId,token);
-        const managed=stored ? String(stored.response) : !retry && await manageFollow(pushStore,userId,"web",question,assistant.model,
-          token,async ()=>await access.active() && !signal.aborted && await db.context(userId,revision,false)!==null,Date.now());
-        if (managed && connect===service) void analyzeNotices();
-        if (managed) {
-          await emit({ type: "delta", text: managed });
-          await emit({ type: "done", sources: [] });
+        if (prior?.steps?.some(s=>s.tool==="manage_follow" && !s.failed)) {
+          await emit({type:"delta",text:prior.answer});
+          await emit({type:"done",sources:prior.sources,steps:prior.steps,warning:prior.warning});
         } else {
-          await answerForUser(userId,access.active,{ question,history },assistant,signal,emit);
+          const follow:Assistant["follow"]=async params=>{
+            const result=await manageFollow(pushStore(),userId,"web",question,params,"web:"+revision+":"+hash(question),
+              async ()=>!signal.aborted && await access.active() && await db.context(userId,revision,false)!==null,
+              Date.now(),history.findLast(turn=>turn.references.length)?.references);
+            if(result && connect===service)void analyzeNotices();
+            return result;
+          };
+          await answerForUser(userId,access.active,{question,history},{...assistant,follow:retry?undefined:follow},signal,emit);
         }
-      } catch {
+      } catch (error) {
         if (!stop.signal.aborted && !req.signal.aborted) {
           const text = !await access.active() ? "登录状态已变化，请刷新页面。"
-            : timeout.aborted ? "检索超时，请重试。" : "暂时无法完成回答，请重试。";
+            : timeout.aborted ? "回答超时，请重试。" : error instanceof ModelBillingError ? error.message : "暂时无法完成回答，请重试。";
           send({ type: "error", text });
         }
       } finally {

@@ -35,7 +35,7 @@ test("独立学期才形成规则，沿用原文引用；改稿、撤稿和迟�
   }
   const events:string[]=[];
   await answerNotices({question:"预选要抢吗",history:[]},{index,wiki:find,model:async()=>assert.fail("规则直答不应调用模型")},
-    new AbortController().signal,e=>events.push(e.type==="done"?e.sources[0].title:e.text));
+    new AbortController().signal,e=>{if(e.type==="done")events.push(e.sources[0].title);else if(e.type==="delta")events.push(e.text);},"rag");
   assert.match(events[0],/抽签.*\[1\]/);
   assert.equal(events[1],"2026年春季选课");
   const key="campus/3", version=(await index.version(key))!.id;
@@ -112,6 +112,8 @@ test("本地解析 Word 后进入关键词与问答引用，含学号文件只�
   assert.equal(hit.key,"campus/1");
   const calls:string[]=[];
   await answerNotices({question:"BALLOON123",history:[]},{index,model:async({messages,onText})=>{
+    if(messages.length===1)return [{type:"tool_use",id:"s",name:"search_notices",input:{terms:["BALLOON123"]}}];
+    if(messages.length===3)return [{type:"tool_use",id:"r",name:"read_notice",input:{keys:["campus/1"]}}];
     assert.match(JSON.stringify(messages),/选课以最终课表为准/);
     onText("选课以最终课表为准。[1]");
     return [{type:"text",text:"选课以最终课表为准。[1]"}];

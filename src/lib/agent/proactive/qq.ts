@@ -1,8 +1,9 @@
+import { ModelBillingError } from "../model.ts";
 import { timingSafeEqual } from "node:crypto";
 import { noticeIndex } from "../../notices/index.ts";
 import { claim, outgoing, receipt, reference } from "./delivery.ts";
 import { pushStore, type PushStore } from "./store.ts";
-import { historyLimit, questionLimit, type ChatInput, type Reference } from "../chat.ts";
+import { historyLimit, questionLimit, referenceNumber, type ChatInput, type Reference } from "../chat.ts";
 import { answerForUser, service } from "../http.ts";
 import { analyzeNotices } from "../../notices/sync.ts";
 import { recordSignal } from "./learning.ts";
@@ -50,9 +51,6 @@ export async function handleQQ(req: Request, action: string, db = pushStore, not
   return invalid();
 }
 
-const followUp = /^(?:那|这|它|该|还有|怎样|如何|怎么|几号|哪天|在哪|什么时候|多久|多少钱|能不能|需要|可以|第\s*\d+\s*条)|报名费|缴费|帮忙付|附件|截止|撞课|我能参加|我符合|适合我|呢[？?]?$/;
-const newTopic = /换个?话题|另外|重新问|改问|我的?学号|我叫什么|我是谁|我的年级/;
-
 async function privateChat(store: PushStore, bot: string, qq: string, message: string, reply: string | null,
   question: string, connect: () => Assistant | null, signal: AbortSignal) {
   const { db } = store;
@@ -60,63 +58,52 @@ async function privateChat(store: PushStore, bot: string, qq: string, message: s
   if (!binding || !await db.run(`INSERT INTO incoming VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, bot, qq, message)) return;
   const user = String(binding.user);
   const active = async () => (await store.binding(user))?.version === binding.version && !signal.aborted;
+  let publicAnswer:string|undefined;
   const respond = async (text: string, refs: Reference[] = []) =>
-    await active() ? await outgoing(store,bot,qq,user,question,refs,text,Date.now()) : undefined;
+    await active() ? await outgoing(store,bot,qq,user,question,refs,text,Date.now(),publicAnswer) : undefined;
   const assistant = connect();
-  if (assistant) {
-    const managed = await manageFollow(store,user,"qq",question,assistant.model,
-      "qq:"+binding.version+":"+message,active);
-    if (managed) {
-      if (connect===service) void analyzeNotices();
-      return respond(managed);
-    }
-  }
-  const rows = await db.all(`SELECT question,refs FROM messages WHERE "user"=$1 AND bot=$2 AND qq=$3 AND state='sent'
-    AND ($4::text IS NULL OR message=$5) ORDER BY stamp DESC,id DESC LIMIT $6`, user, bot, qq, reply ?? null, reply ?? null, historyLimit);
+  const rows = await db.all(`SELECT question,refs,public_answer FROM messages WHERE "user"=$1 AND bot=$2 AND qq=$3 AND state='sent'
+    AND ($4::text IS NULL OR message=$5) ORDER BY stamp DESC,send_order DESC LIMIT $6`, user, bot, qq, reply ?? null, reply ?? null, historyLimit);
   if (reply && !rows.length) return respond("找不到这条引用，请重新发送通知标题。");
   const history: ChatInput["history"] = rows.reverse().map(r => ({
-    question: String(r.question), references: JSON.parse(String(r.refs)),
+    question: String(r.question), references: JSON.parse(String(r.refs)), publicAnswer:r.public_answer??undefined,
   }));
   const references = history.findLast(h => h.references.length)?.references ?? [];
-  const number = question.match(/第\s*([一二三四五六七八九十\d]+)\s*条|^(\d+)$/);
-  const raw = number?.[1] ?? number?.[2];
-  const target = raw && (Number(raw) || "一二三四五六七八九十".indexOf(raw)+1);
-  let pinned: Reference | undefined;
-  const topic = question.match(/CSP|四级|六级|选课|形策|考试周/i)?.[0].toLowerCase();
-  const relevant = topic && !target && !reply ? references.filter(r => r.title.toLowerCase().includes(topic)) : references;
-  const timetable = /我的课表/.test(question) && !/冲突|撞课/.test(question);
-  if (!timetable && !newTopic.test(question) && relevant.length && (reply || target || followUp.test(question) || /冲突/.test(question))) {
-    pinned = target ? relevant.find(r => r.number === target) : relevant.length === 1 ? relevant[0] : undefined;
-    if (!pinned) return respond("请回复编号，例如“第 2 条怎么报名”。\n" +
-      references.map(r => r.number + ". " + r.title).join("\n"),references);
-    if (/^(?:第\s*)?[一二三四五六七八九十\d]+\s*条?$/.test(question)) {
-      const prior = history.at(-1)?.question;
-      question = prior && followUp.test(prior) ? prior : "这条通知的主要内容是什么？";
-    }
-  }
+  const target = referenceNumber(question);
   if (!assistant) return respond("智能助手尚未配置。");
+  const pinned=target ? references.find(r=>r.number===target) : reply && references.length===1 ? references[0] : undefined;
+  if(target && !pinned)return respond("未找到该编号，请核对上一条消息。");
+  const timeout=AbortSignal.any([signal,AbortSignal.timeout(90_000)]);
+  const follow:Assistant["follow"]=async params=>{
+    const result=await manageFollow(store,user,"qq",question,params,"qq:"+binding.version+":"+message,
+      ()=>!timeout.aborted && active(),Date.now(),pinned?[pinned]:references);
+    if(result && connect===service)void analyzeNotices();
+    return result;
+  };
   let text = "";
   const refs: Reference[] = [];
   const lines: string[] = [];
   try {
-    await answerForUser(user,active,{ question,history,pinned },assistant,AbortSignal.any([signal,AbortSignal.timeout(90_000)]),
+    await answerForUser(user,active,{ question,history,pinned },{...assistant,follow},timeout,
       async event => {
         if (event.type === "delta") text += event.text;
         if (event.type === "error") text = event.text;
         if (event.type !== "done") return;
-        if (await active()) await recordSignal(store,user,question,"提问");
+        if (event.reusable)publicAnswer=text;
+        if (!event.steps?.some(s=>s.tool==="manage_follow") && await active()) await recordSignal(store,user,question,"提问");
         for (const source of event.sources) {
           const key = source.href.startsWith("/notices/") ? source.href.slice(9) : "wechat/" + source.href.split("/").at(-1);
           const item = await assistant.index.read(key);
-          if (item) {
+          if (item && (!source.version || item.version===source.version)) {
             refs.push(reference(item,source.number));
-            lines.push("[" + source.number + "] " + item.title + "\n" + item.url);
+            if(event.steps?.length===1 && event.steps[0].tool==="list_notices")text=text.replace("["+source.number+"]","["+source.number+"]\n"+item.url);
+            else lines.push("[" + source.number + "] " + item.title + "\n" + item.url);
           }
         }
         if (event.warning) lines.push(event.warning);
       });
-  } catch {
-    return respond("本次回答未完成，请重新提问。");
+  } catch (error) {
+    return respond(error instanceof ModelBillingError?error.message:"本次回答未完成，请重新提问。");
   }
   return respond([text,...lines].join("\n"),refs);
 }

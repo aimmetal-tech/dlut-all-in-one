@@ -27,6 +27,14 @@ export class NoticeIndex {
     return this.db.get<IndexedNotice>("SELECT " + fields + " FROM notices WHERE key=$1",key);
   }
 
+  // 列表只取元数据。与全文搜索分开限量，避免为浏览最新消息加载整库正文。
+  list({source,from,to,limit}: Pick<Search,"source"|"from"|"to"> & {limit:number}) {
+    return this.db.all<IndexedNotice>(`SELECT key,source,title,date,url,attachments,version,'' AS text FROM notices
+      WHERE NOT stale AND ($1::text IS NULL OR source=$1 OR ($1='software' AND source LIKE 'ss-%'))
+      AND date BETWEEN $2 AND $3 ORDER BY date DESC,key DESC LIMIT $4`,
+      source??null,from??"",to??"9999-12-31",limit);
+  }
+
   async evidence(key:string,version:number,words:string[]=[]){
     const docs=await this.db.all(`SELECT p.body,p.location,p.part FROM passages p JOIN notices n USING(key,version)
       WHERE p.key=$1 AND p.version=$2 AND NOT n.stale AND p.part<>'body' ORDER BY p.part,p.position`,key,version);

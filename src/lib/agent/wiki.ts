@@ -83,20 +83,27 @@ export async function lookupWiki(index:NoticeIndex,question:string,now=Date.now(
       AND (start_day IS NULL OR start_day<=$2) AND (end_day IS NULL OR end_day>=$2)
     ORDER BY n.date DESC,w.id DESC`,probes([...parts,topic??""]),beijing(now));
   const groups=new Map<string,typeof rows>();
+  const titles=new Map<string,Set<string>>();
+  const label=(r:WikiRule)=>JSON.stringify([r.topic,canonical(r.scope),canonical(r.subject)]);
   for(const row of rows) {
-    const id=[row.topic,canonical(row.subject),canonical(row.scope)].join("|");
+    const quote=canonical(row.rule);
+    const title=label(row);
+    if(!titles.has(title))titles.set(title,new Set());
+    titles.get(title)!.add(quote);
+    // 跨学期按相同主题、范围及原句归并。模型生成的小标题可能不同。
+    const id=JSON.stringify([row.topic,canonical(row.scope),quote]);
     if(!groups.has(id))groups.set(id,[]);
     groups.get(id)!.push(row);
   }
   const results:{row:WikiRule;score:number}[]=[];
   for(const same of groups.values()){
     // 原文有分歧时让当期 RAG 核对；撤稿后实时重新计算独立学期数。
-    if(new Set(same.map(r=>canonical(r.rule))).size!==1)continue;
+    if(same.some(r=>titles.get(label(r))!.size>1))continue;
     if(!same.some(r=>r.evidence.formal) && new Set(same.map(r=>r.evidence.period)).size<2)continue;
     const row=same[0];
     if(topic && row.topic!==topic)continue;
-    if(row.scope && !normalize(question).includes(normalize(row.scope)))continue;
-    const target=normalize(row.subject);
+    if(row.scope && row.scope!=="学生" && !normalize(question).includes(normalize(row.scope)))continue;
+    const target=normalize(same.map(r=>r.subject).join(" "));
     const score=parts.filter(p=>target.includes(p)).length;
     if(score && (topic || score>=2 || normalize(question).includes(target)))results.push({row,score});
   }

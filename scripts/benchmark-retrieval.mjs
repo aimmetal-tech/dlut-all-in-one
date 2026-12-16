@@ -57,7 +57,7 @@ try {
       let done=false;
       await answerNotices({question,history:[]},{index,vectors,model:async({onText})=>{
         const text="已核对原文。[1]";onText(text);return [{type:"text",text}];
-      }},signal,event=>{if(event.type==="done")done=event.sources.length===1;});
+      }},signal,event=>{if(event.type==="done")done=event.sources.length===1;},"rag");
       assert.ok(done);
     }
   }

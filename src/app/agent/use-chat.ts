@@ -78,7 +78,7 @@ export function useChat(available: boolean) {
     if (!repeat) setText("");
     // 只有重新生成已保存的最后一轮才替换原回答。中断的新问题仍按首次提问提交。
     const retry = repeat && !draft;
-    let turn: Turn = { question, answer: "", sources: [], status: "正在检索通知…" };
+    let turn: Turn = { question, answer: "", sources: [], status: "正在理解问题…" };
     function update(change: Partial<Turn>) {
       if (current.current !== controller) return;
       if (retry && change.error) {
@@ -99,6 +99,7 @@ export function useChat(available: boolean) {
       const input = { question, revision: conversation.revision, retry };
       for await (const event of sendQuestion(input, controller.signal)) {
         if (event.type === "status") update({ status: event.text });
+        if (event.type === "step") update({ steps: [...(turn.steps ?? []), event.step] });
         if (event.type === "delta") update({ answer: turn.answer + event.text });
         if (event.type === "error") {
           update({ error: event.text });
@@ -108,7 +109,7 @@ export function useChat(available: boolean) {
         if (event.type === "done") {
           if (current.current !== controller) return;
           const previous = retry ? conversation.turns.slice(0, -1) : conversation.turns;
-          const saved = { question, answer: turn.answer, sources: event.sources, warning: event.warning };
+          const saved = { question, answer: turn.answer, sources: event.sources, warning: event.warning, steps: event.steps };
           setConversation({ revision: event.revision, turns: [...previous, saved] });
           setDraft(undefined);
           return;

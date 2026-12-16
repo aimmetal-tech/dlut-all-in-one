@@ -13,13 +13,19 @@ export class ConversationStore {
 
   read(userId: string) { return this.snapshot(userId, null); }
 
+  async last(userId: string) {
+    return (await this.snapshot(userId,1)).turns.at(-1);
+  }
+
   async context(userId: string, revision: number, retry: boolean): Promise<ChatInput["history"] | null> {
     const current = await this.snapshot(userId, historyLimit + Number(retry));
     if (current.revision !== revision || (retry && !current.turns.length)) return null;
     if (retry) current.turns.pop();
-    return current.turns.map(({ question, sources }) => ({
+    return current.turns.map(({ question, sources, answer, reusable },i) => ({
+      ...(reusable && i === current.turns.length-1 ? { publicAnswer: answer } : {}),
       question,
-      references: sources.map(({ href, number, title, date, files }) => ({
+      references: sources.map(({ href, number, title, date, files, version }) => ({
+        ...(version ? { version } : {}),
         key: href.startsWith("/notices/") ? href.slice(9) : `wechat/${href.split("/").at(-1)}`,
         number, title, date, files: files.map(f => f.name),
       })),

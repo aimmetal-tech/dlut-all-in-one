@@ -27,7 +27,7 @@ async function replay(question, scenario) {
       AbortSignal.timeout(90_000), event => {
         if (event.type === "delta") answer += event.text;
         if (event.type === "done") sources = event.sources;
-      });
+      }, "rag");
   } catch (error) {
     console.error(JSON.stringify({ scenario, trace }));
     throw error;

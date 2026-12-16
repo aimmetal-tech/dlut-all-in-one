@@ -35,15 +35,15 @@ export type StudentData = {
   active?: () => boolean;
 };
 
-function scheduleContext(table: Timetable, question: string, now: Date) {
+export function scheduleContext(table: Timetable, question: string, now: Date, interval?: { start: string; end: string }) {
   const today = now.toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
   const days = ["前天", "昨天", "今天", "明天", "后天"];
   const dates = days.flatMap((day, i) => question.includes(day)
     ? [new Date(Date.parse(today) + (i - 2) * 86400000).toISOString().slice(0, 10)] : []);
-  const range = relativeWeek(question, now);
+  const range = interval ?? relativeWeek(question, now);
   const weeks = [...question.matchAll(/第\s*(\d+)\s*周/g)].map(m => Number(m[1]));
   const limited = dates.length > 0 || !!range || weeks.length > 0;
-  const sessions = table.sessions.filter(s => !limited || dates.includes(s.date) ||
+  const sessions = table.sessions.filter(s => interval ? s.date >= interval.start && s.date <= interval.end : !limited || dates.includes(s.date) ||
     (range && range.start <= s.date && s.date <= range.end) || weeks.includes(s.week));
   // 保留实际排课日期，包括调课和跨年。相同时段合并日期，不展开重复的课名与教师。
   const courses = table.courses.flatMap((course, i) => {

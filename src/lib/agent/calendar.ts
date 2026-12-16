@@ -68,7 +68,7 @@ export function matchesTerm(title: string, term: string) {
 
 // 将“2026年春季”和“2025-2026学年第二学期”解析为同一学期，不推算校历外的起止日期。
 export function semesterLabel(text: string) {
-  const match = /(\d{4})-(\d{4})学年(?:第([一二三])学期|([春秋夏])季)?|(\d{4})年([春秋夏])季/
+  const match = /(\d{4})-(\d{4})学年(?:第([一二三])学期|([春秋夏])季)?|(\d{4})年(?:的?(?:开发区|盘锦|主|凌水)校区)?的?([春秋夏])季/
     .exec(text.normalize("NFKC").replace(/\s/g, "").replace(/[—–~]/g, "-"));
   if (!match) return;
   const [, from, to, number, label, year, season] = match;

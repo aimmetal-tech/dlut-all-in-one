@@ -1,3 +1,7 @@
+export class ModelBillingError extends Error {
+  constructor() { super("服务端内部错误"); }
+}
+
 export type Block =
   | { type: "text"; text: string }
   | { type: "tool_use"; id: string; name: string; input: unknown }
@@ -145,6 +149,7 @@ export function createModel(config: NonNullable<ReturnType<typeof modelConfig>>,
     }
     if (!response.ok || !response.body) {
       await response.body?.cancel();
+      if(response.status===402)throw new ModelBillingError();
       throw new Error("模型服务响应异常，请稍后重试。");
     }
     return readMessage(response, signal, onText);

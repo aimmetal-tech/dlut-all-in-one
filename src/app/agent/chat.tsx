@@ -5,8 +5,8 @@ import { Dialog, Loading } from "tdesign-react/lib";
 import { ArrowUpIcon, AttachIcon, ChatAddIcon, ChevronRightIcon, RefreshIcon, StopIcon } from "tdesign-icons-react";
 import { loadGroupCodes } from "@/lib/notices/client";
 import type { GroupCode } from "@/lib/notices/group-codes";
-import { noticeFromPath } from "@/lib/notices/feed";
-import { questionLimit, type Citation } from "@/lib/agent/chat";
+import { noticeFromPath, sourceLabel } from "@/lib/notices/feed";
+import { questionLimit, toolLabels, type Citation } from "@/lib/agent/chat";
 import { useChat, type Turn } from "./use-chat";
 import CitationPreview from "./citation-preview";
 import styles from "./chat.module.css";
@@ -60,6 +60,7 @@ function GroupCodes({ path }: { path: string }) {
 function Answer({ turn, selected, open }: {
   turn: Turn; selected?: Citation; open: (item: Citation, trigger: HTMLButtonElement) => void;
 }) {
+  const listing = turn.sources.length > 0 && turn.steps?.length === 1 && turn.steps[0].tool === "list_notices";
   function trigger(source: Citation) {
     return {
       "aria-expanded": selected === source,
@@ -72,8 +73,22 @@ function Answer({ turn, selected, open }: {
     <div className={styles.answer}>
       <Mark />
       <div className="min-w-0">
+        {!!turn.steps?.length && (
+          <details className={styles.steps} open={!turn.answer && !turn.error}>
+            <summary>{turn.steps.length} 个执行步骤</summary>
+            <ol>
+              {turn.steps.map((step, i) => (
+                <li key={i}>
+                  <span>{toolLabels[step.tool]}{step.failed ? " · 未完成" :
+                    step.count !== undefined ? ` · ${step.count} ${step.tool === "read_notice" ? "篇" : "条"}` : ""}</span>
+                  <span>{step.ms < 1000 ? `${step.ms} ms` : `${(step.ms / 1000).toFixed(1)} s`}</span>
+                </li>
+              ))}
+            </ol>
+          </details>
+        )}
         {turn.status && <p role="status" className={styles.status}>{turn.status}</p>}
-        {turn.error ? <p role="alert" className="text-sm text-secondary">{turn.error}</p> : (
+        {turn.error ? <p role="alert" className="text-sm text-secondary">{turn.error}</p> : !listing && (
           <p className="whitespace-pre-wrap wrap-anywhere">
             {turn.answer.split(/(\[\d+\])/g).map((part, i) => {
               if (i % 2 === 0) return part;
@@ -85,7 +100,7 @@ function Answer({ turn, selected, open }: {
         )}
         {turn.warning && <p className="mt-2 text-sm text-muted" role="status">{turn.warning}</p>}
         {turn.sources.length > 0 && (
-          <ol className={styles.sources} aria-label="引用通知">
+          <ol className={styles.sources} aria-label={listing ? "最新通知" : "引用通知"}>
             {turn.sources.map(source => (
               <li key={source.number}>
                 <button className={styles.source} type="button" {...trigger(source)}>
@@ -93,11 +108,12 @@ function Answer({ turn, selected, open }: {
                   <span className="font-medium">{source.title}</span>
                   <span className={styles.meta}>
                     <time dateTime={source.date}>{source.date}</time>
+                    {listing && <span>{sourceLabel(noticeFromPath(source.href)?.source ?? "campus")}</span>}
                     {source.files.length > 0 && <span><AttachIcon aria-hidden size={15} />{source.files.length} 个附件</span>}
                   </span>
                   <ChevronRightIcon size={17} aria-hidden />
                 </button>
-                {noticeFromPath(source.href) && <GroupCodes key={source.href} path={source.href} />}
+                {!listing && noticeFromPath(source.href) && <GroupCodes key={source.href} path={source.href} />}
               </li>
             ))}
           </ol>

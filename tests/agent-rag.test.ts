@@ -33,7 +33,7 @@ async function run(question: string, assistant: Assistant, history: ChatInput["h
   const events: AnswerEvent[] = [];
   const trace: RetrievalTrace[] = [];
   await answerNotices({ question, history }, { ...assistant, trace: e => trace.push(e) },
-    new AbortController().signal, e => events.push(e));
+    new AbortController().signal, e => events.push(e), "rag");
   const done = events.at(-1)!;
   assert.equal(done.type, "done");
   return { trace, done, text: events.map(e => e.type === "delta" ? e.text : "").join("") };
@@ -44,7 +44,7 @@ const stream = (...parts: string[]): Model => async ({ onText }) => {
   return [{ type: "text", text: parts.join("") }];
 };
 
-test("默认单轮检索后只生成一次，比较题保留两个届次并排除其他考试和届次", async t => {
+test("固定版单轮检索后只生成一次，比较题保留两个届次并排除其他考试和届次", async t => {
   const index = await fixture(t);
   let calls = 0;
   const answer = await run("第43次和第44次CSP报名办法有什么区别？", { index, model: async args => {

@@ -169,5 +169,8 @@ test("只有向量候选，未读原文时不展示模型猜测或引用，调�
   assert.match(JSON.stringify(trace), /no-evidence/);
   assert.doesNotMatch(JSON.stringify(trace), /馆际互借|原文段落|错误回答|vector/);
   assert.doesNotMatch(JSON.stringify(events), /错误回答/);
-  assert.deepEqual(events.at(-1), { type: "done", sources: [], warning: undefined });
+  const done=events.at(-1)!;
+  assert.equal(done.type,"done");
+  assert.deepEqual(done.sources,[]);
+  assert.deepEqual(done.steps?.map(s=>s.tool),["search_notices"]);
 });

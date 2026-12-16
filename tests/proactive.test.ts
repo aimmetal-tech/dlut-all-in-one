@@ -13,7 +13,6 @@ import { inbox } from "../src/lib/agent/proactive/inbox.ts";
 import { extractFacts } from "../src/lib/agent/proactive/facts.ts";
 import type { Model } from "../src/lib/agent/model.ts";
 import { PushStore } from "../src/lib/agent/proactive/store.ts";
-import { defaults } from "../src/lib/agent/proactive/match.ts";
 import { manageFollow } from "../src/lib/agent/proactive/follow.ts";
 import { claim, processEvents, quiet, receipt } from "../src/lib/agent/proactive/delivery.ts";
 import { handleQQ, validQQ } from "../src/lib/agent/proactive/qq.ts";
@@ -90,7 +89,12 @@ test("QQ 独立鉴权、编号追问、引用旧推送、重复投递与解绑",
     handleQQ(new Request("http://localhost/api/internal/qq/chat",{
       method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+token},
       body: JSON.stringify({text,message,reply,bot,qq}),
-    }),"chat",()=>store,()=>index,()=>({index,model:async ({onText,messages})=>{
+    }),"chat",()=>store,()=>index,()=>({index,model:async ({onText,messages,system})=>{
+      if(messages.length===1){
+        if(text==="怎么报名")return [{type:"text",text:"请回复编号，想了解哪条通知？"}];
+        const key=JSON.parse(system.split("用户当前输入优先。").at(-1)!).pinned.key;
+        return [{type:"tool_use",id:"r",name:"read_notice",input:{keys:[key]}}];
+      }
       const answer = JSON.stringify(messages).includes("第二轮") ? "第二轮[1]" : "第一轮[1]";
       onText(answer);
       return [{type:"text",text:answer}];
@@ -170,12 +174,11 @@ test("两端语义关注，高置信度直建、撤销、同端确认与幂等",
   const {store}=await fixture(t);
   let n=0;
   const ask=async (q:string,channel:"web"|"qq"="qq",confidence="high",token=String(++n),at=now)=>
-    await manageFollow(store,"a",channel,q,async ()=>[{type:"tool_use",name:"concern_intent",id:"1",
-      input:{op:"add",target:0,confidence,clarification:"",interest:{...defaults,text:"CSP",once:true,until:"2027-01-10"}}}],
+    await manageFollow(store,"a",channel,q,{op:"add",topic:confidence==="high"?"CSP":"CSP 报名",once:true,until:"2027-01-10"},
     token,()=>true,at);
   assert.equal(await ask("CSP 怎么报名"),undefined);
-  assert.match((await ask("下次提醒我","qq","high","same"))!,/已关注/);
-  await ask("下次提醒我","qq","high","same");
+  assert.match((await ask("下次提醒我 CSP","qq","high","same"))!,/已关注/);
+  await ask("下次提醒我 CSP","qq","high","same");
   assert.equal((await store.follows("a")).length,1);
   await ask("撤销");
   assert.equal((await store.follows("a")).length,0);

@@ -74,6 +74,12 @@
 .answer > svg { width: 26px; height: 29px; }
 .retry { margin: 6px 0 0 32px; font-size: 13px; color: var(--color-muted); padding: 4px 8px; }
 .status { font-size: 14px; color: var(--color-muted); }
+.steps { color: var(--color-secondary); font-size: 13px; margin: 2px 0 8px; }
+.steps summary { cursor: pointer; width: fit-content; }
+.steps summary:hover { color: var(--color-brand); }
+.steps ol { margin: 6px 0; border-inline-start: 2px solid var(--color-line); padding-inline-start: 12px; }
+.steps li { display: flex; gap: 12px; justify-content: space-between; max-width: 21rem; }
+.steps li span:last-child { font-variant-numeric: tabular-nums; color: var(--color-muted); }
 .sources {
   margin-top: 16px;
   background: var(--color-surface);

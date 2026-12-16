@@ -19,8 +19,9 @@ test("跳过启动钩子时，直接提问也会补启动一次同步，等正�
       const body = JSON.parse(String(init?.body));
       if(body.tools?.[0]?.name==="wiki_rules")return Response.json({content:[{type:"tool_use",name:"wiki_rules",id:"wiki",input:{rules:[]}}],stop_reason:"tool_use"});
       requests++;
-      assert.equal(body.tools, undefined);
-      const { sources } = JSON.parse(body.messages[0].content[0].text);
+      assert.equal(body.tool_choice,undefined);
+      if(requests<=2) return Response.json({content:[{type:"tool_use",id:"t"+requests,name:requests===1?"search_notices":"read_notice",input:requests===1?{terms:["退课"]}:{keys:["courses/8943"]}}],stop_reason:"tool_use"});
+      const { documents:sources } = JSON.parse(body.messages.at(-1).content[0].content);
       const article = sources.find((s: { source: string }) => s.source === "courses");
       assert.match(article.text, /次日释放容量/);
       return Response.json({ content: [{ type: "text", text: `次日释放。[${article.number}]` }], stop_reason: "end_turn" });
@@ -66,7 +67,7 @@ test("跳过启动钩子时，直接提问也会补启动一次同步，等正�
   const body = await res.text();
   assert.match(body, /次日释放/);
   assert.match(body, /\/notices\/courses\/8943/);
-  assert.equal(requests, 1);
+  assert.equal(requests, 3);
   startNoticeSync();
   assert.equal(pages, 8);
   assert.equal(articles, 8);

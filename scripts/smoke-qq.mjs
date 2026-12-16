@@ -26,18 +26,22 @@ mock.timers.enable({ apis:["Date"], now });
 process.env.DLUT_QQ_TOKEN = crypto.randomUUID();
 const title = "CSP 报名";
 const facts = {topic:title,category:"认证",audience:[],courses:[],actions:[{text:"网上报名",times:[{kind:"截止",raw:"12月18日"}]}],evidence:[title]};
-const model = async ({tools, messages, onText}) => {
-  if (tools.length) {
-    const name=tools[0].name;
-    const remove=JSON.stringify(messages).includes("取消关注");
-    const input=name==="notice_facts"?{matters:JSON.stringify(messages).includes("静默基线")?[]:[facts]}:name==="matches"?{match:true,hit:["CSP"],excluded:[],evidence:[title]}:
-      {op:remove?"remove":"add",target:remove?1:0,confidence:remove?"high":"low",clarification:"",
-        interest:{text:"CSP 报名",include:[],exclude:[],once:false,until:"",digests:["09:00","18:00"],hours:[24],urgent:false,qq:true}};
-    return [{type:"tool_use",id:"extract",name,input}];
+const model = async ({tools,messages,onText}) => {
+  const call=(name,input)=>[{type:"tool_use",id:"t"+messages.length,name,input}];
+  if(tools[0]?.name==="notice_facts")return call("notice_facts",{matters:JSON.stringify(messages).includes("静默基线")?[]:[facts]});
+  if(tools[0]?.name==="matches")return call("matches",{match:true,hit:["CSP"],excluded:[],evidence:[title]});
+  const question=messages[0].content[0].text;
+  if(messages.length===1){
+    if(question==="我的学号")return call("get_student_profile",{});
+    if(question.startsWith("以后"))return call("manage_follow",{op:"add",topic:"CSP 报名"});
+    if(question==="我的关注有哪些")return call("manage_follow",{op:"query"});
+    if(question.startsWith("取消关注"))return call("manage_follow",{op:"remove",target:"1"});
+    if(question==="确认")return call("manage_follow",{op:"confirm"});
+    return call("search_notices",{terms:["CSP"]});
   }
-  const { question, sources } = JSON.parse(messages[0].content[0].text);
-  assert.deepEqual(sources.map(n => n.title),[title]);
-  const text = question.includes("缴费") ? "学院不代缴。[1]" : "网上报名。[1]";
+  if(messages.length===3)return call("read_notice",{keys:["campus/2"]});
+  assert.match(JSON.stringify(messages.at(-1)),/学院不代缴/);
+  const text=question.includes("缴费")?"学院不代缴。[1]":"网上报名。[1]";
   onText(text);
   return [{type:"text",text}];
 };
@@ -107,9 +111,9 @@ assert "CSP" in sent[-1] and "你关注了" in sent[-1]
 await ask("我的学号",1)
 assert "20240000" in sent[-1]
 await ask("以后有 CSP 报名通知告诉我",2)
-assert "确认" in sent[-1]
-await ask("确认",3)
 assert "已关注" in sent[-1]
+await ask("我的关注有哪些",3)
+assert "CSP" in sent[-1]
 await ask("怎么报名",4)
 assert "网上报名" in sent[-1]
 await ask("学院能帮忙缴费吗",5)

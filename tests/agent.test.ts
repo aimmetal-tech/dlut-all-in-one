@@ -57,10 +57,10 @@ function script(...steps: (Block | string)[]): Model {
 async function run(index: NoticeIndex, model: Model, chat: ChatInput = input) {
   const events: AnswerEvent[] = [];
   await answerNotices(chat, { model, index }, new AbortController().signal, event => events.push(event), "agentic");
-  return events.filter(event => event.type !== "status");
+  return events.filter(event => event.type !== "status" && event.type !== "step");
 }
 
-test("空库同步失败不向模型发送问题，部分同步与完整检索无匹配分别处理", async t => {
+test("空库按需读取，部分同步与完整检索无匹配分别处理", async t => {
   const { index } = await fixture(t);
   const noMatch = () => script(call("search_notices", { terms: ["不存在"] }), "结束检索");
   const complete = await run(index, noMatch());
@@ -70,7 +70,7 @@ test("空库同步失败不向模型发送问题，部分同步与完整检索�
   assert.deepEqual(partial, [{ type: "error", text: "部分通知同步失败，暂未找到相关内容。" }]);
   const dir = await testDatabase(t);
   const empty = new NoticeIndex(dir);
-  const events = await run(empty, async () => assert.fail("空库不调用模型"));
+  const events = await run(empty, noMatch());
   assert.deepEqual(events, [{ type: "error", text: "暂时无法同步学校通知，请稍后重试。" }]);
 });
 
@@ -177,10 +177,13 @@ test("检索仅在正文出现的词，换词、读文后只显示最终回答�
     else assert.match(JSON.stringify(args.messages.at(-1)), /9月14日17:00/);
     return blocks;
   });
+  const done=events.at(-1)!;
+  assert.equal(done.type,"done");
+  assert.deepEqual(done.steps?.map(step=>step.tool),["search_notices","search_notices","read_notice"]);
   assert.deepEqual(events, [
     { type: "delta", text: "补退选截止到9月14日17:00。[1]" },
-    { type: "done", warning: undefined, sources: [{
-      number: 1, date: "2026-07-13", href: "/notices/courses/8943", title: "2026年秋季本科生选课安排",
+    { type: "done", warning: undefined, reusable:true, steps:done.steps, sources: [{
+      version:(await index.version("courses/8943"))!.id, number: 1, date: "2026-07-13", href: "/notices/courses/8943", title: "2026年秋季本科生选课安排",
       snippet: "补退选截止到2026年9月14日17:00。", files: [],
     }] },
   ]);
@@ -204,7 +207,7 @@ test("追问携带历史，按本轮结果生成微信原文与已核实的附�
   const model = script(call("search_notices", { terms: ["考试", "研考"] }),
     call("read_notice", { keys: ["campus/9923", "wechat/demo"] }), "查看附件 [1] 和微信原文 [2]");
   const events = await run(index, args => {
-    if (args.messages.length === 1) assert.deepEqual(args.choice, { type: "tool", name: "search_notices" });
+    if (args.messages.length === 1) assert.equal(args.choice, undefined);
     assert.match(args.system, /"previous":"考试通知"/);
     assert.match(args.system, /"number":4/);
     return model(args);
@@ -232,7 +235,7 @@ test("阅读往学期通知后可换词再搜，引用稳定且重复阅读不�
   const events = await run(index, async args => {
     calls++;
     if (calls === 3) {
-      assert.deepEqual(args.tools.map(t => t.name), ["search_notices", "read_notice"]);
+      assert.deepEqual(args.tools.map(t => t.name), ["list_notices","search_notices","read_notice"]);
       args.onText("准备补查本学期安排");
     }
     if (calls === 5) {
@@ -283,7 +286,7 @@ test("五次考试周回放都核对校历、研究生集中考试与最近三�
         assert.match(candidates, /courses\/8913/);
       }
       if (calls === 3) {
-        assert.equal(args.choice?.type, "any");
+        assert.equal(args.choice, undefined);
         assert.match(JSON.stringify(args.messages.at(-1)), /campus\/9923/);
       }
       if (calls === 4) {
@@ -320,7 +323,8 @@ test("Agentic 模式也接受形策跨年级听课规则，不给规则本身附
     assert.ok(args.system.includes(rule));
     return plan(args);
   }, { question: "大四可以去听形策吗？", history: [] });
-  assert.deepEqual(events, [{ type: "delta", text: rule }, { type: "done", sources: [], warning: undefined }]);
+  assert.deepEqual(events[0],{type:"delta",text:rule});
+  assert.equal(events.at(-1)?.type,"done");
 });
 
 test("本学期本科考试周不引用研究生排课和往年通知", async t => {
@@ -344,7 +348,7 @@ test("本学期本科考试周不引用研究生排课和往年通知", async t 
 test("Agentic 检索工具可限定学院子栏目，引用仍按本轮通知编号生成", async t => {
   const { index } = await fixture(t);
   const events = await run(index, script(
-    call("search_notices", { terms: [], source: "ss-events" }),
+    call("list_notices", { purpose:"inspect", source: "ss-events" }),
     call("read_notice", { keys: ["ss-events/1"] }),
     "活动通知见归档。[1]",
   ), { question: "软件学院活动通知", history: [] });
@@ -400,7 +404,7 @@ test("发现较新的更正时先读更正，复查后仍可主动换词，过�
   let calls = 0;
   await answerNotices({ question: "CSP报名有变动吗？", history: [] }, { index, model: async args => {
     if (++calls === 3) {
-      assert.equal(args.choice?.type, "any");
+      assert.equal(args.choice, undefined);
       assert.match(JSON.stringify(args.messages.at(-1)), /campus\/9780/);
     }
     if (calls === 4) {
@@ -410,7 +414,7 @@ test("发现较新的更正时先读更正，复查后仍可主动换词，过�
     if (calls < 5) return plan(args);
     args.onText("个人缴费时间有调整。[");
     args.onText("2]");
-    assert.ok(events.some(e => e.type === "delta" && e.text.includes("[2]")));
+    assert.ok(!events.some(e => e.type === "delta"));
     args.onText("请核对更正通知。");
     return [{ type: "text", text: "个人缴费时间有调整。[2]请核对更正通知。" }];
   } }, new AbortController().signal, event => events.push(event), "agentic");
@@ -483,7 +487,7 @@ test("登录后恢复已提交问答，追问使用服务端引用，旧页面�
     () => model ? { index, model } : null, conversations);
   const read = async () => (await execute(request(token, undefined, undefined, "GET"))).json();
   assert.deepEqual(await read(), { revision: 0, turns: [] });
-  const reply = () => script("9月14日17:00。[1]");
+  const reply = () => script(call("search_notices",{terms:["补退选"]}),call("read_notice",{keys:["courses/8943"]}),"9月14日17:00。[1]");
   const first = await execute(request(token), reply());
   assert.match(await first.text(), /"revision":1/);
   await store.logout(token);
@@ -532,7 +536,7 @@ test("生成过程中另一个页面新建对话，旧请求只返回冲突，�
   const { store, index, conversations } = await fixture(t);
   const token = await store.register("student", "mock-password", await store.issue(null));
   const userId = (await store.user(token))!.id;
-  const reply = script("9月14日17:00。[1]");
+  const reply = script(call("search_notices",{terms:["补退选"]}),call("read_notice",{keys:["courses/8943"]}),"9月14日17:00。[1]");
   const response = await handleChat(request(token), store, () => ({ index, model: async args => {
     const content = await reply(args);
     if (content[0].type === "text") await conversations.reset(userId, 0);
@@ -553,8 +557,8 @@ test("取消读取时中止模型请求，模型故障不暴露第三方响应",
     return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
   } }), conversations);
   const reader = res.body!.getReader();
-  assert.match(new TextDecoder().decode((await reader.read()).value), /检索/);
-  assert.match(new TextDecoder().decode((await reader.read()).value), /整理回答/);
+  assert.match(new TextDecoder().decode((await reader.read()).value), /正在理解问题/);
+  await t.waitFor(()=>assert.ok(active));
   await reader.cancel();
   assert.equal(active?.aborted, true);
   const failure = await handleChat(request(token), store, () => ({ index, model: async () => {

@@ -116,10 +116,13 @@ test("聊天接口按工具箱用户读取教务数据，未登录不采信客�
   const host = "127.0.0.1:3000", origin = "http://" + host;
   const assistant: Assistant = {
     index: { status: async () => assert.fail(), hasContent: async () => false, search: () => assert.fail(), read: () => assert.fail() },
-    model: async ({tools}) => {
-      if (tools[0]?.name==="concern_intent") return [{type:"tool_use",name:"concern_intent",id:"1",
-        input:{op:"add",target:0,confidence:"high",clarification:"",interest:{text:"CSP 报名",once:false,until:"",
-          include:[],exclude:[],digests:["09:00","18:00"],hours:[24],urgent:false,qq:true}}}];
+    model: async ({messages}) => {
+      const first=messages[0].content[0];
+      const q=first.type==="text"?first.text:"";
+      if(messages.length===1){
+        if(q.includes("CSP"))return [{type:"tool_use",id:"f",name:"manage_follow",input:{op:"add",topic:"CSP 报名"}}];
+        return [{type:"tool_use",id:"me",name:q.includes("课表")?"get_timetable":"get_student_profile",input:{}}];
+      }
       await account.session.clear();
       return [{ type: "text", text: "已退出的课表" }];
     },
@@ -170,7 +173,7 @@ test("个人课表绕过通知同步和检索，混合问题保留通知证据�
       return [{ type: "text", text: "你选了离散数学。" }];
     },
   };
-  const run = (question: string) => answerNotices({ question, history: [] }, assistant, signal, e => events.push(e));
+  const run = (question: string) => answerNotices({ question, history: [] }, assistant, signal, e => events.push(e),"rag");
   await run("我的课表上有哪些课？");
   assert.deepEqual(events.slice(-2), [
     { type: "delta", text: "你选了离散数学。" }, { type: "done", sources: [] },

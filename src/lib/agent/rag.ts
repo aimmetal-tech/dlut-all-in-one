@@ -9,13 +9,17 @@ type Harness = ReturnType<typeof buildHarness>;
 type Retrieval = ReturnType<typeof createRetrieval>;
 
 // 同一类编号可以分别来自不同通知。届次和项目等不同类别仍须同时满足。
-export function ragQuery({ question, data }: Harness) {
+export function identifierGroups(data: Harness["data"]) {
   const groups = new Map<string, Set<string>>();
   for (const id of data.identifiers) {
     const kind = /^第\d+[次周]$/.test(id) ? id.slice(-1) : /[a-z]/i.test(id) && /\d/.test(id) ? "code" : id;
     if (!groups.has(kind)) groups.set(kind, new Set());
     groups.get(kind)!.add(id);
   }
+  return [...groups.values()].map(g => [...g]);
+}
+
+export function ragQuery({ question, data }: Harness) {
   const software = /软件学院|软院/.test(question);
   const normalized = question.replace(/(本科生|研究生)(?:培养)?的?文件下载/g, "$1文件下载");
   const columns = sourceIds.filter(id => normalized.includes(sources[id].label));
@@ -34,7 +38,7 @@ export function ragQuery({ question, data }: Harness) {
     if (name.length >= 2) terms.add(name.slice(0, 64));
   }
   if (data.topic) terms.add(data.topic);
-  return { source, terms: browse ? [] : [...terms].slice(0, 8), identifierGroups: [...groups.values()].map(g => [...g]) };
+  return { source, terms: browse ? [] : [...terms].slice(0, 8), identifierGroups: identifierGroups(data) };
 }
 
 const abstain = "NO_EVIDENCE";
