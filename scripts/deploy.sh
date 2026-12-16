@@ -30,22 +30,23 @@ check_agent_env() {
   # 不执行文件内容，也不允许覆盖容器启动参数或从宿主环境继承变量。
   awk -F= '
     /^$/ || /^#/ { next }
-    /^(LLM_(API_KEY|BASE_URL|MODEL)|EMBEDDING_API_KEY|DLUT_QQ_TOKEN|LANGSMITH_(TRACING|API_KEY|PROJECT|ENDPOINT|TRACING_SAMPLING_RATE))=[^[:space:]]+$/ && !seen[$1]++ {
+    /^(LLM_(API_KEY|BASE_URL|MODEL)|EMBEDDING_API_KEY|DLUT_QQ_TOKEN|COZELOOP_(TRACING|API_TOKEN|WORKSPACE_ID|API_BASE_URL|TRACING_SAMPLING_RATE))=[^[:space:]]+$/ && !seen[$1]++ {
       keys[$1] = substr($0, length($1) + 2)
       next
     }
     { invalid = 1 }
     END { exit (invalid || !seen["LLM_API_KEY"] || !seen["LLM_BASE_URL"] ||
-                (seen["LANGSMITH_TRACING"] && keys["LANGSMITH_TRACING"] !~ /^(true|false)$/) ||
-                (keys["LANGSMITH_TRACING"] == "true" && !seen["LANGSMITH_API_KEY"]) ||
-                (seen["LANGSMITH_TRACING_SAMPLING_RATE"] && keys["LANGSMITH_TRACING_SAMPLING_RATE"] !~ /^(0([.][0-9]+)?|1([.]0+)?)$/) ||
-                (seen["LANGSMITH_ENDPOINT"] && keys["LANGSMITH_ENDPOINT"] !~ /^https:\/\/[a-zA-Z0-9.-]+\/?$/) ||
-                (seen["LANGSMITH_API_KEY"] && (keys["LANGSMITH_API_KEY"] == keys["LLM_API_KEY"] ||
-                  keys["LANGSMITH_API_KEY"] == keys["EMBEDDING_API_KEY"] || keys["LANGSMITH_API_KEY"] == keys["DLUT_QQ_TOKEN"])) ||
+                (seen["COZELOOP_TRACING"] && keys["COZELOOP_TRACING"] !~ /^(true|false)$/) ||
+                (keys["COZELOOP_TRACING"] == "true" && (!seen["COZELOOP_API_TOKEN"] || !seen["COZELOOP_WORKSPACE_ID"])) ||
+                (seen["COZELOOP_WORKSPACE_ID"] && (keys["COZELOOP_WORKSPACE_ID"] !~ /^[1-9][0-9]*$/ || length(keys["COZELOOP_WORKSPACE_ID"]) > 19)) ||
+                (seen["COZELOOP_TRACING_SAMPLING_RATE"] && keys["COZELOOP_TRACING_SAMPLING_RATE"] !~ /^(0([.][0-9]+)?|1([.]0+)?)$/) ||
+                (seen["COZELOOP_API_BASE_URL"] && keys["COZELOOP_API_BASE_URL"] !~ /^https:\/\/[a-zA-Z0-9.-]+(:[0-9]+)?\/?$/) ||
+                (seen["COZELOOP_API_TOKEN"] && (keys["COZELOOP_API_TOKEN"] == keys["LLM_API_KEY"] ||
+                  keys["COZELOOP_API_TOKEN"] == keys["EMBEDDING_API_KEY"] || keys["COZELOOP_API_TOKEN"] == keys["DLUT_QQ_TOKEN"])) ||
                 (seen["DLUT_QQ_TOKEN"] && (keys["DLUT_QQ_TOKEN"] == keys["LLM_API_KEY"] ||
                   keys["DLUT_QQ_TOKEN"] == keys["EMBEDDING_API_KEY"])) ||
                 (seen["EMBEDDING_API_KEY"] && keys["EMBEDDING_API_KEY"] == keys["LLM_API_KEY"])) }
-  ' "$agent_env" || fail "请按部署说明检查 agent.env 的字段、独立密钥、LangSmith 开关及采样率，每项一行且不得重复"
+  ' "$agent_env" || fail "请按部署说明检查 agent.env 的字段、独立密钥、CozeLoop 开关、空间 ID、地址及采样率，每项一行且不得重复"
   env_args+=(--env-file "$agent_env")
 }
 

@@ -4,7 +4,7 @@ import type { IndexedNotice, NoticeIndex } from "../notices/index.ts";
 import { type Passage } from "../notices/vectors.ts";
 import { matchesSource } from "../notices/feed.ts";
 import type { buildHarness } from "./harness.ts";
-import type { MeasureSearch } from "./langsmith.ts";
+import type { MeasureSearch } from "./cozeloop.ts";
 
 
 export type SearchIndex = {

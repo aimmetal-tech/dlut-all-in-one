@@ -39,9 +39,9 @@ pnpm dev
 | `LLM_MODEL` | 对话模型名称，默认使用 `deepseek-flash` |
 | `EMBEDDING_API_KEY` | 硅基流动的独立密钥，用于 BGE-M3 语义检索。未配置时仍可使用关键词检索 |
 | `DLUT_QQ_TOKEN` | 与同机 nl_robot 共享的独立随机密钥，用于 QQ 私聊和主动通知。需配置对话模型并启用机器人插件 `dlut_assistant` |
-| `LANGSMITH_TRACING`、`LANGSMITH_API_KEY` | [在线问答追踪](#langsmith-在线问答追踪)默认关闭。开启需要设为 `true` 并填写独立的 LangSmith 工作区密钥 |
-| `LANGSMITH_PROJECT`、`LANGSMITH_ENDPOINT` | 默认项目 `dlut-devzone-aio`，默认 API 地址 `https://api.smith.langchain.com`。按工作区所在区域填写 |
-| `LANGSMITH_TRACING_SAMPLING_RATE` | 按整次问答抽样，默认 `1` 全量，`0.1` 约为 10%，`0` 不采集 |
+| `COZELOOP_TRACING`、`COZELOOP_WORKSPACE_ID`、`COZELOOP_API_TOKEN` | [在线问答追踪](#cozeloop-在线问答追踪)默认关闭。开启需设为 `true` 并填写数字空间 ID 和独立访问令牌 |
+| `COZELOOP_API_BASE_URL` | 默认使用扣子罗盘 API 根地址 `https://api.coze.cn` |
+| `COZELOOP_TRACING_SAMPLING_RATE` | 按整次问答抽样，默认 `1` 全量，`0.1` 约为 10%，`0` 不采集 |
 
 服务每 5 分钟检查公开栏目，优先分析新通知。普通规则问答可以直接引用经核实的 Wiki 条目，具体时间、资格及变更查询当期原文。Wiki 仅用于问答。配置独立向量密钥后，pgvector 按当前版本检索。没有可用向量时仍能查关键词。
 
@@ -57,15 +57,19 @@ pnpm dev
 
 从固定版 `rag-fixed-v1` 升级保留已有 PostgreSQL 数据。启动前运行 `pnpm db:migrate` 增量升级到版本 4，容器会自动执行。已有聊天记录仍可阅读。验证真实模型工具选择可用 `node --env-file=.env.local scripts/replay-agentic.mjs`，会产生对话及向量调用费用。
 
-### LangSmith 在线问答追踪
+### CozeLoop 在线问答追踪
 
-在本机 `.env.local` 填写 [LangSmith 工作区密钥](https://docs.langchain.com/langsmith/create-account-api-key) 和对应区域的 API 地址，开启追踪后重启服务。使用独立密钥，不能与模型、向量或 QQ 的密钥相同。默认全量时，在网页提问后追问一次，打开 LangSmith 的 Tracing 页面，找到项目中的两条 `agent.chat`，查看同一 [Thread](https://docs.langchain.com/langsmith/threads) 下的调用树。
+1. 按 [CozeLoop 授权说明](https://loop.coze.cn/open/docs/cozeloop/authentication-for-sdk) 获取目标空间 ID 和具有 Trace 上报权限的个人访问令牌（PAT）。单独签发令牌，不要复用模型、向量或 QQ 密钥。
+2. 在本机 `.env.local` 填写 `COZELOOP_WORKSPACE_ID`、`COZELOOP_API_TOKEN`（只填令牌，不加 `Bearer`），设置 `COZELOOP_TRACING=true` 并重启服务。从旧版迁移时删除原有 `LANGSMITH_*` 配置，历史追踪不会迁移。
+3. 默认全量采样。在同一网页会话提问后追问一次，在目标空间的 [Trace 列表](https://loop.coze.cn/open/docs/cozeloop/trace_integrate) 中查看两条 `agent.chat`。两轮的 `trace_id` 不同，`thread_id` 相同。
 
-- 每次问答完成后异步提交。按 `web`、`qq` 筛选，`reason` 表示 Agent 的结束原因，`delivery` 表示服务端处理结果。网页 `saved` 表示保存成功，`conflict` 表示版本冲突。QQ `queued` 只表示已生成出站记录，送达仍看机器人回执。
+服务端在问答结束后异步调用 `POST /v1/loop/traces/ingest`。上报失败不重试，不影响问答。自建服务请将 `COZELOOP_API_BASE_URL` 设为 HTTPS 根地址，不附加接口路径。本机调试也可使用 `http://127.0.0.1:8888`。
+
+- 用 `channel` 区分 `web` 和 `qq`，`reason` 表示 Agent 的结束原因，`delivery` 表示服务端处理结果。网页 `saved` 表示保存成功，`conflict` 表示版本冲突。QQ `queued` 只表示已生成出站记录，送达仍看机器人回执。
 - `agent.model` 记录轮次、决策、上游返回的 Token 用量和流式首个输出时间。根节点的 `first_visible_ms` 从本次问答开始计到服务端向网页发出第一段可展示的文字。QQ 无客户端首屏数据。检索工具下按实际执行情况查看 `bm25`、`bge-m3`、`semantic_search` 和 `rrf`，编码和关键词检索可并行。
-- 仅上传匿名会话分组、工具名、耗时、数量、公开通知编号、排名分数及状态等结构化信息。不会上传问答正文、提示词、原始工具参数与结果、教务资料、QQ 号、查询向量或异常原文。删除网页会话或 QQ 发送 `/clear` 后使用新分组，已上传的追踪按 LangSmith 工作区策略保留。
+- 仅上传匿名会话分组、工具名、耗时、数量、公开通知编号、排名分数及状态等结构化信息。不会上传问答正文、提示词、原始工具参数与结果、教务资料、QQ 号、查询向量或异常原文。删除网页会话或 QQ 发送 `/clear` 后使用新分组，已上传的追踪按 CozeLoop 空间策略保留。
 
-主动助手后台、离线回放与评测不参与。只想本机验证时运行 `pnpm test tests/agent-langsmith.test.ts`，使用临时数据库与本地模拟接收端，无需云端密钥。
+主动助手后台、离线回放与评测不参与。只想本机验证时运行 `pnpm test tests/agent-cozeloop.test.ts`，使用临时数据库与本地模拟接收端，无需云端令牌。
 
 ## QQ 主动助手
 

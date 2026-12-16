@@ -9,7 +9,7 @@ import { analyzeNotices } from "../../notices/sync.ts";
 import { recordSignal } from "./learning.ts";
 import { manageFollow } from "./follow.ts";
 import type { Assistant } from "../assistant.ts";
-import { observeChat, type Delivery } from "../langsmith.ts";
+import { observeChat, type Delivery } from "../cozeloop.ts";
 
 export const validQQ = (v: unknown): v is string => typeof v === "string" && /^[1-9]\d{4,11}$/.test(v);
 const messageId = (v: unknown): v is string => typeof v === "string" && /^-?[1-9]\d{0,19}$/.test(v);

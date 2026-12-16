@@ -9,7 +9,7 @@ export type Block =
 export type Message = { role: "user" | "assistant"; content: Block[] };
 export type Tool = { name: string; description: string; input_schema: Record<string, unknown> };
 export type ModelMetrics = {
-  firstTokenAt?: number;
+  firstTokenAt?: number; // performance.now()，与追踪耗时共用单调时钟。
   input_tokens?: number;
   output_tokens?: number;
   cache_creation_input_tokens?: number;
@@ -113,12 +113,12 @@ async function readMessage(response: Response, signal: AbortSignal, onText: (tex
       if (current || event.index !== index) throw new Error("模型内容顺序无效");
       current = { block: output(event.content_block, onText), input: "" };
       if (metrics && (current.block?.type === "tool_use" || current.block?.type === "text" && current.block.text))
-        metrics.firstTokenAt ??= Date.now();
+        metrics.firstTokenAt ??= performance.now();
     } else if (event.type === "content_block_delta") {
       if (!current || event.index !== index) throw new Error("模型增量顺序无效");
       const { block } = current;
       const { delta } = event;
-      if (metrics && (delta.text || delta.partial_json)) metrics.firstTokenAt ??= Date.now();
+      if (metrics && (delta.text || delta.partial_json)) metrics.firstTokenAt ??= performance.now();
       if (delta.type === "text_delta") {
         if (block?.type !== "text" || typeof delta.text !== "string") throw new Error("模型文本增量无效");
         block.text += delta.text;

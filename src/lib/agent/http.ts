@@ -21,7 +21,7 @@ import { pushStore } from "./proactive/store.ts";
 import { conversationStore, ConversationStore } from "./conversation.ts";
 import { createModel, modelConfig, ModelBillingError } from "./model.ts";
 import { noticeVectors } from "./semantic.ts";
-import { observeChat, type Delivery } from "./langsmith.ts";
+import { observeChat, type Delivery } from "./cozeloop.ts";
 
 const headers = { "Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin" };
 

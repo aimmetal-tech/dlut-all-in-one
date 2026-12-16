@@ -22,7 +22,6 @@
     "cheerio": "^1.1.2",
     "json5": "^2.2.3",
     "jsqr": "1.4.0",
-    "langsmith": "0.14.6",
     "mdast-util-from-markdown": "^2.1.0",
     "next": "^16.5.1",
     "pg": "8.23.1",

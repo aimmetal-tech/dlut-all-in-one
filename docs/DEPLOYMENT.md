@@ -97,17 +97,19 @@ DLUT_QQ_TOKEN=<工具箱和机器人共享的独立随机密钥>
 
 前两项必填。服务使用 Anthropic Messages 协议，基础地址可以带或不带末尾的 `/v1`。`LLM_MODEL` 省略时使用 `deepseek-flash`。
 
-LangSmith 默认关闭。启用前先更新服务器上已安装的受限入口，按 [在线问答追踪](../README.md#langsmith-在线问答追踪) 确认采集范围。按需追加以下配置至 `agent.env`，不要把空白占位行写入服务器。工作区密钥须与其他密钥独立，端点按工作区区域填写 HTTPS API 域名，容器需要出站访问该域名。
+CozeLoop（扣子罗盘）默认关闭。**从旧版升级时，即使不开启追踪，也要从 `agent.env` 删除全部 `LANGSMITH_*` 行，并更新服务器已安装的受限入口**，否则预检会拒绝不支持的字段。旧追踪数据不会迁移。
+
+启用前按 [在线问答追踪](../README.md#cozeloop-在线问答追踪) 确认采集范围，按需追加以下配置至 `agent.env`。访问令牌须独立且有目标空间的 Trace 上报权限，不加 `Bearer`。容器需能出站访问 API 根地址，生产环境只接受 HTTPS。不要保留空白占位行。
 
 ```dotenv
-LANGSMITH_TRACING=true
-LANGSMITH_API_KEY=<独立工作区密钥>
-LANGSMITH_PROJECT=dlut-devzone-aio-production
-LANGSMITH_ENDPOINT=https://api.smith.langchain.com
-LANGSMITH_TRACING_SAMPLING_RATE=1
+COZELOOP_TRACING=true
+COZELOOP_WORKSPACE_ID=<数字空间ID>
+COZELOOP_API_TOKEN=<独立个人访问令牌>
+COZELOOP_API_BASE_URL=https://api.coze.cn
+COZELOOP_TRACING_SAMPLING_RATE=1
 ```
 
-重新发布后用一轮网页问答检查 `agent.chat`。采样率接受 0 到 1，省略时全量。停用时移除这组配置并重新发布。追踪失败只记录固定提示，不影响问答和健康检查。
+重新发布后用一轮网页问答检查目标空间的 `agent.chat`。采样率接受 0 到 1，省略时全量。停用时移除这组配置并重新发布。追踪失败只记录固定提示，不影响问答和健康检查。
 
 不用 QQ 时删除 `DLUT_QQ_TOKEN` 行。启用前管理员须更新已安装的受限入口，在同机 nl_robot 配置相同的独立随机值并启用 `dlut_assistant` 插件。机器人通过宿主机 `127.0.0.1:3000/api/internal/qq/` 访问工具箱，反向代理应拒绝对外转发该路径。
 

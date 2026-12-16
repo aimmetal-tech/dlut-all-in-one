@@ -7,7 +7,7 @@ import type { AnswerEvent, ChatInput, Citation } from "./chat.ts";
 import { academicCalendar } from "./calendar.ts";
 import { buildHarness } from "./harness.ts";
 import type { Model } from "./model.ts";
-import type { ChatTrace } from "./langsmith.ts";
+import type { ChatTrace } from "./cozeloop.ts";
 import { generateRag, ragQuery } from "./rag.ts";
 import { citation, createRetrieval, excerpt, type RetrievalTrace } from "./retrieval.ts";
 import type { SemanticBackend, SearchIndex } from "./semantic.ts";

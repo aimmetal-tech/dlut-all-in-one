@@ -5,7 +5,7 @@ import { isSourceFilter, noticePath, sourceIds, sourceLabel } from "../notices/f
 import { normalize, type Search, type TitleRules } from "../notices/bm25.ts";
 import type { buildHarness } from "./harness.ts";
 import type { Block, Tool } from "./model.ts";
-import type { MeasureSearch } from "./langsmith.ts";
+import type { MeasureSearch } from "./cozeloop.ts";
 import { createHybridSearch, type SearchIndex, type SemanticBackend, type SemanticStatus } from "./semantic.ts";
 
 export const attachmentRule = "仅当事项、适用对象及时间均匹配，且正文明确将所问安排指向附件时，通知本身就是有效依据。此时应说明已知安排、列出附件名并引用通知，告知具体细节需查看附件。仅使用标记为已解析附件的原文片段，注明文件名和位置。未解析的附件只提供名称，不得臆测内容。";

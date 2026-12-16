@@ -50,7 +50,7 @@ Node 服务在后台同步八个公开栏目。PostgreSQL 保存通知、版本�
 
 ## 智能助手
 
-Web 和 QQ 的在线问答可选接入 [LangSmith](README.md#langsmith-在线问答追踪)。仅显式启用并配置独立密钥后按整轮抽样，结束时异步批量上报。按账号、渠道和会话分组，清空后换组。只采集结构化模型用量、耗时、工具状态、公开通知编号、检索分数与交付结果，不得记录问答、提示词、原始工具数据、身份资料、凭据或向量。QQ 出站记录与送达回执分开。后台、回放和评测不接入，`pnpm test tests/agent-langsmith.test.ts` 通过本机模拟端点检查实际载荷。
+Web 和 QQ 的在线问答可选接入 [CozeLoop](README.md#cozeloop-在线问答追踪)。仅显式启用并配置空间 ID 和独立访问令牌后按整轮抽样，结束时异步批量上报。按账号、渠道和会话分组，清空后换组。只采集结构化模型用量、耗时、工具状态、公开通知编号、检索分数与交付结果，不得记录问答、提示词、原始工具数据、身份资料、凭据或向量。QQ 出站记录与送达回执分开。后台、回放和评测不接入，`pnpm test tests/agent-cozeloop.test.ts` 通过本机模拟端点检查实际载荷。
 
 网页与 QQ 共用 ReAct 和关注列表，网页会话之间及两端的历史、提议和撤销互相隔离。每个已绑定 QQ 好友有一条独立对话。私聊发送完整的 `/clear` 后，服务端在同一事务中清除该绑定的上下文、旧引用、待确认和撤销记录，使在途回答失效。保留消息去重、投递回执、关注与计划，确认消息不加入下一轮。该命令不调用模型，也不操作 QQ 客户端本地聊天记录。用 `node --env-file=.env.local scripts/smoke-qq.mjs <nl_robot 仓库路径>` 在临时 schema 和模拟 OneBot 中联调。
 
@@ -293,7 +293,7 @@ Windows 使用 `%LOCALAPPDATA%\DLUT-DevZone-AIO`，其他环境使用 `~/.local/
 |       |   |-- conversation.ts  # PostgreSQL 多会话、独立上下文和版本校验
 |       |   |-- markdown.ts      # 网页回答正文引用的识别和 Markdown 转换
 |       |   |-- http.ts          # 站点鉴权、按登录读取教务资料、会话检查、取消和超时
-|       |   |-- langsmith.ts     # 在线问答匿名分组、模型与检索子调用、结构化批量上报
+|       |   |-- cozeloop.ts      # 在线问答匿名分组、模型与检索子调用、结构化批量上报
 |       |   |-- assistant.ts     # 默认 ReAct 入口与固定版评测路径
 |       |   |-- react.ts         # 多轮工具决策、观察、预算、引用校验与交付
 |       |   |-- tools.ts         # 浏览、检索、规则、个人、关注和改写工具
@@ -371,7 +371,7 @@ Windows 使用 `%LOCALAPPDATA%\DLUT-DevZone-AIO`，其他环境使用 `~/.local/
 |   |-- notice-index.test.ts     # 关键词排序、检索与同步回放
 |   |-- notice-vectors.test.ts   # BGE-M3、pgvector、续建和独立失效
 |   |-- agent-startup.test.ts    # 启动和首次提问触发同步
-|   |-- agent-langsmith.test.ts  # 本地模拟接收、调用树、分组隔离、用量与失败路径
+|   |-- agent-cozeloop.test.ts   # 本地模拟接收、调用树、分组隔离、用量与失败路径
 |   |-- agent-conversation.test.ts # 账号隔离、重答及并发写入
 |   |-- agent-react.test.ts      # 模型自主选择、独立工具、改写、写操作幂等与错误脱敏
 |   |-- agent-harness.test.ts    # 相对周与学期边界、追问继承、明确更正及引用定位
