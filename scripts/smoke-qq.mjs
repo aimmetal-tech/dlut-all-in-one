@@ -124,10 +124,14 @@ await ask("取消关注 1",7)
 await ask("确认",8)
 assert "已取消" in sent[-2]
 await ask("确认",8)
-assert len(sent)==9`);
+assert len(sent)==9
+await ask("/clear",9)
+assert "已清空当前 QQ 会话" in sent[-1]
+await ask("/clear",9)
+assert len(sent)==10`);
   assert.equal((await store.follows("sample")).length,1);
-  assert.equal((await db.get("SELECT count(*) AS n FROM messages WHERE state='sent'")).n,9);
-  console.log("QQ 跨仓模拟通过：号码直绑、首次私聊前推送、首问查学号、关注、连续追问、引用回复、取消、回执和去重");
+  assert.equal((await db.get("SELECT count(*) AS n FROM messages WHERE state='sent'")).n,10);
+  console.log("QQ 跨仓模拟通过：号码直绑、首次私聊前推送、首问查学号、关注、连续追问、引用回复、取消、回执、/clear 和去重");
 } finally {
   server.close();
   mock.timers.reset();

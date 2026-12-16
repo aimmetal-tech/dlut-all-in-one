@@ -25,13 +25,13 @@ export type Assistant = {
 };
 
 export async function answerNotices(
-  { question, history, pinned }: ChatInput,
+  { question, history, pinned, channel }: ChatInput,
   assistant: Assistant,
   signal: AbortSignal,
   emit: (event: AnswerEvent) => void,
   mode: "rag" | "agentic" = "agentic",
 ) {
-  if (mode==="agentic") return runAgent({question, history, pinned},assistant,signal,emit);
+  if (mode==="agentic") return runAgent({question, history, pinned, channel},assistant,signal,emit);
   const { index, trace } = assistant;
   const sync=typeof assistant.sync==="function"?assistant.sync():assistant.sync;
   const start = performance.now();

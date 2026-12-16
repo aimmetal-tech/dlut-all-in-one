@@ -35,7 +35,7 @@ function describe(f:Follow) {
     f.eligibleOnly && "仅确认符合时推送", f.status==="paused"&&"已暂停"].filter(Boolean).join(" · ");
 }
 
-export async function manageFollow(store:PushStore,user:string,channel:"web"|"qq",
+export async function manageFollow(store:PushStore,user:string,channel:"qq"|`web:${string}`,
   question:string,input:Record<string,unknown>,token:string,active:()=>boolean|Promise<boolean>,now=Date.now(),
   references:Reference[]=[]) {
   const q=question.trim().replace(/[。！!？?]$/,"");

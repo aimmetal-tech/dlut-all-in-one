@@ -22,7 +22,7 @@ export class PushStore {
 
   async binding(user: string) {
     return await this.db.get(`SELECT * FROM bindings WHERE "user"=$1`, user) as
-      { user: string; bot: string; qq: string; version: string; enabled: number; since: number } | undefined;
+      { user: string; bot: string; qq: string; version: string; enabled: number; since: number; chat_epoch: number } | undefined;
   }
 
   async latestBot() {

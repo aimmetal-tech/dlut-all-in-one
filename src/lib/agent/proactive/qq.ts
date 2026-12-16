@@ -54,15 +54,35 @@ export async function handleQQ(req: Request, action: string, db = pushStore, not
 async function privateChat(store: PushStore, bot: string, qq: string, message: string, reply: string | null,
   question: string, connect: () => Assistant | null, signal: AbortSignal) {
   const { db } = store;
-  const binding = await db.get(`SELECT "user",version FROM bindings WHERE bot=$1 AND qq=$2`, bot, qq);
-  if (!binding || !await db.run(`INSERT INTO incoming VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, bot, qq, message)) return;
+  const incoming=await db.transaction(async()=>{
+    const binding=await db.get(`SELECT "user",version,chat_epoch FROM bindings WHERE bot=$1 AND qq=$2 FOR UPDATE`,bot,qq);
+    if (!binding || !await db.run("INSERT INTO incoming VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",bot,qq,message)) return;
+    if (question!=="/clear") return {binding};
+    const user=String(binding.user);
+    await db.run("SELECT pg_advisory_xact_lock(hashtext($1))",user);
+    await db.run('UPDATE bindings SET chat_epoch=chat_epoch+1 WHERE "user"=$1',user);
+    // 投递回执依赖消息编号。只抹去上下文，保留回执、去重和仍然有效的提醒计划。
+    await db.run(`UPDATE messages SET question=NULL,refs='[]',public_answer=NULL
+      WHERE "user"=$1 AND bot=$2 AND qq=$3 AND question IS NOT NULL`,user,bot,qq);
+    await db.run(`DELETE FROM proposals WHERE "user"=$1 AND channel='qq'`,user);
+    await db.run(`DELETE FROM commands WHERE "user"=$1 AND token LIKE 'qq:%'`,user);
+    return {reply:await outgoing(store,bot,qq,user,null,[],"已清空当前 QQ 会话。网页对话、关注和提醒已保留。",Date.now())};
+  });
+  if(!incoming || incoming.reply)return incoming?.reply;
+  const {binding}=incoming;
   const user = String(binding.user);
-  const active = async () => (await store.binding(user))?.version === binding.version && !signal.aborted;
+  const active = async () => {
+    const current=await store.binding(user);
+    return !!current && current.version===binding.version && current.chat_epoch===binding.chat_epoch && !signal.aborted;
+  };
   let publicAnswer:string|undefined;
-  const respond = async (text: string, refs: Reference[] = []) =>
-    await active() ? await outgoing(store,bot,qq,user,question,refs,text,Date.now(),publicAnswer) : undefined;
+  const respond = (text: string, refs: Reference[] = []) => db.transaction(async()=>{
+    if (signal.aborted || !await db.get('SELECT 1 FROM bindings WHERE "user"=$1 AND version=$2 AND chat_epoch=$3 FOR UPDATE',
+      user,binding.version,binding.chat_epoch)) return;
+    return outgoing(store,bot,qq,user,question,refs,text,Date.now(),publicAnswer);
+  });
   const assistant = connect();
-  const rows = await db.all(`SELECT question,refs,public_answer FROM messages WHERE "user"=$1 AND bot=$2 AND qq=$3 AND state='sent'
+  const rows = await db.all(`SELECT question,refs,public_answer FROM messages WHERE "user"=$1 AND bot=$2 AND qq=$3 AND state='sent' AND question IS NOT NULL
     AND ($4::text IS NULL OR message=$5) ORDER BY stamp DESC,send_order DESC LIMIT $6`, user, bot, qq, reply ?? null, reply ?? null, historyLimit);
   if (reply && !rows.length) return respond("找不到这条引用，请重新发送通知标题。");
   const history: ChatInput["history"] = rows.reverse().map(r => ({
@@ -84,7 +104,7 @@ async function privateChat(store: PushStore, bot: string, qq: string, message: s
   const refs: Reference[] = [];
   const lines: string[] = [];
   try {
-    await answerForUser(user,active,{ question,history,pinned },{...assistant,follow},timeout,
+    await answerForUser(user,active,{ question,history,pinned,channel:"qq" },{...assistant,follow},timeout,
       async event => {
         if (event.type === "delta") text += event.text;
         if (event.type === "error") text = event.text;

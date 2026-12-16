@@ -1,6 +1,6 @@
 export type Exchange = { question: string; answer: string };
 export type Reference = { version?: number; key: string; number: number; title: string; date: string; files: string[] };
-export type ChatInput = { question: string; history: { question: string; references: Reference[]; publicAnswer?: string }[]; pinned?: Reference };
+export type ChatInput = { question: string; history: { question: string; references: Reference[]; publicAnswer?: string }[]; pinned?: Reference; channel?: "web" | "qq" };
 export const toolLabels = {
   list_notices: "浏览最新通知", search_notices: "检索通知", read_notice: "阅读通知原文",
   search_wiki: "查询规则库", get_student_profile: "核对教务档案", get_timetable: "查询课表",
@@ -11,6 +11,7 @@ export type ToolStep = { tool: AgentTool; ms: number; count?: number; failed?: t
 export type AnswerDetails = { sources: Citation[]; warning?: string; steps?: ToolStep[]; reusable?: true };
 export type SavedTurn = Exchange & AnswerDetails;
 export type Conversation = { revision: number; turns: SavedTurn[] };
+export type ConversationSummary = { id: string; title: string; revision: number; updatedAt: number };
 
 export type Citation = {
   version?: number;

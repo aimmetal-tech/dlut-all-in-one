@@ -1,16 +1,26 @@
 import { siteFetch } from "../site/navigation.ts";
-import { conflictMessage, type ChatEvent, type Conversation } from "./chat.ts";
+import { conflictMessage, type ChatEvent, type Conversation, type ConversationSummary } from "./chat.ts";
 
 const endpoint = "/api/agent/chat";
 
-export async function loadConversation(signal: AbortSignal): Promise<Conversation> {
-  const response = await siteFetch(endpoint, { signal, cache: "no-store" });
+function address(id?:string) {
+  return id ? endpoint + "?conversationId=" + encodeURIComponent(id) : endpoint;
+}
+
+export async function listConversations(signal: AbortSignal): Promise<ConversationSummary[]> {
+  const response = await siteFetch(endpoint+"?list=1", { signal, cache: "no-store" });
+  if (!response.ok) throw new Error("无法加载会话列表。");
+  return response.json();
+}
+
+export async function loadConversation(id:string, signal: AbortSignal): Promise<Conversation> {
+  const response = await siteFetch(address(id), { signal, cache: "no-store" });
   if (!response.ok) throw new Error("无法加载对话。");
   return response.json();
 }
 
-export async function clearConversation(revision: number, signal: AbortSignal): Promise<Conversation | null> {
-  const response = await siteFetch(endpoint, {
+export async function clearConversation(id:string, revision: number, signal: AbortSignal): Promise<Conversation | null> {
+  const response = await siteFetch(address(id), {
     method: "DELETE", signal, headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ revision }),
   });
@@ -20,9 +30,10 @@ export async function clearConversation(revision: number, signal: AbortSignal): 
 }
 
 export async function* sendQuestion(
-  input: { question: string; revision: number; retry: boolean }, signal: AbortSignal, request = siteFetch,
+  { conversationId, ...input }: { question: string; revision: number; retry: boolean; conversationId?:string },
+  signal: AbortSignal, request = siteFetch,
 ): AsyncGenerator<ChatEvent> {
-  const response = await request(endpoint, {
+  const response = await request(address(conversationId), {
     method: "POST", signal, headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
   });

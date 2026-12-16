@@ -191,7 +191,7 @@ export function reference(n: IndexedNotice, number: number): Reference {
   return { key: n.key, version:n.version, date: n.date, title: n.title, files: n.attachments.map(a => a.name), number };
 }
 
-export async function outgoing(store: PushStore, bot: string, qq: string, user: string, question: string,
+export async function outgoing(store: PushStore, bot: string, qq: string, user: string, question: string | null,
   refs: Reference[], text: string, now: number, publicAnswer?:string) {
   const id = crypto.randomUUID();
   await store.db.run(`INSERT INTO messages(id,"user",bot,qq,question,refs,state,stamp,public_answer)
@@ -272,7 +272,7 @@ export async function receipt(store:PushStore,bot:string,id:string,status:"sent"
     const row=await db.get(`SELECT * FROM messages WHERE id=$1 AND bot=$2 FOR UPDATE`, id, bot);
     if (!row || row.state==="sent" || row.state==="failed" || (row.state==="unknown" && status!=="sent")) return;
     await db.run(`UPDATE messages SET message=$1,state=$2,stamp=$3 WHERE id=$4`, message, status, now, id);
-    if(status==="sent") await db.run(`UPDATE messages SET public_answer=NULL
+    if(status==="sent" && row.question!==null) await db.run(`UPDATE messages SET public_answer=NULL
       WHERE "user"=$1 AND bot=$2 AND qq=$3 AND id<>$4 AND state='sent' AND public_answer IS NOT NULL`,row.user,bot,row.qq,id);
     else await db.run("UPDATE messages SET public_answer=NULL WHERE id=$1",id);
     await db.run(`UPDATE deliveries SET state=$1,received=$2 WHERE batch=$3`, status, now, id);

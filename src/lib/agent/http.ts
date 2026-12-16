@@ -18,7 +18,7 @@ import { hash } from "./proactive/ledger.ts";
 import { recordSignal } from "./proactive/learning.ts";
 import { manageFollow } from "./proactive/follow.ts";
 import { pushStore } from "./proactive/store.ts";
-import { conversationStore, type ConversationStore } from "./conversation.ts";
+import { conversationStore, ConversationStore } from "./conversation.ts";
 import { createModel, modelConfig, ModelBillingError } from "./model.ts";
 import { noticeVectors } from "./semantic.ts";
 
@@ -109,9 +109,16 @@ export async function handleChat(req: Request, store?: SiteStore, connect: () =>
   const access = await siteAccess(req, store);
   if (access instanceof Response) return access;
   const userId = access.user.id;
-  const db = conversations ?? conversationStore();
-  if (req.method === "GET") return Response.json(await db.read(userId), { headers });
   const error = (message: string, status: number) => Response.json({ error: message }, { status, headers });
+  const params = new URL(req.url).searchParams;
+  const base = conversations ?? conversationStore();
+  if (req.method === "GET" && params.get("list") === "1") return Response.json(await base.list(userId), {headers});
+  const id = params.get("conversationId") ?? "default";
+  if (id !== "default" && !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id)) {
+    return error("会话编号无效。",400);
+  }
+  const db = base.id === id ? base : new ConversationStore(base.db,id);
+  if (req.method === "GET") return Response.json(await db.read(userId), { headers });
   if (req.headers.get("content-type")?.split(";")[0].trim() !== "application/json") {
     return error("请求格式错误。", 415);
   }
@@ -154,13 +161,13 @@ export async function handleChat(req: Request, store?: SiteStore, connect: () =>
           await emit({type:"done",sources:prior.sources,steps:prior.steps,warning:prior.warning});
         } else {
           const follow:Assistant["follow"]=async params=>{
-            const result=await manageFollow(pushStore(),userId,"web",question,params,"web:"+revision+":"+hash(question),
+            const result=await manageFollow(pushStore(),userId,db.channel,question,params,db.channel+":"+revision+":"+hash(question),
               async ()=>!signal.aborted && await access.active() && await db.context(userId,revision,false)!==null,
               Date.now(),history.findLast(turn=>turn.references.length)?.references);
             if(result && connect===service)void analyzeNotices();
             return result;
           };
-          await answerForUser(userId,access.active,{question,history},{...assistant,follow:retry?undefined:follow},signal,emit);
+          await answerForUser(userId,access.active,{question,history,channel:"web"},{...assistant,follow:retry?undefined:follow},signal,emit);
         }
       } catch (error) {
         if (!stop.signal.aborted && !req.signal.aborted) {

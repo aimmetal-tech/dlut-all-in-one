@@ -173,7 +173,7 @@ test("结果未知不重发，迟到回执可纠正，撤稿终止计划",async 
 test("两端语义关注，高置信度直建、撤销、同端确认与幂等",async t=>{
   const {store}=await fixture(t);
   let n=0;
-  const ask=async (q:string,channel:"web"|"qq"="qq",confidence="high",token=String(++n),at=now)=>
+  const ask=async (q:string,channel:"web:default"|"qq"="qq",confidence="high",token=String(++n),at=now)=>
     await manageFollow(store,"a",channel,q,{op:"add",topic:confidence==="high"?"CSP":"CSP 报名",once:true,until:"2027-01-10"},
     token,()=>true,at);
   assert.equal(await ask("CSP 怎么报名"),undefined);
@@ -182,13 +182,13 @@ test("两端语义关注，高置信度直建、撤销、同端确认与幂等",
   assert.equal((await store.follows("a")).length,1);
   await ask("撤销");
   assert.equal((await store.follows("a")).length,0);
-  assert.match((await ask("关注 CSP","web","low"))!,/确认/);
+  assert.match((await ask("关注 CSP","web:default","low"))!,/确认/);
   await ask("确认");
   assert.equal((await store.follows("a")).length,0);
-  await ask("确认","web","high","expired",now+301000);
+  await ask("确认","web:default","high","expired",now+301000);
   assert.equal((await store.follows("a")).length,0);
-  await ask("关注 CSP","web","low");
-  await ask("确认","web");
+  await ask("关注 CSP","web:default","low");
+  await ask("确认","web:default");
   assert.equal((await store.follows("a"))[0].until,"2027-01-10");
 });
 

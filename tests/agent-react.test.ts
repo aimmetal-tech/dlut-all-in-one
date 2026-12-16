@@ -120,13 +120,14 @@ test("网页只在显式改写时读取上次公开回答，旧版本和个人�
   const {index,db}=await fixture(t);
   const store=new ConversationStore(db);
   const first=await run("最新一条消息",{index,model:script([call("list_notices",{limit:1})])});
-  const answer="公开回答测试片段 [1]";
-  await store.save("u",0,{question:"最新消息",answer,sources:first.done.sources,steps:first.done.steps,reusable:true},false);
+  const answer="公开回答测试片段 **依据** [3]，示例 `arr[0] + arr[3]`";
+  const sources=[{...first.done.sources[0],number:3}];
+  await store.save("u",0,{question:"最新消息",answer,sources,steps:first.done.steps,reusable:true},false);
   const history=(await store.context("u",1,false))!;
   const rewrite:Model=async args=>{
     assert.doesNotMatch(args.system,/公开回答测试片段/);
     if(args.messages.length===1)return [call("get_previous_answer")];
-    assert.match(JSON.stringify(args.messages),/公开回答测试片段/);
+    assert.ok(JSON.stringify(args.messages).includes("公开回答测试片段 **依据** [1]，示例 `arr[0] + arr[3]`"));
     return [reply("简化版[1]")];
   };
   const {done}=await run("帮我缩短一下",{index,model:rewrite},history);
@@ -171,10 +172,10 @@ test("关注写入只接收本人请求，重答两次仍只有一次操作且�
     assert.equal((await store.follows(user)).length,1);
   }
   assert.equal((await db.get("SELECT count(*) count FROM commands"))!.count,1);
-  await manageFollow(store,user,"web","撤销",{op:"undo"},"undo",()=>true);
+  await manageFollow(store,user,"web:default","撤销",{op:"undo"},"undo",()=>true);
   assert.deepEqual(await store.follows(user),[]);
   for(const q of ["怎么关注","看看最新通知","不要关注 CSP"]){
-    assert.equal(await manageFollow(store,user,"web",q,{op:"add",topic:"CSP"},"injected",()=>true),undefined);
+    assert.equal(await manageFollow(store,user,"web:default",q,{op:"add",topic:"CSP"},"injected",()=>true),undefined);
   }
   assert.deepEqual(await store.follows(user),[]);
 });
@@ -264,7 +265,7 @@ test("单一上轮来源能创建后续关注，未指定多条中的哪一条�
   const {db}=await fixture(t),store=new PushStore(db);
   const one={title:"第44次 CSP 认证报名",date:"2026-11-17",key:"campus/9773",number:1,files:[]};
   const args={op:"add",topic:"类似通知"};
-  const add=(user:string,refs:typeof one[])=>manageFollow(store,user,"web","下次出现类似通知直接提醒我",args,user,()=>true,Date.now(),refs);
+  const add=(user:string,refs:typeof one[])=>manageFollow(store,user,"web:default","下次出现类似通知直接提醒我",args,user,()=>true,Date.now(),refs);
   assert.match((await add("a",[one]))!,/已关注/);
   const [item]=await store.follows("a");
   assert.equal(item.text,"CSP 认证");
@@ -272,7 +273,7 @@ test("单一上轮来源能创建后续关注，未指定多条中的哪一条�
   const refs=[one,{...one,number:2,title:"国家奖学金申报通知"}];
   assert.match((await add("b",refs))!,/哪条/);
   assert.deepEqual(await store.follows("b"),[]);
-  assert.match((await manageFollow(store,"b","web","第二条",args,"reply",()=>true,Date.now(),refs))!,/已关注/);
+  assert.match((await manageFollow(store,"b","web:default","第二条",args,"reply",()=>true,Date.now(),refs))!,/已关注/);
   const [selected]=await store.follows("b");
   assert.equal(selected.text,"奖学金");
   assert.ok(selected.once && selected.instant);

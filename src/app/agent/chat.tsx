@@ -1,12 +1,15 @@
 "use client";
 
 import { createElement, useEffect, useRef, useState } from "react";
-import { Dialog, Loading } from "tdesign-react/lib";
-import { ArrowUpIcon, AttachIcon, ChatAddIcon, ChevronRightIcon, RefreshIcon, StopIcon } from "tdesign-icons-react";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { Dialog, Drawer, Loading } from "tdesign-react/lib";
+import { ArrowUpIcon, AttachIcon, ChatAddIcon, ChevronRightIcon, DeleteIcon, HistoryIcon, RefreshIcon, StopIcon } from "tdesign-icons-react";
 import { loadGroupCodes } from "@/lib/notices/client";
 import type { GroupCode } from "@/lib/notices/group-codes";
 import { noticeFromPath, sourceLabel } from "@/lib/notices/feed";
-import { questionLimit, toolLabels, type Citation } from "@/lib/agent/chat";
+import { questionLimit, toolLabels, type Citation, type ConversationSummary } from "@/lib/agent/chat";
+import { remarkCitations } from "@/lib/agent/markdown";
 import { useChat, type Turn } from "./use-chat";
 import CitationPreview from "./citation-preview";
 import styles from "./chat.module.css";
@@ -81,7 +84,6 @@ function Answer({ turn, selected, open }: {
                 <li key={i}>
                   <span>{toolLabels[step.tool]}{step.failed ? " · 未完成" :
                     step.count !== undefined ? ` · ${step.count} ${step.tool === "read_notice" ? "篇" : "条"}` : ""}</span>
-                  <span>{step.ms < 1000 ? `${step.ms} ms` : `${(step.ms / 1000).toFixed(1)} s`}</span>
                 </li>
               ))}
             </ol>
@@ -89,14 +91,19 @@ function Answer({ turn, selected, open }: {
         )}
         {turn.status && <p role="status" className={styles.status}>{turn.status}</p>}
         {turn.error ? <p role="alert" className="text-sm text-secondary">{turn.error}</p> : !listing && (
-          <p className="whitespace-pre-wrap wrap-anywhere">
-            {turn.answer.split(/(\[\d+\])/g).map((part, i) => {
-              if (i % 2 === 0) return part;
-              const source = turn.sources.find(item => item.number === Number(part.slice(1, -1)));
-              return source && <button key={i} type="button" className={styles.number} {...trigger(source)}
-                title={source.title} aria-label={`引用 ${source.number}，${source.title}`}>{source.number}</button>;
-            })}
-          </p>
+          <div className={styles.markdown}>
+            <Markdown skipHtml remarkPlugins={[remarkGfm, remarkCitations]} components={{
+              button({children}) {
+                const source=turn.sources.find(item=>item.number===Number(children));
+                if (!source) return <>[{children}]</>;
+                return <button type="button" className={styles.number} {...trigger(source)}
+                  title={source.title} aria-label={`引用 ${source.number}，${source.title}`}>{source.number}</button>;
+              },
+              a: ({href,children}) => href ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <>{children}</>,
+              img: ({alt}) => <>{alt}</>,
+              table: ({children}) => <div className={styles.table}><table>{children}</table></div>,
+            }}>{turn.answer}</Markdown>
+          </div>
         )}
         {turn.warning && <p className="mt-2 text-sm text-muted" role="status">{turn.warning}</p>}
         {turn.sources.length > 0 && (
@@ -124,12 +131,13 @@ function Answer({ turn, selected, open }: {
 }
 
 export default function Chat({ available }: { available: boolean }) {
-  const { turns, text, setText, busy, notice, load, clear, submit, stop } = useChat(available);
+  const { turns, text, setText, busy, notice, load, list, activeId, select, remove, submit, stop } = useChat(available);
   const [selection, setSelected] = useState<Citation>();
   const sources = selection && turns?.find(turn => turn.sources.includes(selection))?.sources;
   const selected = sources && selection;
   const opener = useRef<HTMLButtonElement>(null);
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<ConversationSummary>();
+  const [drawer, setDrawer] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
@@ -150,7 +158,14 @@ export default function Chat({ available }: { available: boolean }) {
     });
     observer.observe(content);
     return () => observer.disconnect();
-  }, [hasTurns]);
+  }, [hasTurns,activeId]);
+
+  function switchThread(id?:string) {
+    setDrawer(false);
+    setSelected(undefined);
+    follow.current=true;
+    select(id);
+  }
 
   function ask(question: string, repeat = false) {
     if (busy || !available || !question) return;
@@ -191,22 +206,50 @@ export default function Chat({ available }: { available: boolean }) {
   );
 
   const empty = !turns.length;
+  const newChat=<button type="button" disabled={!!busy || empty} onClick={()=>switchThread()} className={styles.newChat}>
+    <ChatAddIcon aria-hidden size={18} />新对话
+  </button>;
+  const history=(
+    <nav aria-label="会话列表" className={styles.threads}>
+      {list.length===0 && <p>暂无历史对话</p>}
+      {list.map(item=>(
+        <div className={styles.thread} key={item.id} data-active={activeId===item.id}>
+          <button type="button" title={item.title} aria-current={activeId===item.id?"page":undefined}
+            disabled={!!busy} onClick={()=>switchThread(item.id)}>
+            <span>{item.title}</span>
+            <time dateTime={new Date(item.updatedAt).toISOString()}>
+              {new Date(item.updatedAt).toLocaleDateString("zh-CN",{month:"numeric",day:"numeric",timeZone:"Asia/Shanghai"})}
+            </time>
+          </button>
+          <button type="button" disabled={!!busy} aria-label={"删除对话："+item.title}
+            className={styles.delete} onClick={()=>{setDrawer(false);setConfirming(item);}}>
+            <DeleteIcon size={16}/>
+          </button>
+        </div>
+      ))}
+    </nav>
+  );
   return (
     <section className={styles.workspace} aria-label="智能助手" onKeyDown={event => {
       if (event.key === "Escape" && selected && !confirming) closePreview();
     }}>
+      <aside className={styles.history}>
+        <div className={styles.historyHeader}><h2>会话列表</h2>{newChat}</div>
+        {history}
+      </aside>
       <div className={styles.chat} data-empty={empty}>
+        <div className={styles.mobileActions}>
+          <button type="button" onClick={()=>setDrawer(true)} aria-haspopup="dialog" aria-expanded={drawer}>
+            <HistoryIcon aria-hidden size={18}/>会话列表
+          </button>
+          {newChat}
+        </div>
         <header className={styles.heading}>
           {empty && <Mark />}
           <h1>{empty ? "想查什么？" : "智能助手"}</h1>
-          {!empty && (
-            <button type="button" disabled={!!busy} onClick={() => setConfirming(true)}>
-              <ChatAddIcon aria-hidden size={18} />新对话
-            </button>
-          )}
         </header>
         {!empty && (
-          <div ref={log} className={styles.log} role="log" aria-label="对话记录" aria-busy={!!busy}
+          <div key={activeId} ref={log} className={styles.log} role="log" aria-label="对话记录" aria-busy={!!busy}
             onScroll={e => {
               const el = e.currentTarget;
               follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
@@ -251,14 +294,22 @@ export default function Chat({ available }: { available: boolean }) {
       {selected && sources && (
         <CitationPreview source={selected} sources={sources} select={setSelected} close={closePreview} />
       )}
-      <Dialog visible={confirming} header="开始新对话" theme="warning" width="min(400px, calc(100vw - 32px))"
+      <Drawer visible={drawer} onClose={()=>setDrawer(false)} placement="left" header="会话列表" footer={false}
+        size="min(310px, 88vw)" destroyOnClose>
+        {history}
+      </Drawer>
+      <Dialog visible={!!confirming} header="删除对话" theme="warning" width="min(400px, calc(100vw - 32px))"
         confirmOnEnter={false} closeBtn={false} confirmLoading={busy === "clearing"}
         focusable={{ defaultFocus: "cancel-button", focusTrap: true, focusTriggerAfterClose: true }}
-        confirmBtn={{ content: "清空并开始", theme: "danger", tag: "button", disabled: !!busy }}
+        confirmBtn={{ content: "删除对话", theme: "danger", tag: "button", disabled: !!busy }}
         cancelBtn={{ content: "取消", tag: "button", disabled: !!busy }}
-        onClose={() => { if (!busy) setConfirming(false); }}
-        onConfirm={() => void clear().finally(() => setConfirming(false))}>
-        当前对话将被清空，清空后无法恢复。
+        onClose={() => { if (!busy) setConfirming(undefined); }}
+        onConfirm={() => {
+          if (!confirming || busy) return;
+          if (confirming.id===activeId) setSelected(undefined);
+          void remove(confirming).finally(()=>setConfirming(undefined));
+        }}>
+        <p className="wrap-anywhere">将删除「{confirming?.title}」的全部消息，删除后无法恢复。</p>
       </Dialog>
     </section>
   );

@@ -31,7 +31,7 @@
   width: min(100%, var(--column), 100cqw - 2 * var(--inset));
   margin-inline: auto;
 }
-.heading, .heading button, .retry, .meta, .meta span, .panelTools, .switcher, .files summary {
+.heading, .retry, .meta, .meta span, .panelTools, .switcher, .files summary {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -41,14 +41,49 @@
 [data-empty="true"] .heading { justify-content: center; gap: 14px; }
 [data-empty="true"] .heading h1 { font-size: clamp(24px, 4vw, 32px); }
 .heading > svg, .answer > svg { color: var(--color-brand); }
-.heading button, .retry {
+.history {
+  width: clamp(220px, 18%, 276px);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-surface);
+  border-right: 1px solid var(--color-line);
+  padding: 20px 12px 12px;
+}
+.historyHeader, .mobileActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.historyHeader { padding: 0 4px 16px 8px; }
+.historyHeader h2 { font-size: 15px; font-weight: 600; }
+.mobileActions { display: none; }
+.historyHeader button, .mobileActions button, .retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--color-secondary);
   font-size: 14px;
   border-radius: 8px;
   padding: 7px 12px;
 }
-.heading button { border: 1px solid var(--color-control); background: var(--color-surface); }
-.heading button:hover, .retry:hover { color: var(--color-brand); background: var(--color-hover); }
+.historyHeader .newChat, .mobileActions .newChat { padding: 6px 10px; background: var(--color-accent-soft); color: var(--color-brand); font-weight: 500; }
+.mobileActions button:hover, .historyHeader button:hover, .retry:hover { color: var(--color-brand); background: var(--color-hover); }
+.newChat:disabled { opacity: .55; }
+.threads { overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain; }
+.threads p { color: var(--color-muted); font-size: 13px; padding: 10px 8px; }
+.thread { display: flex; align-items: center; gap: 4px; border-radius: 8px; margin-bottom: 4px; padding-right: 6px; }
+.thread:hover, .thread:focus-within { background: var(--color-hover); }
+.thread[data-active="true"] { color: var(--color-brand); background: var(--color-accent-soft); }
+.thread > button:first-child { flex: 1; min-width: 0; padding: 10px 0 10px 10px; text-align: left; }
+.thread span { display: block; font-size: 14px; line-height: 21px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.thread time { display: block; font-size: 12px; line-height: 18px; color: var(--color-muted); margin-top: 2px; }
+.delete { display: grid; place-items: center; flex: none; width: 30px; height: 30px; color: var(--color-muted); border-radius: 6px; }
+.delete:hover { color: var(--color-danger); background: var(--color-surface); }
+@media (hover:hover) {
+  .thread:not(:hover):not(:focus-within) .delete { opacity: 0; }
+}
 .log {
   position: relative;
   flex: 1;
@@ -78,8 +113,33 @@
 .steps summary { cursor: pointer; width: fit-content; }
 .steps summary:hover { color: var(--color-brand); }
 .steps ol { margin: 6px 0; border-inline-start: 2px solid var(--color-line); padding-inline-start: 12px; }
-.steps li { display: flex; gap: 12px; justify-content: space-between; max-width: 21rem; }
-.steps li span:last-child { font-variant-numeric: tabular-nums; color: var(--color-muted); }
+.steps li { line-height: 1.85; }
+.markdown { min-width: 0; overflow-wrap: anywhere; }
+.markdown :where(p, ul, ol, pre, blockquote, .table) { margin: .7em 0; }
+.markdown p { white-space: pre-line; }
+.markdown :where(h1,h2,h3,h4,h5,h6) { font-size: 1.04em; font-weight: 600; line-height: 1.5; margin: 1.1em 0 .4em; }
+.markdown :where(h1,h2) { font-size: 1.15em; }
+.markdown strong { font-weight: 650; }
+.markdown > :first-child { margin-top: 0; }
+.markdown > :last-child { margin-bottom: 0; }
+.markdown :where(ul,ol) { padding-left: 1.55em; }
+.markdown ul { list-style: disc; }
+.markdown ol { list-style: decimal; }
+.markdown li + li { margin-top: .3em; }
+.markdown li::marker { color: var(--color-secondary); }
+.markdown :where(li > ul,li > ol,li > p) { margin: .25em 0; }
+.markdown li:has(> input[type="checkbox"]) { list-style: none; }
+.markdown a { color: var(--color-brand); text-decoration: underline; text-underline-offset: 3px; }
+.markdown blockquote { padding-left: 14px; border-left: 3px solid var(--color-control); color: var(--color-secondary); }
+.markdown hr { margin: 16px 0; border-color: var(--color-line); }
+.markdown code { padding: .12em .36em; background: var(--color-subtle); font-size: .9em; border-radius: 4px; }
+.markdown pre, .table { max-width: 100%; overflow-x: auto; border: 1px solid var(--color-line); border-radius: 10px; }
+.markdown pre { background: var(--color-subtle); padding: 14px; white-space: pre; line-height: 1.55; }
+.markdown pre code { padding: 0; background: transparent; }
+.table table { border-collapse: collapse; width: 100%; font-size: .92em; }
+.table :where(td,th) { padding: 8px 12px; vertical-align: top; min-width: 7em; border-bottom: 1px solid var(--color-line); }
+.table th { background: var(--color-subtle); font-weight: 600; text-align: left; }
+.table tr:last-child td { border: none; }
 .sources {
   margin-top: 16px;
   background: var(--color-surface);
@@ -197,6 +257,15 @@ button.number:hover, button.number[aria-expanded="true"], .source[aria-expanded=
 .files summary svg:last-child { margin-left: auto; }
 .files:not([open]) summary svg:last-child { transform: rotate(180deg); }
 .fileList { max-height: 30dvh; padding: 0 var(--gutter) 16px; }
+@container agent (max-width: 1040px) {
+  .history { display: none; }
+  .mobileActions { display: flex; width: min(100%,var(--column),100cqw - 2 * var(--inset)); margin-inline: auto; }
+  .chat[data-empty="false"] .heading { display: none; }
+  .chat[data-empty="true"] .mobileActions { position: absolute; top: 16px; align-self: center; }
+}
+@container agent (max-width: 1320px) {
+  .history:has(~ .panel) { display: none; }
+}
 @container agent (max-width: 920px) {
   .chat:has(+ .panel) { visibility: hidden; }
   .panel { position: absolute; inset: 0; width: 100%; border: 0; }

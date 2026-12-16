@@ -4,6 +4,7 @@ import type { IndexedNotice } from "../notices/index.ts";
 import type { Assistant } from "./assistant.ts";
 import { toolLabels, type AgentTool, type ChatInput, type ToolStep } from "./chat.ts";
 import type { buildHarness } from "./harness.ts";
+import { remapCitations } from "./markdown.ts";
 import type { Block, Tool } from "./model.ts";
 import { identifierGroups } from "./rag.ts";
 import { createRetrieval, read, search, validDate, type Evidence } from "./retrieval.ts";
@@ -120,9 +121,8 @@ export function createAgentTools(input:ChatInput,harness:Harness,assistant:Assis
         items.push(article);
       }
       if(!items.length)return invalid("上次没有公开来源。");
-      let text=last.publicAnswer;
       const mapping=new Map(last.references.map((r,i)=>[r.number,cite(items[i],r.title).number]));
-      text=text.replace(/\[(\d+)\]/g,(_,n)=>"["+mapping.get(Number(n))+"]");
+      const text=remapCitations(last.publicAnswer,mapping,input.channel==="qq");
       previousUsed=true;
       return {data:{answer:text},count:items.length};
     }
