@@ -1,9 +1,9 @@
 import { testDatabase } from "./postgres.ts";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { noticeRef, type Feed, type Notice, type Source } from "../src/lib/notices/feed.ts";
-import { NoticeIndex, pollInterval } from "../src/lib/notices/index.ts";
-import { createNoticeSync } from "../src/lib/notices/sync.ts";
+import { noticeRef, type Feed, type Notice, type Source } from "../frontend/src/lib/notices/feed.ts";
+import { NoticeIndex, pollInterval } from "../backend/runtime/lib/notices/index.ts";
+import { createNoticeSync } from "../backend/runtime/lib/notices/sync.ts";
 import { seedSoftware } from "./software-feeds.ts";
 
 async function fixture(t: TestContext) {

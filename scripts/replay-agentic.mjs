@@ -1,11 +1,11 @@
 // 真实模型只接收固定公开问题与公开库材料。个人和写入工具使用不可用的模拟响应。
 import assert from "node:assert/strict";
-import { answerNotices } from "../src/lib/agent/assistant.ts";
-import { createModel, modelConfig } from "../src/lib/agent/model.ts";
-import { lookupWiki } from "../src/lib/agent/wiki.ts";
-import { noticeVectors } from "../src/lib/agent/semantic.ts";
-import { NoticeIndex } from "../src/lib/notices/index.ts";
-import { bgeM3 } from "../src/lib/notices/embedding.ts";
+import { answerNotices } from "../backend/runtime/lib/agent/assistant.ts";
+import { createModel, modelConfig } from "../backend/runtime/lib/agent/model.ts";
+import { lookupWiki } from "../backend/runtime/lib/agent/wiki.ts";
+import { noticeVectors } from "../backend/runtime/lib/agent/semantic.ts";
+import { NoticeIndex } from "../backend/runtime/lib/notices/index.ts";
+import { bgeM3 } from "../backend/runtime/lib/notices/embedding.ts";
 
 const config=modelConfig(),client=bgeM3();
 if (!config || !client) throw Error("请配置对话模型与 BGE-M3");

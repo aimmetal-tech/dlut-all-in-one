@@ -45,11 +45,15 @@ jobs:
       - name: Test, lint and build standalone image
         run: |
           docker build --target build -t dlut-devzone-aio:test .
-          docker build --build-arg "GIT_SHA=$GITHUB_SHA" -t "dlut-devzone-aio:$GITHUB_SHA" .
+          for role in backend frontend gateway; do
+            name=dlut-devzone-aio
+            if [[ $role != gateway ]]; then name+="-$role"; fi
+            docker build --target "$role" --build-arg "GIT_SHA=$GITHUB_SHA" -t "$name:$GITHUB_SHA" .
+          done
           bash tests/image.sh "dlut-devzone-aio:$GITHUB_SHA" dlut-devzone-aio:test
       - name: Export image
         shell: bash
-        run: docker save "dlut-devzone-aio:$GITHUB_SHA" | gzip -1 > image.tar.gz
+        run: docker save "dlut-devzone-aio:$GITHUB_SHA" "dlut-devzone-aio-backend:$GITHUB_SHA" "dlut-devzone-aio-frontend:$GITHUB_SHA" | gzip -1 > image.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-${{ github.run_id }}-${{ github.run_attempt }}

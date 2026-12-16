@@ -1,8 +1,8 @@
 import { testDatabase } from "./postgres.ts";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { lifetime, SiteError, SiteStore } from "../src/lib/site/store.ts";
-import { signIn } from "../src/lib/site/client.ts";
+import { lifetime, SiteError, SiteStore } from "../backend/runtime/lib/site/store.ts";
+import { signIn } from "../frontend/src/lib/site/client.ts";
 
 const password = "test-only-toolbox-password";
 const rejected = (status: number) => (error: unknown) => error instanceof SiteError && error.status === status;
@@ -21,7 +21,7 @@ test("注册密码边界与服务端一致，空邀请码和确认不符不提�
   const calls: unknown[] = [];
   const request: typeof fetch = async (path, init) => {
     calls.push([path, JSON.parse(String(init?.body))]);
-    return Response.json({ ok: true });
+    return Response.json({errcode:0,errmsg:"success",data:null});
   };
   for (const length of [9, 129]) {
     const value = "a".repeat(length);
@@ -42,11 +42,11 @@ test("注册密码边界与服务端一致，空邀请码和确认不符不提�
     form.set("password", value);
     form.set("confirm", value);
     assert.equal(await signIn("register", form, request), undefined);
-    assert.deepEqual(calls.pop(), ["/api/site/register", { username: "owner", password: value, invite: "test" }]);
+    assert.deepEqual(calls.pop(), ["/api/v1/site/registrations", { username: "owner", password: value, invite: "test" }]);
   }
   form.set("password", "short");
   assert.equal(await signIn("login", form, request), undefined);
-  assert.deepEqual(calls.pop(), ["/api/site/login", { username: "owner", password: "short" }]);
+  assert.deepEqual(calls.pop(), ["/api/v1/site/session", { username: "owner", password: "short" }]);
 });
 
 test("首次邀请码只能建立一个管理员，重新签发作废旧码，重启后会话可恢复且库中无明文凭据", async t => {

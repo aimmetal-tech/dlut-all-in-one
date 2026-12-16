@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CookieJar } from "tough-cookie";
-import { login } from "../src/lib/auth/cas.ts";
-import { affairs, affairsLogin, CampusError, SchoolConnection } from "../src/lib/campus/connection.ts";
-import { createNetworkDetector } from "../src/lib/campus/network.ts";
-import { originalUrl, webVpnUrl } from "../src/lib/campus/webvpn.ts";
+import { login } from "../backend/runtime/lib/auth/cas.ts";
+import { affairs, affairsLogin, CampusError, SchoolConnection } from "../backend/runtime/lib/campus/connection.ts";
+import { createNetworkDetector } from "../backend/runtime/lib/campus/network.ts";
+import { originalUrl, webVpnUrl } from "../frontend/src/lib/campus/webvpn.ts";
 
 const vpn = "https://webvpn.dlut.edu.cn";
 const entry = vpn + "/login?cas_login=true";

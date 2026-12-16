@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CookieJar } from "tough-cookie";
-import { login } from "../src/lib/auth/cas.ts";
-import { affairs, affairsLogin, CampusError, SchoolConnection } from "../src/lib/campus/connection.ts";
-import { getAffairsApps, getAffairsIcon, setAffairsFavorite } from "../src/lib/campus/affairs-apps.ts";
-import { appAccess, filterApps } from "../src/lib/campus/app-catalog.ts";
-import { toggleFavorite } from "../src/lib/campus/client.ts";
+import { login } from "../backend/runtime/lib/auth/cas.ts";
+import { affairs, affairsLogin, CampusError, SchoolConnection } from "../backend/runtime/lib/campus/connection.ts";
+import { getAffairsApps, getAffairsIcon, setAffairsFavorite } from "../backend/runtime/lib/campus/affairs-apps.ts";
+import { appAccess, filterApps } from "../frontend/src/lib/campus/app-catalog.ts";
+import { toggleFavorite } from "../frontend/src/lib/campus/client.ts";
 
 const url = affairs + "/#/processRun?processId=example";
 const app = {
@@ -95,10 +95,10 @@ test("收藏筛选使用回读目录，全局计数不受分类和关键词影�
   const saved = { ...app, favorite: true };
   const directory = { groups: [{ ...groups[0], apps: [saved, groups[0].apps[1]] }, groups[1]] };
   assert.deepEqual(await toggleFavorite(app, async (path, init) => {
-    assert.equal(path, "/api/campus/affairs-apps");
+    assert.equal(path, "/api/v1/campus/affairs-apps/"+app.id);
     assert.equal(init?.method, "PATCH");
-    assert.deepEqual(JSON.parse(String(init?.body)), { id: app.id, favorite: true });
-    return Response.json(directory);
+    assert.deepEqual(JSON.parse(String(init?.body)), { favorite: true });
+    return Response.json({errcode:0,errmsg:"success",data:directory});
   }), directory);
   assert.deepEqual(filterApps(directory.groups, "favorites", "g1", " 成长 "), {
     total: 2, favorites: 1, visible: [{ ...groups[0], apps: [saved] }],
@@ -107,7 +107,7 @@ test("收藏筛选使用回读目录，全局计数不受分类和关键词影�
   let writes = 0;
   const result = await toggleFavorite(saved, async () => {
     writes++;
-    return Response.json({ error: "请登录" }, { status: 401, headers: { "X-School-Recover": "missing" } });
+    return Response.json({errcode:120001,errmsg:"请登录",data:null}, { status: 401, headers: { "X-School-Recover": "missing" } });
   });
   assert.deepEqual(result, { error: "请登录" });
   assert.equal(writes, 1);

@@ -1,9 +1,9 @@
 // 仅使用固定公开问题和现有的只读通知库，不经过站点会话或对话持久化接口。
-import { answerNotices } from "../src/lib/agent/assistant.ts";
-import { createModel, modelConfig } from "../src/lib/agent/model.ts";
-import { noticeVectors } from "../src/lib/agent/semantic.ts";
-import { bgeM3 } from "../src/lib/notices/embedding.ts";
-import { NoticeIndex } from "../src/lib/notices/index.ts";
+import { answerNotices } from "../backend/runtime/lib/agent/assistant.ts";
+import { createModel, modelConfig } from "../backend/runtime/lib/agent/model.ts";
+import { noticeVectors } from "../backend/runtime/lib/agent/semantic.ts";
+import { bgeM3 } from "../backend/runtime/lib/notices/embedding.ts";
+import { NoticeIndex } from "../backend/runtime/lib/notices/index.ts";
 import { weekly } from "./notice-samples.mjs";
 
 const config = modelConfig();

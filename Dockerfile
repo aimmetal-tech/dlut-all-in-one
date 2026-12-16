@@ -1,45 +1,83 @@
-FROM node:24-bookworm-slim AS build
+FROM node:24-bookworm-slim AS node
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
-
 RUN npm install --global pnpm@12.6.0
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY frontend/package.json ./frontend/
+
+FROM node AS dependencies
 RUN pnpm install --frozen-lockfile
+COPY frontend ./frontend
 
-COPY next.config.ts tsconfig.json postcss.config.mjs eslint.config.mjs ./
-COPY public ./public
-COPY src ./src
-COPY tests ./tests
-COPY scripts ./scripts
-RUN pnpm lint && DLUT_STANDALONE=1 pnpm build
+FROM dependencies AS web-build
+RUN pnpm --dir frontend lint && DLUT_STANDALONE=1 pnpm build
 
-FROM node:24-bookworm-slim AS runtime
+FROM node:24-bookworm-slim AS frontend
 ARG GIT_SHA
 LABEL org.opencontainers.image.source="https://github.com/aimmetal-tech/dlut-all-in-one" \
-      org.opencontainers.image.revision="${GIT_SHA}"
-ENV NODE_ENV=production \
-    NEXT_TELEMETRY_DISABLED=1 \
-    HOSTNAME=0.0.0.0 \
-    PORT=3000 \
-    ATTACHMENT_DIR=/files \
-    HOME=/home/node
+      org.opencontainers.image.revision="${GIT_SHA}" dlut.role="frontend"
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3001 \
+    DLUT_API_ORIGIN=http://dlut-api:8000
 WORKDIR /app
-
-COPY --from=build /app/.next/standalone ./
-# 动态解析器使用与构建平台一致的 GNU 原生包。
-COPY --from=build /app/node_modules/.pnpm/@xberg-io+xberg@*/node_modules/@xberg-io/xberg/ ./node_modules/@xberg-io/xberg/
-COPY --from=build /app/node_modules/.pnpm/@xberg-io+xberg-linux-*-gnu@*/node_modules/@xberg-io/ ./node_modules/@xberg-io/
-COPY --from=build /app/.next/static ./.next/static
-COPY --from=build /app/public ./public
-COPY scripts/invite.mjs scripts/migrate.mjs ./scripts/
-COPY scripts/migrations ./scripts/migrations
-COPY src/lib/database.ts ./src/lib/
-COPY src/lib/site/store.ts src/lib/site/paths.ts src/lib/site/credentials.ts ./src/lib/site/
-RUN install -d -o node -g node -m 0700 /files /home/node/.local/share/DLUT-DevZone-AIO /app/.next/cache
-
+COPY --from=web-build /app/frontend/.next/standalone ./
+COPY --from=web-build /app/frontend/.next/static ./frontend/.next/static
+COPY --from=web-build /app/frontend/public ./frontend/public
+RUN test -f frontend/server.js && install -d -m 0700 -o node -g node /app/frontend/.next/cache
 USER node
-RUN node --input-type=module -e "await import('pg'); await import('@xberg-io/xberg'); await import('./src/lib/site/store.ts')"
+EXPOSE 3001
+CMD ["node","frontend/server.js"]
+
+FROM node AS adapters
+RUN pnpm --filter dlut-devzone-aio install --prod --frozen-lockfile
+
+FROM python:3.12-slim-bookworm AS python
+WORKDIR /app/backend
+ENV UV_NO_PROGRESS=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 UV_LINK_MODE=copy
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+RUN pip install --no-cache-dir uv==0.13.5
+COPY backend/pyproject.toml backend/uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
+
+FROM python AS build
+RUN uv sync --frozen --no-install-project
+WORKDIR /app
+COPY --from=dependencies /app /app
+COPY backend ./backend
+COPY tests ./tests
+COPY scripts ./scripts
+RUN node node_modules/typescript/bin/tsc -p backend/runtime && node scripts/backend.mjs check && \
+    sha256sum backend/openapi.json frontend/src/api/codes.ts frontend/src/api/schema.d.ts > /tmp/contract && \
+    node scripts/backend.mjs export && \
+    node frontend/node_modules/openapi-typescript/bin/cli.js backend/openapi.json -o frontend/src/api/schema.d.ts && \
+    sha256sum -c /tmp/contract
+CMD ["node","scripts/test.mjs"]
+
+FROM python:3.12-slim-bookworm AS backend
+ARG GIT_SHA
+LABEL org.opencontainers.image.source="https://github.com/aimmetal-tech/dlut-all-in-one" \
+      org.opencontainers.image.revision="${GIT_SHA}" dlut.role="backend"
+ENV NODE_ENV=production PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
+    HOME=/home/node ATTACHMENT_DIR=/files PATH=/app/backend/.venv/bin:$PATH
+WORKDIR /app/backend
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=adapters /app/node_modules /app/node_modules
+COPY --from=python /app/backend/.venv ./.venv
+COPY backend/runtime ./runtime
+COPY backend/app ./app
+COPY backend/migrations ./migrations
+RUN groupadd -g 1000 node && useradd -u 1000 -g node -m node && \
+    install -d -m 0700 -o node -g node /files /home/node/.local/share/DLUT-DevZone-AIO
+USER node
+RUN node --input-type=module -e "await import('pg');await import('sharp');await import('@xberg-io/xberg')" \
+    && python -c "from app.main import app"
+EXPOSE 8000
+CMD ["python","-m","uvicorn","app.main:app","--host","0.0.0.0","--port","8000","--no-access-log","--no-proxy-headers"]
+
+FROM nginx:stable-alpine AS gateway
+ARG GIT_SHA
+LABEL org.opencontainers.image.source="https://github.com/aimmetal-tech/dlut-all-in-one" \
+      org.opencontainers.image.revision="${GIT_SHA}" dlut.role="gateway"
+COPY deploy/nginx.conf /etc/nginx/nginx.conf
+USER nginx
 EXPOSE 3000
-HEALTHCHECK --interval=10s --timeout=4s --start-period=10s --retries=3 \
-  CMD ["node", "-e", "fetch('http://127.0.0.1:3000/api/health', {redirect:'error'}).then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))"]
-CMD ["sh", "-ec", "node scripts/migrate.mjs && exec node server.js"]
+ENTRYPOINT ["nginx","-g","daemon off;"]

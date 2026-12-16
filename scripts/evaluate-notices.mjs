@@ -1,7 +1,7 @@
-import { normalize } from "../src/lib/notices/bm25.ts";
+import { normalize } from "../backend/runtime/lib/notices/bm25.ts";
 // 以 2026 年秋季学期为参照，固定查询和相关通知编号，不调用模型。
-import { academicCalendar, noticeScope } from "../src/lib/agent/calendar.ts";
-import { NoticeIndex } from "../src/lib/notices/index.ts";
+import { academicCalendar, noticeScope } from "../backend/runtime/lib/agent/calendar.ts";
+import { NoticeIndex } from "../backend/runtime/lib/notices/index.ts";
 import { exact, paraphrase, multi, metrics } from "./notice-samples.mjs";
 
 // 独立复现 8ac8e59 的三路检索，避免在生产路径里保留旧版开关。

@@ -6,28 +6,35 @@
 
 ## 运行前准备
 
-- 安装 Node.js 24、pnpm 12.6.0 和 Docker。使用同机 PostgreSQL 17 与 pgvector，生产环境数据库端口只在容器网络内可达。
+- 安装 Node.js 24、pnpm 12.6.0、Python 3.12、uv 和 Docker。使用同机 PostgreSQL 17 与 pgvector，生产环境数据库端口只在容器网络内可达。
 - 读取通知和使用校内服务需要联网。校外访问教务、学工和门禁时，工具箱会自动切换到学校 WebVPN。
 
 ## 本地启动
 
-将 `.env.example` 复制为 `.env.local`，把两处 `CHANGE_ME` 换成相同的随机十六进制口令。首次启动使用全新空库，原有数据文件保留，账号、邀请、绑定和历史记录不自动导入。模型配置可留空。
+在仓库根目录操作。首次安装时复制 `.env.example` 为 `.env.local`，将两处 `CHANGE_ME` 替换为同一个随机十六进制口令。模型配置可留空。
+
+**已有实例升级**时保留原配置、数据库和文件卷。停止旧服务，备份数据库、学校会话和附件后再运行下列命令。`pnpm db:migrate` 会检查 `schema_migrations` 中的版本 1–5 和实际表结构，补齐缺失版本并登记 Alembic 基线 `legacy_5`。已有账号请跳过签发首码。
 
 ```sh
 pnpm install --frozen-lockfile
+uv sync --project backend --frozen --python 3.12
 pnpm db:start
 pnpm db:migrate
-pnpm run invite
+pnpm run invite  # 仅空库首次注册管理员时执行
 pnpm dev
 ```
 
-打开 [http://127.0.0.1:3000](http://127.0.0.1:3000)，选择「邀请注册」，输入终端输出的邀请码，创建第一个工具箱管理员账号。登录后即可浏览公开通知。查看课表等个人信息时，再选择「大工统一登录」。
+`pnpm dev` 同时启动 Next.js、FastAPI、后台 Worker 和本地转发入口。浏览器使用 3000 端口。3001 和 8000 分别供前端、API 内部通信，均限回环地址。Web 接口使用 `/api/v1`，见[接口与业务码](docs/API.md)。
+
+FastAPI 和 Worker 仍各自用 Node.js 24 子进程运行校方连接、通知检索与助手等 TypeScript 模块。即使只运行后端也需要安装根目录的 Node 依赖。
+
+打开 [http://127.0.0.1:3000](http://127.0.0.1:3000)，首次安装时选择「邀请注册」，输入终端输出的邀请码，创建第一个工具箱管理员账号。登录后即可浏览公开通知。查看课表等个人信息时，再选择「大工统一登录」。
 
 「常规网页登录」遇到学校要求的图形验证时，密码框下方会出现验证码，填写后与学号、密码一起提交。「i大工同款登录」在独立步骤填写验证码。看不清或图片加载失败时，点击图片即可换一张。
 
 管理员邀请码仅在尚无账号时签发，7 天内有效，只能使用一次。重新签发会使旧码失效。其他用户的邀请码由管理员在「账号管理」中生成。
 
-本机数据库只监听 `127.0.0.1:55432`。之后启动时确认数据库运行，执行 `pnpm dev`。直接运行生产版使用 `pnpm build`、`pnpm db:migrate` 和 `pnpm start`。
+开发数据库只监听 `127.0.0.1:55432`。之后启动时确认数据库运行，执行 `pnpm dev`。本机验证生产构建时依次运行 `pnpm build`、`pnpm db:migrate` 和 `pnpm start`。
 
 ## 可选配置
 
@@ -55,12 +62,12 @@ pnpm dev
 
 网页回答支持 Markdown 标题、强调、表格、列表和代码块，点击引用编号可查看原文。「新对话」会保留旧记录，首轮成功后会话自动以首问命名。桌面使用左侧会话列表，小屏点击「会话列表」。删除会话前会提示确认。
 
-从固定版 `rag-fixed-v1` 升级保留已有 PostgreSQL 数据。启动前运行 `pnpm db:migrate` 增量升级到版本 5，容器会自动执行。已有聊天记录仍可阅读。验证真实模型工具选择可用 `node --env-file=.env.local scripts/replay-agentic.mjs`，会产生对话及向量调用费用。
+验证真实模型工具选择可用 `node --env-file=.env.local scripts/replay-agentic.mjs`，会产生对话及向量调用费用。
 
 ### CozeLoop 在线问答追踪
 
 1. 按 [CozeLoop 授权说明](https://loop.coze.cn/open/docs/cozeloop/authentication-for-sdk) 获取目标空间 ID 和具有 Trace 上报权限的个人访问令牌（PAT）。单独签发令牌，不要复用模型、向量或 QQ 密钥。
-2. 在本机 `.env.local` 填写 `COZELOOP_WORKSPACE_ID`、`COZELOOP_API_TOKEN`（只填令牌，不加 `Bearer`），设置 `COZELOOP_TRACING=true` 并重启服务。从旧版迁移时删除原有 `LANGSMITH_*` 配置，历史追踪不会迁移。
+2. 在本机 `.env.local` 填写 `COZELOOP_WORKSPACE_ID`、`COZELOOP_API_TOKEN`（只填令牌，不加 `Bearer`），设置 `COZELOOP_TRACING=true` 并重启服务。
 3. 默认全量采样。在同一网页会话提问后追问一次，在目标空间的 [Trace 列表](https://loop.coze.cn/open/docs/cozeloop/trace_integrate) 中查看两条 `agent.chat`。两轮的 `trace_id` 不同，`thread_id` 相同。
 
 服务端在问答结束后异步调用 `POST /v1/loop/traces/ingest`。上报失败不重试，不影响问答。自建服务请将 `COZELOOP_API_BASE_URL` 设为 HTTPS 根地址，不附加接口路径。本机调试也可使用 `http://127.0.0.1:8888`。
@@ -97,6 +104,6 @@ QQ 好友私聊保留一条独立会话。向机器人单独发送 `/clear` 可�
 
 ## 开发与部署
 
-开发时可按[项目结构与 UI 数据流](docs/PROJECT-STRUCTURE.md)定位页面、请求和业务规则。重构前的问题及验收标准见 [UI 耦合清单](docs/UI-COUPLING.md)。
+开发时可按[项目结构与 UI 数据流](docs/PROJECT-STRUCTURE.md)定位页面、请求和业务规则。交互与接口联调见 [UI 回归清单](docs/UI-COUPLING.md)。
 
-`pnpm test` 自动创建一次性 pgvector 容器，也可提供仅用于测试的 `TEST_DATABASE_URL`。每个测试用例使用独立 schema，校方、对话模型与 QQ 响应均为模拟。`node --env-file=.env.local scripts/evaluate-proactive.mjs` 回放已标注的时效场景。提交前运行 `pnpm lint`、`pnpm build`，发布与回滚见[部署说明](docs/DEPLOYMENT.md)。
+`pnpm api:generate` 从 FastAPI 导出 OpenAPI 和 TypeScript 接口类型、业务码。更改契约后需同步提交生成文件。`pnpm test` 自动创建一次性 pgvector 容器，也可提供仅用于测试的 `TEST_DATABASE_URL`。测试通过临时 schema 隔离数据，校方、对话模型与 QQ 响应均为模拟。只运行后端测试可用 `pnpm test --backend`。`node --env-file=.env.local scripts/evaluate-proactive.mjs` 回放已标注的时效场景。提交前运行 `pnpm lint`、`pnpm build`，发布与回滚见[部署说明](docs/DEPLOYMENT.md)。

@@ -1,9 +1,9 @@
 import { testDatabase } from "./postgres.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { handleSite, siteAccess } from "../src/lib/site/http.ts";
-import { SiteStore } from "../src/lib/site/store.ts";
-import { safeReturnPath } from "../src/lib/site/navigation.ts";
+import { handleSite, siteAccess } from "../backend/runtime/lib/site/http.ts";
+import { SiteStore } from "../backend/runtime/lib/site/store.ts";
+import { safeReturnPath } from "../frontend/src/lib/site/navigation.ts";
 
 const host = "127.0.0.1:3000";
 const password = "test-password";

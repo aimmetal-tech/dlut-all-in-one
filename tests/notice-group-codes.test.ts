@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseArticle } from "../src/lib/notices/article.ts";
-import { groupCodes } from "../src/lib/notices/group-codes.ts";
-import { noticeRef } from "../src/lib/notices/feed.ts";
+import { parseArticle } from "../backend/runtime/lib/notices/article.ts";
+import { groupCodes } from "../backend/runtime/lib/notices/group-codes.ts";
+import { noticeRef } from "../frontend/src/lib/notices/feed.ts";
 
 // 合成 PNG，分别编码 qm.qq.com/q/example、飞书群邀请和飞书表单，均无真实邀请令牌。
 const qq = "iVBORw0KGgoAAAANSUhEUgAAACUAAAAlAQMAAAD/ULJAAAAABlBMVEUAAAD///+l2Z/dAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAxUlEQVQImWP4/////x8MmOQHQc4DFQzfL/fEVzB8CZW7WMHwJcYLRIbpXKxg+H53dnwFwwfRUIcKhv9/7v3/wfCNpWlLBcOnZXFLfjD8k7659QfD118ezBUMXwLl5SsYfi2vdKhg+NzvV1vB8HWBaG4Fw1/p/Nc/GD7YV6T8YPh8d9LkCoZP+eqdPxg+HLNl+MHw/6thMcgNasE/GL5fMS37wfAlXInpB8OXoKl2Pxi+RImqVDB8v7F+YQXDB+EJztjcDyYBZex9UKcMMkMAAAAASUVORK5CYII=";

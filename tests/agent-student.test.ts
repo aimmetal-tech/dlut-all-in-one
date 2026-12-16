@@ -4,12 +4,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { Assistant } from "../src/lib/agent/assistant.ts";
-import { academicCalendar } from "../src/lib/agent/calendar.ts";
-import type { AnswerEvent } from "../src/lib/agent/chat.ts";
-import { buildHarness } from "../src/lib/agent/harness.ts";
-import { studentContext } from "../src/lib/agent/student.ts";
-import type { Timetable } from "../src/lib/campus/types.ts";
+import type { Assistant } from "../backend/runtime/lib/agent/assistant.ts";
+import { academicCalendar } from "../backend/runtime/lib/agent/calendar.ts";
+import type { AnswerEvent } from "../frontend/src/lib/agent/chat.ts";
+import { buildHarness } from "../backend/runtime/lib/agent/harness.ts";
+import { studentContext } from "../backend/runtime/lib/agent/student.ts";
+import type { Timetable } from "../frontend/src/lib/campus/types.ts";
 
 const now = new Date("2026-12-13T16:01:00Z");
 const ask = (question: string, prior?: string) => buildHarness({
@@ -70,7 +70,7 @@ test("课表以北京时间筛选实际课次，追问更新日期，换话题�
 test("聊天接口按工具箱用户读取教务数据，未登录不采信客户端档案，学校退出后丢弃在途回答", async t => {
   const dir = await mkdtemp(join(tmpdir(), "agent-school-"));
   t.mock.property(process, "env", { ...process.env, LOCALAPPDATA: dir });
-  const { login, service } = await import("../src/lib/auth/cas.ts");
+  const { login, service } = await import("../backend/runtime/lib/auth/cas.ts");
   t.mock.method(globalThis, "fetch", async (input: URL | string) => {
     const url = String(input);
     if (url === "http://dutxg.dlut.edu.cn/") return new Response("serverconfig.js");
@@ -80,7 +80,7 @@ test("聊天接口按工具箱用户读取教务数据，未登录不采信客�
     if (url.startsWith(service)) return new Response("ok");
     assert.fail("不应请求其他服务");
   });
-  const { SchoolConnection } = await import("../src/lib/campus/connection.ts");
+  const { SchoolConnection } = await import("../backend/runtime/lib/campus/connection.ts");
   let reads = 0;
   t.mock.method(SchoolConnection.prototype, "get", async (path: string) => {
     if (path.endsWith("/students")) {
@@ -95,12 +95,12 @@ test("聊天接口按工具箱用户读取教务数据，未登录不采信客�
     assert.match(path, /get-data/);
     return { response: Response.json({ lessonIds: [], lessons: [], weekIndices: [1], currentWeek: 1 }) };
   });
-  const { handleChat } = await import("../src/lib/agent/http.ts");
-  const { schoolAccount } = await import("../src/lib/auth/school.ts");
-  const { siteCookie } = await import("../src/lib/site/http.ts");
-  const { SiteStore } = await import("../src/lib/site/store.ts");
-  const { ConversationStore } = await import("../src/lib/agent/conversation.ts");
-  const { pushStore } = await import("../src/lib/agent/proactive/store.ts");
+  const { handleChat } = await import("../backend/runtime/lib/agent/http.ts");
+  const { schoolAccount } = await import("../backend/runtime/lib/auth/school.ts");
+  const { siteCookie } = await import("../backend/runtime/lib/site/http.ts");
+  const { SiteStore } = await import("../backend/runtime/lib/site/store.ts");
+  const { ConversationStore } = await import("../backend/runtime/lib/agent/conversation.ts");
+  const { pushStore } = await import("../backend/runtime/lib/agent/proactive/store.ts");
   const pg=await testDatabase(t);
   const store = new SiteStore(pg);
   const db = new ConversationStore(pg);
@@ -158,7 +158,7 @@ test("聊天接口按工具箱用户读取教务数据，未登录不采信客�
 });
 
 test("个人课表绕过通知同步和检索，混合问题保留通知证据和引用校验", async () => {
-  const { answerNotices } = await import("../src/lib/agent/assistant.ts");
+  const { answerNotices } = await import("../backend/runtime/lib/agent/assistant.ts");
   const events: AnswerEvent[] = [];
   const signal = new AbortController().signal;
   const assistant: Assistant = {

@@ -1,122 +1,116 @@
-#!/bin/bash
-# 使用临时卷和随机回环端口，不接触已部署的服务及真实会话。
+#!/usr/bin/env bash
+# Run against private temporary volumes only. The internal network has no upstream route.
 set -euo pipefail
-image=${1:?需要指定镜像}
-volume=$(docker volume create)
+export MSYS_NO_PATHCONV=1
+image=${1:?需要指定网关镜像}
+tag=${image##*:}
+repo=${image%:*}
+api_image=${3:-"$repo-backend:$tag"}
+web_image=${4:-"$repo-frontend:$tag"}
+network=$(docker network create --internal "dlut-smoke-$$")
+data=$(docker volume create)
 files=$(docker volume create)
-network=$(docker network create "dlut-smoke-$$")
-database=
-container=
+db='' api='' web='' gateway='' worker=''
 cleanup() {
-  if [[ -n $container ]]; then docker rm -f "$container" >/dev/null; fi
-  if [[ -n $database ]]; then docker rm -f "$database" >/dev/null; fi
-  docker volume rm "$volume" "$files" >/dev/null
+  for id in "$gateway" "$web" "$worker" "$api" "$db"; do
+    if [[ -n $id ]]; then docker rm -f "$id" >/dev/null || true; fi
+  done
+  docker volume rm "$data" "$files" >/dev/null
   docker network rm "$network" >/dev/null
 }
 trap cleanup EXIT
-database=$(docker run -d --network "$network" --network-alias postgres --tmpfs /var/lib/postgresql/data \
+db=$(docker run --rm -d --network "$network" --network-alias postgres --tmpfs /var/lib/postgresql/data \
   -e POSTGRES_PASSWORD=fixture pgvector/pgvector:pg17-bookworm)
 for _ in {1..60}; do
-  if docker exec "$database" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then break; fi
+  if docker exec "$db" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then break; fi
   sleep 1
 done
 url=postgresql://postgres:fixture@postgres:5432/postgres
 if [[ -n ${2:-} ]]; then
   docker run --rm --network "$network" -e TEST_DATABASE_URL="$url" "$2" node scripts/test.mjs
 fi
-
-start() {
-  container=$(docker run -d --publish 127.0.0.1::3000 --cap-drop=ALL --security-opt=no-new-privileges \
-    --network "$network" -e DATABASE_URL="$url" --mount "type=volume,src=$files,dst=/files" \
-    --mount "type=volume,src=$volume,dst=/home/node/.local/share/DLUT-DevZone-AIO" "$image")
-  local address
-  address=$(docker port "$container" 3000/tcp)
-  [[ $address =~ ^127\.0\.0\.1:[0-9]+$ ]]
-  for _ in {1..30}; do
-    if [[ $(curl -fs --noproxy '*' --max-time 2 "http://$address/api/health") == '{"ok":true}' ]]; then
-      curl -fsS --noproxy '*' --max-time 5 "http://$address/campus.svg" >/dev/null
-      return
-    fi
+common=(--cap-drop=ALL --security-opt=no-new-privileges --network "$network")
+db_args=(-e DATABASE_URL="$url")
+volumes=(--mount "type=volume,src=$data,dst=/home/node/.local/share/DLUT-DevZone-AIO" --mount "type=volume,src=$files,dst=/files")
+migrate() {
+  docker run --rm "${common[@]}" "${db_args[@]}" "$api_image" python -m app.cli migrate
+}
+start_api() {
+  api=$(docker run -d "${common[@]}" "${db_args[@]}" "${volumes[@]}" --network-alias dlut-api "$api_image")
+}
+wait_ready() {
+  for _ in {1..60}; do
+    if docker exec "$api" python -c 'import http.client as h
+c=h.HTTPConnection("gateway",3000,timeout=3)
+for path in ("/api/health","/sign-in"):
+    c.request("GET",path,headers={"Host":"127.0.0.1:3000"})
+    r=c.getresponse()
+    assert r.status==200
+    data=r.read()
+    assert path!="/api/health" or data==b"{\"ok\":true}"' >/dev/null 2>&1; then return; fi
     sleep 1
   done
-  echo '容器健康检查失败' >&2
+  docker logs --tail 10 "$api" >&2
+  docker logs --tail 10 "$web" >&2
+  docker logs --tail 10 "$gateway" >&2
   exit 1
 }
+migrate
+start_api
+worker=$(docker run -d "${common[@]}" "${db_args[@]}" --mount "type=volume,src=$files,dst=/files" \
+  -e DLUT_HEARTBEAT=/tmp/dlut-worker "$api_image" python -m app.workers.runner)
+web=$(docker run -d "${common[@]}" --network-alias dlut-web "$web_image")
+gateway=$(docker run -d --cap-drop=ALL --security-opt=no-new-privileges --network bridge \
+  --publish 127.0.0.1::3000 "$image")
+docker network connect --alias gateway "$network" "$gateway"
+[[ $(docker port "$gateway" 3000/tcp) =~ ^127\.0\.0\.1:[0-9]+$ ]]
+wait_ready
+docker exec "$worker" test -f /tmp/dlut-worker
+docker exec "$web" node -e 'if(process.getuid()===0 || process.env.DATABASE_URL || process.env.LLM_API_KEY)process.exit(1)'
+docker exec -i "$api" python - <<'PY'
+from pathlib import Path
+import os, secrets, subprocess, sys
+import httpx
 
-start
-docker exec -i "$container" node --input-type=module <<'JS'
-import assert from "node:assert/strict";
-import { database } from "./src/lib/database.ts";
-import { extract } from "@xberg-io/xberg";
-const db=database();
-const row=await db.get("SELECT '[1,0]'::vector <=> '[0,1]'::vector AS distance");
-assert.equal(row.distance,1);
-assert.equal(typeof extract,"function");
-await db.close();
-JS
-docker exec -i "$container" node --input-type=module <<'JS'
-import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-const origin = "http://127.0.0.1:3000";
-const login = await fetch(origin + "/login", { redirect: "manual" });
-assert.equal(login.status, 307);
-assert.equal(new URL(login.headers.get("location"), origin).pathname, "/sign-in");
-for (const path of ["/api/auth", "/api/auth/captcha", "/api/campus/profile", "/api/doors", "/api/notices", "/api/network", "/api/agent/chat"]) {
-  const result = await fetch(origin + path, { headers: { "Sec-Fetch-Site": "same-origin" } });
-  assert.equal(result.status, 401, path);
-}
-function chat(cookie) {
-  return fetch(origin + "/api/agent/chat", {
-    method: "POST", headers: { origin, "content-type": "application/json", cookie },
-    body: JSON.stringify({ question: "最近的通知", revision: 0 }),
-  });
-}
-assert.equal((await chat("")).status, 401);
-const invite = execFileSync(process.execPath, ["scripts/invite.mjs"], { encoding: "utf8" }).trim().split("\n").at(-1);
-const result = await fetch(origin + "/api/site/register", {
-  method: "POST", headers: { origin, "content-type": "application/json" },
-  body: JSON.stringify({ username: "smoke-admin", password: randomUUID(), invite }),
-});
-assert.equal(result.status, 201);
-const cookie = result.headers.get("set-cookie").split(";")[0];
-assert.equal((await chat(cookie)).status, 503);
-const history = await fetch(origin + "/api/agent/chat", { headers: { origin, cookie } });
-assert.equal(history.status, 200);
-assert.deepEqual(await history.json(), { revision: 0, turns: [] });
-const school = await fetch(origin + "/api/auth", { headers: { origin, cookie } });
-assert.equal(school.status, 200);
-assert.deepEqual(await school.json(), { stage: "idle" });
-// 临时测试卷模拟升级，验证保留工具箱会话并清理旧版大工凭据。
-const { writeFileSync } = await import("node:fs");
-writeFileSync(process.env.HOME + "/.local/share/DLUT-DevZone-AIO/.test-cookie", cookie, { mode: 0o600 });
-JS
-docker exec "$container" sh -ec '
-  test "$(id -u)" != 0
-  test -d /app/.next/static
-  test ! -f /app/.env.local
-  test ! -S /var/run/docker.sock
-  cd "$HOME/.local/share/DLUT-DevZone-AIO"
-  test ! -f session.json
-  mkdir -p users/00000000-0000-4000-8000-000000000001
-  echo fixture > users/00000000-0000-4000-8000-000000000001/credentials.enc
-  echo ok > .probe
-  echo files > /files/.probe
-'
-docker rm -f "$container" >/dev/null
-container=
-start
-docker exec "$container" sh -ec 'test ! -e "$HOME/.local/share/DLUT-DevZone-AIO/users/00000000-0000-4000-8000-000000000001/credentials.enc"'
-docker exec -i "$container" node --input-type=module <<'JS'
-import assert from "node:assert/strict";
-import { readFileSync, unlinkSync } from "node:fs";
-const file = process.env.HOME + "/.local/share/DLUT-DevZone-AIO/.test-cookie";
-const cookie = readFileSync(file, "utf8");
-unlinkSync(file);
-const origin = "http://127.0.0.1:3000";
-const result = await fetch(origin + "/api/auth", { headers: { origin, cookie } });
-assert.equal(result.status, 200);
-assert.deepEqual(await result.json(), { stage: "idle" });
-JS
-docker exec "$container" sh -ec 'cd "$HOME/.local/share/DLUT-DevZone-AIO" && test "$(cat /files/.probe)" = files && test "$(cat .probe)" = ok'
-echo '健康检查、静态资源、非特权运行和重建后数据卷复用均通过'
+assert os.getuid()!=0 and not Path("/var/run/docker.sock").exists()
+assert not Path("/app/.env.local").exists()
+client=httpx.Client(base_url="http://gateway:3000",trust_env=False,
+    headers={"Host":"127.0.0.1:3000","Origin":"http://127.0.0.1:3000"})
+assert client.get("/login").status_code==307
+for group in ("school/session","campus/profile","doors/devices","agent/conversations","proactive/unread","notices"):
+    r=client.get("/api/v1/"+group)
+    assert r.status_code==401 and r.json()["errcode"]==110001
+invite=subprocess.check_output([sys.executable,"-m","app.cli","invite"]).decode().strip().splitlines()[-1]
+r=client.post("/api/v1/site/registrations",json={"username":"smoke-admin","password":secrets.token_urlsafe(16),"invite":invite})
+assert r.status_code==201 and r.json()["errcode"]==0
+cookie=r.headers["set-cookie"].split(";")[0]
+client.headers["Cookie"]=cookie
+for path in ("/account","/agent","/proactive"):
+    r=client.get(path)
+    assert r.status_code==200 and "data-site-user" in r.text, (path,r.status_code)
+r=client.post("/api/v1/agent/conversations/default/turns",json={"question":"test","revision":0})
+assert r.status_code==503 and r.json()["errcode"]==160002
+assert client.get("/api/v1/school/session").json()["data"]["stage"]=="idle"
+home=Path.home()/".local/share/DLUT-DevZone-AIO"
+(home/".test-cookie").write_text(cookie)
+folder=home/"users"/"00000000-0000-4000-8000-000000000001"
+folder.mkdir(parents=True)
+(folder/"credentials.enc").write_text("fixture")
+Path("/files/.probe").write_text("ok")
+PY
+docker rm -f "$api" >/dev/null
+api=''
+migrate
+start_api
+wait_ready
+docker exec -i "$api" python - <<'PY'
+from pathlib import Path
+import httpx
+
+home=Path.home()/".local/share/DLUT-DevZone-AIO"
+assert not list(home.glob("users/*/credentials.enc"))
+assert Path("/files/.probe").read_text()=="ok"
+r=httpx.get("http://gateway:3000/api/v1/site/session",headers={"Host":"127.0.0.1:3000","Sec-Fetch-Site":"same-origin","Cookie":(home/".test-cookie").read_text()})
+assert r.json()["data"]["admin"]
+PY
+echo "镜像组、按端口登录、服务端页面、Worker、数据卷和重建验收通过"

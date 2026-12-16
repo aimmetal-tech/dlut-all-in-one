@@ -1,10 +1,10 @@
 // 在同一份现有通知库上比较检索结果，不调用对话模型，也不把问题或向量写回数据库。
-import { academicCalendar, noticeScope } from "../src/lib/agent/calendar.ts";
-import { buildHarness } from "../src/lib/agent/harness.ts";
-import { createRetrieval } from "../src/lib/agent/retrieval.ts";
-import { noticeVectors, similarityThreshold } from "../src/lib/agent/semantic.ts";
-import { bgeM3 } from "../src/lib/notices/embedding.ts";
-import { NoticeIndex } from "../src/lib/notices/index.ts";
+import { academicCalendar, noticeScope } from "../backend/runtime/lib/agent/calendar.ts";
+import { buildHarness } from "../backend/runtime/lib/agent/harness.ts";
+import { createRetrieval } from "../backend/runtime/lib/agent/retrieval.ts";
+import { noticeVectors, similarityThreshold } from "../backend/runtime/lib/agent/semantic.ts";
+import { bgeM3 } from "../backend/runtime/lib/notices/embedding.ts";
+import { NoticeIndex } from "../backend/runtime/lib/notices/index.ts";
 import { exact, paraphrase, multi, metrics, weekly } from "./notice-samples.mjs";
 
 const now = new Date("2026-12-13T12:00:00+08:00");

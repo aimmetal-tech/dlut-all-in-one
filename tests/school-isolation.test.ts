@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { CookieJar } from "tough-cookie";
-import { login, service } from "../src/lib/auth/cas.ts";
-import { createSchoolAccounts, removeLegacyCredentials } from "../src/lib/auth/school.ts";
-import { CampusError } from "../src/lib/campus/connection.ts";
-import { createDoorHandler } from "../src/lib/doors/handler.ts";
+import { login, service } from "../backend/runtime/lib/auth/cas.ts";
+import { createSchoolAccounts, removeLegacyCredentials } from "../backend/runtime/lib/auth/school.ts";
+import { CampusError } from "../backend/runtime/lib/campus/connection.ts";
+import { createDoorHandler } from "../backend/runtime/lib/doors/handler.ts";
 
 async function temporaryStore(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), "dlut-accounts-"));

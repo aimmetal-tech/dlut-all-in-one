@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CookieJar } from "tough-cookie";
-import { login } from "../src/lib/auth/cas.ts";
-import { SchoolConnection, teaching, teachingLogin } from "../src/lib/campus/connection.ts";
-import { getTimetable } from "../src/lib/campus/timetable.ts";
-import { courseStatus, groupOverlaps, slotsFor, weekDates, weekLabel } from "../src/lib/campus/week.ts";
+import { login } from "../backend/runtime/lib/auth/cas.ts";
+import { SchoolConnection, teaching, teachingLogin } from "../backend/runtime/lib/campus/connection.ts";
+import { getTimetable } from "../backend/runtime/lib/campus/timetable.ts";
+import { courseStatus, groupOverlaps, slotsFor, weekDates, weekLabel } from "../frontend/src/lib/campus/week.ts";
 
 const entry = "/student/for-std/course-table";
 const html = `<select name="allSemesters">

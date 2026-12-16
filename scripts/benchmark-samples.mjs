@@ -3,9 +3,9 @@ import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { dataDir } from "../src/lib/site/paths.ts";
-import { Database } from "../src/lib/database.ts";
-import { embeddingVersion } from "../src/lib/notices/embedding.ts";
+import { dataDir } from "../backend/runtime/lib/site/paths.ts";
+import { Database } from "../backend/runtime/lib/database.ts";
+import { embeddingVersion } from "../backend/runtime/lib/notices/embedding.ts";
 import { cases } from "./answer-cases.mjs";
 
 export const sampleDir=join(dataDir,"benchmarks","postgres-v1");

@@ -1,8 +1,8 @@
 import { testDatabase } from "./postgres.ts";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import type { SavedTurn } from "../src/lib/agent/chat.ts";
-import { ConversationStore } from "../src/lib/agent/conversation.ts";
+import type { SavedTurn } from "../frontend/src/lib/agent/chat.ts";
+import { ConversationStore } from "../backend/runtime/lib/agent/conversation.ts";
 
 async function fixture(t: TestContext) {
   const pg = await testDatabase(t);

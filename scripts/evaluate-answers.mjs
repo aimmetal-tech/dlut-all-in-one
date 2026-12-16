@@ -1,11 +1,11 @@
 // 真实问答回放。只读公开通知，题目和答案不写日志，标注不传给模型。
 import { createHash } from "node:crypto";
-import { answerNotices } from "../src/lib/agent/assistant.ts";
-import { createModel, modelConfig } from "../src/lib/agent/model.ts";
-import { lookupWiki } from "../src/lib/agent/wiki.ts";
-import { noticeVectors } from "../src/lib/agent/semantic.ts";
-import { bgeM3 } from "../src/lib/notices/embedding.ts";
-import { NoticeIndex } from "../src/lib/notices/index.ts";
+import { answerNotices } from "../backend/runtime/lib/agent/assistant.ts";
+import { createModel, modelConfig } from "../backend/runtime/lib/agent/model.ts";
+import { lookupWiki } from "../backend/runtime/lib/agent/wiki.ts";
+import { noticeVectors } from "../backend/runtime/lib/agent/semantic.ts";
+import { bgeM3 } from "../backend/runtime/lib/notices/embedding.ts";
+import { NoticeIndex } from "../backend/runtime/lib/notices/index.ts";
 import { cases, covers, grade, groups } from "./answer-cases.mjs";
 
 const option = process.argv[2];

@@ -2,16 +2,16 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
-import { Database } from "../src/lib/database.ts";
+import { Database } from "../backend/runtime/lib/database.ts";
 import { migrate } from "./migrate.mjs";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { mock } from "node:test";
-import { NoticeIndex } from "../src/lib/notices/index.ts";
-import { noticeRef } from "../src/lib/notices/feed.ts";
-import { PushStore } from "../src/lib/agent/proactive/store.ts";
-import { processEvents } from "../src/lib/agent/proactive/delivery.ts";
-import { handleQQ } from "../src/lib/agent/proactive/qq.ts";
+import { NoticeIndex } from "../backend/runtime/lib/notices/index.ts";
+import { noticeRef } from "../backend/runtime/lib/notices/feed.ts";
+import { PushStore } from "../backend/runtime/lib/agent/proactive/store.ts";
+import { processEvents } from "../backend/runtime/lib/agent/proactive/delivery.ts";
+import { handleQQ } from "../backend/runtime/lib/agent/proactive/qq.ts";
 
 process.env.COZELOOP_TRACING = "false";
 delete process.env.COZELOOP_API_TOKEN;

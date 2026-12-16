@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createArticleReader, downloadAttachment, parseArticle } from "../src/lib/notices/article.ts";
-import { recognizeCaptcha } from "../src/lib/notices/captcha.ts";
-import { noticeOrigin, noticeRef } from "../src/lib/notices/feed.ts";
+import { createArticleReader, downloadAttachment, parseArticle } from "../backend/runtime/lib/notices/article.ts";
+import { recognizeCaptcha } from "../backend/runtime/lib/notices/captcha.ts";
+import { noticeOrigin, noticeRef } from "../frontend/src/lib/notices/feed.ts";
 
 const ref = noticeRef("campus", "9923")!;
 const download = "/system/_content/download.jsp?urltype=news.DownloadAttachUrl&owner=123&wbfileid=example-id";

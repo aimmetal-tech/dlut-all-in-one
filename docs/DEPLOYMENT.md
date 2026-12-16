@@ -57,9 +57,9 @@ bash scripts/setup-server.sh /root/actions.pub
 
 ### 数据库与存储
 
-首次切换使用独立的 PostgreSQL 空库。旧版账号、登录状态、历史问答、关注和 QQ 绑定均不导入。原卷留作回退。首次发布后需要重新签发管理员首码、注册、登录大工和绑定 QQ。
+全新安装使用空库。已使用 PostgreSQL 且 `schema_migrations` 登记版本为 1–5 的实例沿用数据库和数据卷，保留账号、历史、绑定及有效会话。切换前由管理员更新服务器上的受限入口，并对数据库、学校会话和附件卷做一致备份。工作流不会覆盖已安装的受限入口。旧的单镜像入口无法发布本版本。
 
-管理员在服务器放置经审核的 `compose.yaml`。仅用生产配置启动同机数据库服务，不叠加开发端口配置。准备以下两个由 root 管理的文件，属组 deploy、权限 0640，使用同一个新生成的十六进制数据库口令。
+管理员在服务器放置经审核的 `compose.yaml`。仅用生产配置启动同机数据库服务，不叠加开发端口配置。准备以下两个由 root 管理的文件，属组 deploy、权限 0640，首次安装时使用同一个随机十六进制口令。已有实例应保留数据库正在使用的口令。
 
 - `/etc/dlut-deploy/postgres.env` 仅有 `POSTGRES_PASSWORD=<口令>`。
 - `/etc/dlut-deploy/database.env` 仅有 `DATABASE_URL=postgresql://dlut:<口令>@postgres:5432/dlut`。
@@ -70,7 +70,7 @@ bash scripts/setup-server.sh /root/actions.pub
 docker compose -f compose.yaml --env-file /etc/dlut-deploy/postgres.env up -d --wait postgres
 ```
 
-更新服务器已安装的受限入口。启动应用时先执行数据库迁移，再运行服务。健康接口会检查当前迁移及向量扩展，数据库不可用时返回 503。数据库启动独立于应用发布流程，回滚应用不会还原数据库。
+数据库独立于应用发布流程启动。受限入口用后端镜像执行一次迁移，检查已有表结构及迁移版本后才启动应用。数据库不可用时健康接口返回 503。
 
 保留管理员会话，另开终端使用**部署密钥**验证。将占位符替换成自己的路径、端口和主机。
 
@@ -83,7 +83,7 @@ ssh -T -o StrictHostKeyChecking=yes -i <部署私钥路径> -p <SSH端口> deplo
 
 ### 通知问答模型（可选）
 
-管理员在服务器上单独配置模型。已部署旧版受限入口的服务器，先按上节更新 `scripts/deploy.sh` 的已安装副本。模型密钥只保存在服务器，不写入仓库、Actions Secrets、镜像或发布包。
+管理员在服务器上单独配置模型。模型密钥只保存在服务器，不写入仓库、Actions Secrets、镜像或发布包。
 
 在 root 的私有目录中准备 `/root/agent.env`，使用 LF 换行，直接填写值，不加引号或 `export`。用对应平台的密钥替换占位符。仅使用关键词检索时删除 `EMBEDDING_API_KEY` 行。
 
@@ -97,7 +97,7 @@ DLUT_QQ_TOKEN=<工具箱和机器人共享的独立随机密钥>
 
 前两项必填。服务使用 Anthropic Messages 协议，基础地址可以带或不带末尾的 `/v1`。`LLM_MODEL` 省略时使用 `deepseek-flash`。
 
-CozeLoop（扣子罗盘）默认关闭。**从旧版升级时，即使不开启追踪，也要从 `agent.env` 删除全部 `LANGSMITH_*` 行，并更新服务器已安装的受限入口**，否则预检会拒绝不支持的字段。旧追踪数据不会迁移。
+CozeLoop（扣子罗盘）默认关闭。`agent.env` 只接受本节列出的字段。预检会拒绝遗留的 `LANGSMITH_*` 配置。
 
 启用前按 [在线问答追踪](../README.md#cozeloop-在线问答追踪) 确认采集范围，按需追加以下配置至 `agent.env`。访问令牌须独立且有目标空间的 Trace 上报权限，不加 `Bearer`。容器需能出站访问 API 根地址，生产环境只接受 HTTPS。不要保留空白占位行。
 
@@ -111,11 +111,11 @@ COZELOOP_TRACING_SAMPLING_RATE=1
 
 重新发布后用一轮网页问答检查目标空间的 `agent.chat`。采样率接受 0 到 1，省略时全量。停用时移除这组配置并重新发布。追踪失败只记录固定提示，不影响问答和健康检查。
 
-不用 QQ 时删除 `DLUT_QQ_TOKEN` 行。启用前管理员须更新已安装的受限入口，在同机 nl_robot 配置相同的独立随机值并启用 `dlut_assistant` 插件。机器人通过宿主机 `127.0.0.1:3000/api/internal/qq/` 访问工具箱，反向代理应拒绝对外转发该路径。
+不用 QQ 时删除 `DLUT_QQ_TOKEN` 行。启用时，在同机 nl_robot 配置相同的独立随机值并启用 `dlut_assistant` 插件。机器人通过宿主机 `127.0.0.1:3000/api/internal/qq/` 访问工具箱，反向代理应拒绝对外转发该路径。
 
-机器人首次轮询 `outbox` 后，刷新「工具箱账号 → 主动助手」即可看到机器人 QQ 号。填入自己的 QQ 号并点击「绑定并开启推送」后，系统直接关联最近轮询的机器人，不校验号码归属。加机器人为好友后即可收发私聊。升级时只移除旧绑定码表，已有绑定、暂停状态、关注和对话保留。停用时先暂停推送，再禁用插件。
+机器人首次轮询 `outbox` 后，刷新「工具箱账号 → 主动助手」即可看到机器人 QQ 号。填入自己的 QQ 号并点击「绑定并开启推送」后，系统直接关联最近轮询的机器人，不校验号码归属。加机器人为好友后即可收发私聊。已有绑定、暂停状态、关注和对话随数据库保留。停用时先暂停推送，再禁用插件。
 
-向量检索使用[硅基流动国内站](https://cloud.siliconflow.cn/account/ak)独立的 `EMBEDDING_API_KEY`，不能复用对话密钥。容器需能通过 HTTPS 访问 `api.siliconflow.cn`。应用固定调用 [BAAI/bge-m3](https://docs.siliconflow.cn/docs/api/embeddings-post)，无需部署 Ollama 或开放向量服务端口。不要添加额外的模型地址变量。**更新前先确认服务器上的受限入口已支持该变量**，旧版入口会在预检时拒绝它。按上文使用经审核的新版脚本安装，普通工作流不会替换服务器上的入口。
+向量检索使用[硅基流动国内站](https://cloud.siliconflow.cn/account/ak)独立的 `EMBEDDING_API_KEY`，不能复用对话密钥。容器需能通过 HTTPS 访问 `api.siliconflow.cn`。应用固定调用 [BAAI/bge-m3](https://docs.siliconflow.cn/docs/api/embeddings-post)，无需部署 Ollama 或开放向量服务端口。不要添加额外的模型地址变量。
 
 以 root 执行以下命令，`deploy` 组应仅包含部署账号。
 
@@ -123,7 +123,7 @@ COZELOOP_TRACING_SAMPLING_RATE=1
 install -o root -g deploy -m 0640 /root/agent.env /etc/dlut-deploy/agent.env
 ```
 
-预检拒绝符号链接、非 root 所有、权限不符或包含额外变量的配置。服务器上的部署脚本在创建容器时通过 `--env-file` 传入配置，更新后重新发布才会生效。回滚会恢复旧容器创建时的配置。未安装此文件时仍可发布并使用普通通知检索，登录后访问 `POST /api/agent/chat` 返回 503。健康检查不调用模型。
+预检拒绝符号链接、非 root 所有、权限不符或包含额外变量的配置。服务器上的部署脚本在创建容器时通过 `--env-file` 传入配置，更新后重新发布才会生效。回滚会恢复旧容器创建时的配置。未安装此文件时仍可发布并使用普通通知检索，登录后提交符合当前会话版本的提问时返回 HTTP 503 和业务码 `160002`。健康检查不调用模型。
 
 后台每 5 分钟检查通知。附件写入独立的 `dlut-devzone-aio-files` 卷，挂载到 `/files`。原站验证受阻时保留下载入口，只有允许检索的公开正文和附件片段进入编码。pgvector 保存 1024 维 BGE-M3 向量。向量服务不可用时保留关键词检索，Wiki 或文件解析异常不阻塞新通知。
 
@@ -139,42 +139,45 @@ install -o root -g deploy -m 0640 /root/agent.env /etc/dlut-deploy/agent.env
 
 在 GitHub → Actions → Deploy → Run workflow 中选择 `main` 并点击运行。工作流按顺序预检、构建、签名和发布，正在执行的部署不会被新一次运行取消。
 
-- 同架构 Runner 按锁文件构建 Node 24 镜像。使用构建阶段镜像和一次性 pgvector 实例运行测试，Lint 和 standalone 构建无需数据库凭据。
+- 同架构 Runner 按锁文件构建 frontend、backend 和 gateway 三个目标，一并导出、签名和验证。使用构建阶段镜像和一次性 pgvector 实例运行测试，Lint 和 standalone 构建无需数据库凭据。
 - 临时容器验证健康接口、静态资源、非 root 身份及数据卷跨容器重建。镜像和证明作为当前运行的构件保留一天，超期后重新运行整个工作流。
 - 只有签名任务获得 OIDC 和构建证明写权限。SSH 私钥仅用于预检和传输。SSH 严格校验固定主机记录。发布命令为 `release <40 位小写提交 SHA>`，标准输入依次为十进制证明长度及换行、对应字节的 JSONL 签名证明和压缩镜像。证明上限 4 MiB，压缩包上限 1 GiB。
 - 服务器在 `docker load` 前用 [gh attestation verify](https://cli.github.com/manual/gh_attestation_verify) 离线校验压缩包内容、`aimmetal-tech/dlut-all-in-one`、`.github/workflows/deploy.yml`、`refs/heads/main` 和本次提交。拒绝自托管 Runner。验签能拦截伪造的发布包，不能阻止持有有效旧包和证明的人重放该版本。请保护 main 和工作流的写入权限。
-- 运行容器名 `dlut-devzone-aio`，镜像标签为完整提交 SHA，使用 `node` 用户，移除全部 capabilities，禁止提权，配置 `unless-stopped`。服务只发布到宿主回环地址。容器内监听 `0.0.0.0:3000`，无需公网端口或反向代理。
-- 原版本保留为 `dlut-devzone-aio-previous`。健康检查未通过时清理候选容器，自动恢复原版本并再次探活，工作流报告失败。首次部署失败时没有旧版本可恢复。清理只处理本项目使用的旧标签，不执行全局 prune。
+- 网关 `dlut-devzone-aio` 使用 nginx 用户，仅发布 `127.0.0.1:3000`。另三个容器名带 `-web`、`-api`、`-worker` 后缀，以非 root 身份运行。仅 API 和 Worker 接收模型及数据库配置。API 和 Worker 共用后端镜像，Next.js 与网关没有数据库或学校会话卷。
+- 受限入口核对全部镜像的来源、角色、SHA 及运行用户，先创建候选组，停止旧入口和写入者，再运行后端镜像中的 `python -m app.cli migrate`。迁移核对旧表结构及版本，保留旧记录，在同一事务中登记 Alembic 基线。不要手动 stamp 未核实的数据库。
+- 依次启动 API、Worker、前端和网关。发布脚本分别检查 `/api/health`、`/sign-in` 和 Worker 心跳。迁移或启动失败会清理候选组，并恢复所有重命名为 `-previous` 的旧容器。支持从单容器首次升级。回退不会回滚数据库写入，后续数据库迁移需要保持向后兼容。
 - 命名卷 `dlut-devzone-aio-data` 挂载到 `/home/node/.local/share/DLUT-DevZone-AIO`。首次使用需要在服务器版工具箱里登录学校账号。切换版本不会删除数据卷，也不会回滚卷内数据。不要同时启动两个使用这一数据卷的实例。
 
-在服务器本机执行 `curl -fsS http://127.0.0.1:3000/api/health`，应返回 `{"ok":true}`。该检查不访问学校或读取会话。如果预检失败，先检查 deploy 的用户级 systemd 服务、权限、主机记录和端口占用。如果验签失败，核对仓库、分支和可信根，禁止跳过验签。若自动回滚失败，用管理员账号核对两只容器的运行状态及端口占用，再恢复已知可用的版本。
+在服务器本机执行 `curl -fsS http://127.0.0.1:3000/api/health`，应返回 `{"ok":true}`。该接口只检查 API 内部运行进程、数据库、Alembic 基线和向量扩展。单独请求它不会检查前端或 Worker，也不会访问学校或读取会话。如果预检失败，先检查 deploy 的用户级 systemd 服务、权限、主机记录和端口占用。如果验签失败，核对仓库、分支和可信根，禁止跳过验签。若自动回滚失败，用管理员账号核对各组容器的运行状态及端口占用，再恢复已知可用的版本。
 
 ## 首次创建工具箱管理员
 
-部署含邀请注册功能的版本后，在服务器的管理员终端运行以下命令。它使用现有 deploy 用户的 Rootless Docker，不需要修改 SSH 强制命令，也无需新增 GitHub Secret。
+仅在数据库中没有工具箱账号时，在服务器的管理员终端运行以下命令。它使用现有 deploy 用户的 Rootless Docker，不需要修改 SSH 强制命令，也无需新增 GitHub Secret。
 
 ```bash
-runuser -u deploy -- docker --host "unix:///run/user/$(id -u deploy)/docker.sock" exec dlut-devzone-aio node scripts/invite.mjs
+runuser -u deploy -- docker --host "unix:///run/user/$(id -u deploy)/docker.sock" exec dlut-devzone-aio-api python -m app.cli invite
 ```
 
 1. 在工具箱登录页选择「邀请注册」，用刚才生成的首码设置自己的用户名和密码。首码只允许创建一个管理员，7 天有效，重新签发会让旧首码失效。不要把首码放入公开日志或仓库。
 2. 管理员在「个人生活 → 工具箱账号」生成、复制或撤销邀请码。普通邀请码只能注册一个普通账号，7 天内有效，完整内容仅在生成时展示。
-3. 每位用户在面板中选择「大工统一登录」完成学校验证。首次升级后，旧单人版的学校会话不会分给新用户。退出工具箱仅结束当前浏览器的站点登录。如需删除学校会话，先在「大工账号管理」退出大工账号。
+3. 每位用户在面板中选择「大工统一登录」完成学校验证。退出工具箱仅结束当前浏览器的站点登录。如需清除本人学校会话，先在账号管理页退出大工账号。
 
-备份时停服并分别保留 PostgreSQL 逻辑备份、`dlut-devzone-aio-files` 附件卷和 `dlut-devzone-aio-data` 学校会话卷。数据库、附件与会话应按同一恢复点恢复。保留旧版卷不等于迁移账号。降级至旧应用只会看到旧库中的记录。
+备份时停服并分别保留 PostgreSQL 逻辑备份、`dlut-devzone-aio-files` 附件卷和 `dlut-devzone-aio-data` 学校会话卷。数据库、附件与会话应按同一恢复点恢复。回退时只允许一组服务访问学校会话卷。
 
 本地开发环境使用独立的数据库。在项目目录运行 `pnpm run invite` 取得本机首码。不要把本机邀请码用在服务器。
 
 ## 本地检查
 
-在 Linux 或 WSL 下执行脚本测试。镜像冒烟测试只会使用临时卷和随机回环端口。
+在有 Docker 访问权限的 Linux 或 WSL 中，从仓库根目录执行。`build` 为测试镜像，其余三个为发布镜像。`tests/image.sh` 从网关镜像名和标签推导 `-frontend` 和 `-backend` 镜像，使用隔离网络、临时卷和随机回环端口。
 
 ```bash
 actionlint .github/workflows/deploy.yml
 shellcheck -x scripts/*.sh tests/*.sh
 bash tests/deploy.sh
 docker build --target build -t dlut-devzone-aio:test .
-docker build --build-arg "GIT_SHA=$(git rev-parse HEAD)" -t dlut-devzone-aio:check .
+docker build --target frontend -t dlut-devzone-aio-frontend:check .
+docker build --target backend -t dlut-devzone-aio-backend:check .
+docker build --target gateway -t dlut-devzone-aio:check .
 bash tests/image.sh dlut-devzone-aio:check dlut-devzone-aio:test
 ```
 

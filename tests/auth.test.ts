@@ -3,11 +3,11 @@ import { test, type TestContext } from "node:test";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { strEnc } from "../src/lib/auth/credentials.ts";
-import { createAuthHandler } from "../src/lib/auth/http.ts";
-import { LocalSession } from "../src/lib/auth/session.ts";
-import { login, service } from "../src/lib/auth/cas.ts";
-import type { AuthStatus } from "../src/lib/auth/types.ts";
+import { strEnc } from "../backend/runtime/lib/auth/credentials.ts";
+import { createAuthHandler } from "../backend/runtime/lib/auth/http.ts";
+import { LocalSession } from "../backend/runtime/lib/auth/session.ts";
+import { login, service } from "../backend/runtime/lib/auth/cas.ts";
+import type { AuthStatus } from "../frontend/src/lib/auth/types.ts";
 
 const origin = "http://127.0.0.1:3000";
 const form = `<form id="loginForm" action="/cas/login">

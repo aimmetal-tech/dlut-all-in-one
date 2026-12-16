@@ -4,14 +4,14 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { login as casLogin } from "../src/lib/auth/cas.ts";
-import { createAuthHandler } from "../src/lib/auth/http.ts";
-import { LocalSession } from "../src/lib/auth/session.ts";
+import { login as casLogin } from "../backend/runtime/lib/auth/cas.ts";
+import { createAuthHandler } from "../backend/runtime/lib/auth/http.ts";
+import { LocalSession } from "../backend/runtime/lib/auth/session.ts";
 import {
   buildWhistleCookieJar, decodeWhistleCaptcha, encodeWhistleParams,
   WhistleLogin, WhistleSession, WhistleSigner, whistleEndpoint,
   type WhistleLoginResult, type WhistleTicket,
-} from "../src/lib/auth/whistle.ts";
+} from "../backend/runtime/lib/auth/whistle.ts";
 
 const signKeyB64 =
   "MFwwDQYJKoZIhvcNAQEBBQADSwAwSAJBAK6MFlsZVUZkfIqXK34Yp9feL+RQBwc5SpFDV7UlTyTk+H/1dp6rQ+R8jtv4" +

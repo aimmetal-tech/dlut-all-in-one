@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { Database } from "../src/lib/database.ts";
+import { Database } from "../backend/runtime/lib/database.ts";
 import { migrate } from "./migrate.mjs";
 import { campus, software, clock, fingerprint, samplePath } from "./benchmark-samples.mjs";
-import { NoticeIndex } from "../src/lib/notices/index.ts";
-import { academicCalendar } from "../src/lib/agent/calendar.ts";
-import { buildHarness } from "../src/lib/agent/harness.ts";
-import { ragQuery } from "../src/lib/agent/rag.ts";
-import { createRetrieval } from "../src/lib/agent/retrieval.ts";
-import { bgeM3, embeddingVersion } from "../src/lib/notices/embedding.ts";
-import { noticeVectors } from "../src/lib/agent/semantic.ts";
-import { answerNotices } from "../src/lib/agent/assistant.ts";
+import { NoticeIndex } from "../backend/runtime/lib/notices/index.ts";
+import { academicCalendar } from "../backend/runtime/lib/agent/calendar.ts";
+import { buildHarness } from "../backend/runtime/lib/agent/harness.ts";
+import { ragQuery } from "../backend/runtime/lib/agent/rag.ts";
+import { createRetrieval } from "../backend/runtime/lib/agent/retrieval.ts";
+import { bgeM3, embeddingVersion } from "../backend/runtime/lib/notices/embedding.ts";
+import { noticeVectors } from "../backend/runtime/lib/agent/semantic.ts";
+import { answerNotices } from "../backend/runtime/lib/agent/assistant.ts";
 
 const mode=process.argv[2]??"compare";
 assert.ok(["baseline","compare","rank","smoke"].includes(mode),"可用模式 baseline、compare、rank、smoke");

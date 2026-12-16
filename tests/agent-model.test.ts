@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createModel, modelConfig, ModelTruncatedError, type Model } from "../src/lib/agent/model.ts";
+import { createModel, modelConfig, ModelTruncatedError, type Model } from "../backend/runtime/lib/agent/model.ts";
 
 const config = { apiKey: "fake-key", baseURL: "https://test.invalid/anthropic", model: "deepseek-flash" };
 const args: Parameters<Model>[0] = {

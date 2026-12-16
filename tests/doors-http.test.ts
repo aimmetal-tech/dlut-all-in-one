@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CookieJar } from "tough-cookie";
-import { login } from "../src/lib/auth/cas.ts";
-import { accessEntry, accessOrigin } from "../src/lib/campus/connection.ts";
-import { originalUrl, webVpnLogin, webVpnOrigin, webVpnUrl } from "../src/lib/campus/webvpn.ts";
-import { createDoorHandler } from "../src/lib/doors/handler.ts";
-import { createDoorClient } from "../src/lib/doors/platform.ts";
+import { login } from "../backend/runtime/lib/auth/cas.ts";
+import { accessEntry, accessOrigin } from "../backend/runtime/lib/campus/connection.ts";
+import { originalUrl, webVpnLogin, webVpnOrigin, webVpnUrl } from "../frontend/src/lib/campus/webvpn.ts";
+import { createDoorHandler } from "../backend/runtime/lib/doors/handler.ts";
+import { createDoorClient } from "../backend/runtime/lib/doors/platform.ts";
 
 // 本文件只使用注入的模拟传输，不加载 .env.local 或真实账号。
 const local = "http://127.0.0.1:3000";

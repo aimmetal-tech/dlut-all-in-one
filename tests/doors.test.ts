@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CookieJar } from "tough-cookie";
-import { createDoorHandler } from "../src/lib/doors/handler.ts";
-import type { AccessRow, DoorAction, DoorPanel } from "../src/lib/doors/platform.ts";
-import type { DoorDevice } from "../src/lib/doors/types.ts";
+import { createDoorHandler } from "../backend/runtime/lib/doors/handler.ts";
+import type { AccessRow, DoorAction, DoorPanel } from "../backend/runtime/lib/doors/platform.ts";
+import type { DoorDevice } from "../frontend/src/lib/doors/types.ts";
 
 const local = "http://127.0.0.1:3000";
 const fixture: AccessRow = {

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answerNotices } from "../src/lib/agent/assistant.ts";
-import type { AnswerEvent } from "../src/lib/agent/chat.ts";
-import { academicCalendar } from "../src/lib/agent/calendar.ts";
-import { buildHarness } from "../src/lib/agent/harness.ts";
-import { createHybridSearch, fuse, nearest, type SemanticBackend } from "../src/lib/agent/semantic.ts";
-import { dimensions, EmbeddingError } from "../src/lib/notices/embedding.ts";
-import type { IndexedNotice, NoticeHit } from "../src/lib/notices/index.ts";
+import { answerNotices } from "../backend/runtime/lib/agent/assistant.ts";
+import type { AnswerEvent } from "../frontend/src/lib/agent/chat.ts";
+import { academicCalendar } from "../backend/runtime/lib/agent/calendar.ts";
+import { buildHarness } from "../backend/runtime/lib/agent/harness.ts";
+import { createHybridSearch, fuse, nearest, type SemanticBackend } from "../backend/runtime/lib/agent/semantic.ts";
+import { dimensions, EmbeddingError } from "../backend/runtime/lib/notices/embedding.ts";
+import type { IndexedNotice, NoticeHit } from "../backend/runtime/lib/notices/index.ts";
 
 const now = new Date("2026-12-13T04:00:00Z");
 const context = (question: string) => buildHarness({ question, history: [] }, academicCalendar(now), now);

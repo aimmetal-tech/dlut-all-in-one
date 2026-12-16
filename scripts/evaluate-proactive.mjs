@@ -1,11 +1,11 @@
 // 以带标注的公开场景验证投递决策。抽取、关注匹配和 QQ 回执均为本机模拟。
 import { mock } from "node:test";
 import { performance } from "node:perf_hooks";
-import { Database } from "../src/lib/database.ts";
-import { NoticeIndex } from "../src/lib/notices/index.ts";
-import { noticeRef } from "../src/lib/notices/feed.ts";
-import { PushStore } from "../src/lib/agent/proactive/store.ts";
-import { processEvents, claim, receipt } from "../src/lib/agent/proactive/delivery.ts";
+import { Database } from "../backend/runtime/lib/database.ts";
+import { NoticeIndex } from "../backend/runtime/lib/notices/index.ts";
+import { noticeRef } from "../backend/runtime/lib/notices/feed.ts";
+import { PushStore } from "../backend/runtime/lib/agent/proactive/store.ts";
+import { processEvents, claim, receipt } from "../backend/runtime/lib/agent/proactive/delivery.ts";
 import { migrate } from "./migrate.mjs";
 
 const now=Date.parse("2026-11-17T10:00:00+08:00");

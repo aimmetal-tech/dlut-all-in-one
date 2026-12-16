@@ -1,5 +1,5 @@
 import type { TestContext } from "node:test";
-import { Database } from "../src/lib/database.ts";
+import { Database } from "../backend/runtime/lib/database.ts";
 import { migrate } from "../scripts/migrate.mjs";
 
 export async function testDatabase(t:TestContext) {

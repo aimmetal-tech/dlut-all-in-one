@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CookieJar } from "tough-cookie";
-import { login } from "../src/lib/auth/cas.ts";
-import { affairs, affairsLogin, SchoolConnection, teaching, teachingLogin } from "../src/lib/campus/connection.ts";
-import { cachedRead } from "../src/lib/campus/cache.ts";
-import { parseCatalog, queryParameters, parseLessons, searchCourses } from "../src/lib/campus/courses.ts";
-import { courseQuery, invalidCreditRange, keywordLimit } from "../src/lib/campus/course-query.ts";
-import { getProgram, parseProgram } from "../src/lib/campus/program.ts";
-import { creditProgress, selectModules } from "../src/lib/campus/program-progress.ts";
-import { loadCampus } from "../src/lib/campus/client.ts";
-import { getStudentProfile, peekStudentProfile } from "../src/lib/campus/profile.ts";
-import { getAffairs, parseCounters } from "../src/lib/campus/affairs.ts";
+import { login } from "../backend/runtime/lib/auth/cas.ts";
+import { affairs, affairsLogin, SchoolConnection, teaching, teachingLogin } from "../backend/runtime/lib/campus/connection.ts";
+import { cachedRead } from "../backend/runtime/lib/campus/cache.ts";
+import { parseCatalog, queryParameters, parseLessons, searchCourses } from "../backend/runtime/lib/campus/courses.ts";
+import { courseQuery, invalidCreditRange, keywordLimit } from "../frontend/src/lib/campus/course-query.ts";
+import { getProgram, parseProgram } from "../backend/runtime/lib/campus/program.ts";
+import { creditProgress, selectModules } from "../frontend/src/lib/campus/program-progress.ts";
+import { loadCampus } from "../frontend/src/lib/campus/client.ts";
+import { getStudentProfile, peekStudentProfile } from "../backend/runtime/lib/campus/profile.ts";
+import { getAffairs, parseCounters } from "../backend/runtime/lib/campus/affairs.ts";
 
 const form = `
   <select id="semester">
@@ -25,14 +25,14 @@ const departments = [{ id: 15, code: "A", nameZh: "示例学院" }];
 test("校园查询保留筛选和页码，仅主动刷新携带刷新头，错误保留状态码", async () => {
   const { signal } = new AbortController();
   const request: typeof fetch = async (url, init) => {
-    assert.equal(url, "/api/campus/courses?code=C100&page=2");
+    assert.equal(url, "/api/v1/campus/courses?code=C100&page=2");
     assert.equal(init?.signal, signal);
     return new Headers(init?.headers).get("X-Campus-Refresh") === "1"
-      ? Response.json({ error: "请登录" }, { status: 401 }) : Response.json({ page: 2 });
+      ? Response.json({errcode:120001,errmsg:"请登录",data:null}, { status: 401 }) : Response.json({errcode:0,errmsg:"success",data:{page:2}});
   };
   const path = "/courses?code=C100&page=2";
   assert.deepEqual(await loadCampus(path, false, signal, request), { data: { page: 2 } });
-  assert.deepEqual(await loadCampus(path, true, signal, request), { error: "请登录", status: 401 });
+  assert.deepEqual(await loadCampus(path, true, signal, request), { error: "请登录", status: 401, errcode:120001 });
 });
 
 test("开课表单剔除未知字段、旧页码和空值，学分和关键词边界与教务请求一致", () => {

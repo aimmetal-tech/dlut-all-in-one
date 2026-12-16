@@ -2,16 +2,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { testDatabase } from "./postgres.ts";
-import { citationNumbers, remarkCitations } from "../src/lib/agent/markdown.ts";
-import { ConversationStore } from "../src/lib/agent/conversation.ts";
-import { handleChat } from "../src/lib/agent/http.ts";
-import type { Model } from "../src/lib/agent/model.ts";
-import { NoticeIndex } from "../src/lib/notices/index.ts";
-import { PushStore } from "../src/lib/agent/proactive/store.ts";
-import { handleQQ } from "../src/lib/agent/proactive/qq.ts";
-import { outgoing, receipt } from "../src/lib/agent/proactive/delivery.ts";
-import { SiteStore } from "../src/lib/site/store.ts";
-import { siteCookie } from "../src/lib/site/http.ts";
+import { citationNumbers, remarkCitations } from "../frontend/src/lib/agent/markdown.ts";
+import { ConversationStore } from "../backend/runtime/lib/agent/conversation.ts";
+import { handleChat } from "../backend/runtime/lib/agent/http.ts";
+import type { Model } from "../backend/runtime/lib/agent/model.ts";
+import { NoticeIndex } from "../backend/runtime/lib/notices/index.ts";
+import { PushStore } from "../backend/runtime/lib/agent/proactive/store.ts";
+import { handleQQ } from "../backend/runtime/lib/agent/proactive/qq.ts";
+import { outgoing, receipt } from "../backend/runtime/lib/agent/proactive/delivery.ts";
+import { SiteStore } from "../backend/runtime/lib/site/store.ts";
+import { siteCookie } from "../backend/runtime/lib/site/http.ts";
 
 test("Markdown 标题、列表与加粗中的引用可点，代码和链接中的方括号不作为引用",()=>{
   const text=["## 标题 [1]","- **报名** [2][3]","- `a[0]`","", "```js", "arr[9]", "```",

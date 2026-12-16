@@ -1,22 +1,22 @@
 import { testDatabase } from "./postgres.ts";
-import { learning, recordSignal, setLearning, suggestions, respondSuggestion } from "../src/lib/agent/proactive/learning.ts";
-import { dashboard, setRule } from "../src/lib/agent/proactive/metrics.ts";
-import { assessImpact } from "../src/lib/agent/proactive/impact.ts";
-import type { Facts } from "../src/lib/agent/proactive/facts.ts";
+import { learning, recordSignal, setLearning, suggestions, respondSuggestion } from "../backend/runtime/lib/agent/proactive/learning.ts";
+import { dashboard, setRule } from "../backend/runtime/lib/agent/proactive/metrics.ts";
+import { assessImpact } from "../backend/runtime/lib/agent/proactive/impact.ts";
+import type { Facts } from "../backend/runtime/lib/agent/proactive/facts.ts";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { noticeRef, type Feed } from "../src/lib/notices/feed.ts";
-import { NoticeIndex } from "../src/lib/notices/index.ts";
-import { deadlineAt, parseTime } from "../src/lib/agent/proactive/dates.ts";
-import { dispose } from "../src/lib/agent/proactive/ledger.ts";
-import { inbox } from "../src/lib/agent/proactive/inbox.ts";
-import { extractFacts, extractor, FactError, locate } from "../src/lib/agent/proactive/facts.ts";
-import { ModelBillingError, ModelTruncatedError, type Model } from "../src/lib/agent/model.ts";
-import { drain, retryExtraction } from "../src/lib/notices/jobs.ts";
-import { PushStore } from "../src/lib/agent/proactive/store.ts";
-import { manageFollow } from "../src/lib/agent/proactive/follow.ts";
-import { claim, processEvents, quiet, receipt } from "../src/lib/agent/proactive/delivery.ts";
-import { handleQQ, validQQ } from "../src/lib/agent/proactive/qq.ts";
+import { noticeRef, type Feed } from "../frontend/src/lib/notices/feed.ts";
+import { NoticeIndex } from "../backend/runtime/lib/notices/index.ts";
+import { deadlineAt, parseTime } from "../backend/runtime/lib/agent/proactive/dates.ts";
+import { dispose } from "../backend/runtime/lib/agent/proactive/ledger.ts";
+import { inbox } from "../backend/runtime/lib/agent/proactive/inbox.ts";
+import { extractFacts, extractor, FactError, locate } from "../backend/runtime/lib/agent/proactive/facts.ts";
+import { ModelBillingError, ModelTruncatedError, type Model } from "../backend/runtime/lib/agent/model.ts";
+import { drain, retryExtraction } from "../backend/runtime/lib/notices/jobs.ts";
+import { PushStore } from "../backend/runtime/lib/agent/proactive/store.ts";
+import { manageFollow } from "../backend/runtime/lib/agent/proactive/follow.ts";
+import { claim, processEvents, quiet, receipt } from "../backend/runtime/lib/agent/proactive/delivery.ts";
+import { handleQQ, validQQ } from "../backend/runtime/lib/agent/proactive/qq.ts";
 
 async function fixture(t: TestContext) {
   t.mock.timers.enable({ apis:["Date"], now });

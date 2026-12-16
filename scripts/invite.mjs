@@ -1,4 +1,4 @@
-import { SiteError, siteStore } from "../src/lib/site/store.ts";
+import { SiteError, siteStore } from "../backend/runtime/lib/site/store.ts";
 
 const store = siteStore();
 try {

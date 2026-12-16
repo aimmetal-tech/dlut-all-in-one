@@ -9,17 +9,16 @@ export XDG_RUNTIME_DIR
 export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/docker.sock"
 
 app=dlut-devzone-aio
-previous=$app-previous
+declare -gA ids=() saved=()
+service_names=("$app-api" "$app-worker" "$app-web" "$app")
 repo=aimmetal-tech/dlut-all-in-one
 trusted_root=/etc/dlut-deploy/trusted-root.jsonl
 agent_env=/etc/dlut-deploy/agent.env
 database_env=/etc/dlut-deploy/database.env
 env_args=()
 work=
-candidate=
-new_image=
-retired_image=
-restore=false
+new_images=()
+retired=()
 
 fail() { echo "$*" >&2; exit 1; }
 
@@ -77,7 +76,7 @@ preflight() {
   docker network inspect "${app}_default" >/dev/null || fail "请先启动 PostgreSQL 容器"
   local containers name owner listeners
   containers=$(docker container ls --all --format '{{.Names}}')
-  for name in "$app" "$previous"; do
+  for name in "${service_names[@]}" "${service_names[@]/%/-previous}"; do
     if grep -Fxq "$name" <<<"$containers"; then
       owner=$(docker container inspect -f '{{index .Config.Labels "dlut.service"}}' "$name")
       [[ $owner == "$app" ]] || fail "$name 已被其他服务占用"
@@ -92,7 +91,7 @@ preflight() {
 
 remove_unused_tag() {
   local tag=$1 used
-  [[ $tag =~ ^dlut-devzone-aio:[0-9a-f]{40}$ ]] || return 0
+  [[ $tag =~ ^dlut-devzone-aio(-frontend|-backend)?:[0-9a-f]{40}$ ]] || return 0
   used=$(docker container ls --all --format '{{.Image}}') || return 0
   if ! grep -Fxq "$tag" <<<"$used"; then
     docker image rm "$tag" >/dev/null || echo "未能清理旧镜像 $tag" >&2
@@ -100,21 +99,25 @@ remove_unused_tag() {
 }
 
 cleanup() {
-  local status=$?
+  local status=$? name tag rollback=0
   trap - EXIT HUP INT TERM
   set +e
-  if [[ -n $candidate ]]; then
-    docker rm -f "$candidate" >/dev/null || echo "新容器清理失败" >&2
-  fi
-  if [[ $restore == true ]]; then
-    if docker rename "$previous" "$app" && docker start "$app" >/dev/null && healthy; then
-      echo "已恢复上一版本" >&2
-    else
-      echo "回滚失败，需管理员检查容器状态" >&2
+  for name in "${service_names[@]}"; do
+    if [[ -n ${ids[$name]:-} ]]; then
+      docker rm -f "${ids[$name]}" >/dev/null || echo "新容器清理失败 $name" >&2
     fi
+  done
+  for name in "${service_names[@]}"; do
+    if [[ -n ${saved[$name]:-} ]]; then
+      rollback=1
+      docker rename "$name-previous" "$name" && docker start "$name" >/dev/null || echo "容器回退失败 $name" >&2
+    fi
+  done
+  ids=()
+  if (( rollback )); then
+    if healthy; then echo "已恢复上一版本" >&2; else echo "回滚失败，需管理员检查" >&2; fi
   fi
-  remove_unused_tag "$new_image"
-  remove_unused_tag "$retired_image"
+  for tag in "${new_images[@]}" "${retired[@]}"; do remove_unused_tag "$tag"; done
   if [[ -n $work ]]; then rm -rf -- "$work"; fi
   exit "$status"
 }
@@ -132,9 +135,11 @@ receive_release() {
 
 healthy() {
   local result
-  for _ in {1..30}; do
+  for _ in {1..45}; do
     if result=$(curl -q --noproxy '*' -fs --max-time 2 http://127.0.0.1:3000/api/health) &&
-        [[ $result == '{"ok":true}' ]]; then
+        [[ $result == '{"ok":true}' ]] &&
+        curl -q --noproxy '*' -fs --max-time 3 http://127.0.0.1:3000/sign-in >/dev/null &&
+        { [[ -z ${ids[$app-worker]:-} && -z ${saved[$app-worker]:-} ]] || docker exec "$app-worker" python -c 'from pathlib import Path; import time; assert time.time()-int(Path("/tmp/dlut-worker").read_text())<125'; }; then
       return 0
     fi
     sleep 1
@@ -142,8 +147,17 @@ healthy() {
   return 1
 }
 
+verify_image() {
+  local image=$1 sha=$2 role=$3 user=$4 metadata
+  metadata=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.source"}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "dlut.role"}} {{.Config.User}}' "$image")
+  [[ $metadata == "https://github.com/$repo $sha $role $user" ]] || fail "镜像来源、角色、版本或运行用户不匹配"
+}
+
 release() {
-  local sha=$1 image="$app:$1" containers metadata
+  local sha=$1 gateway="$app:$1" web="$app-frontend:$1" backend="$app-backend:$1" containers name id
+  local -a security=(--cap-drop=ALL --security-opt=no-new-privileges --network "${app}_default")
+  local -a common=(--label "dlut.service=$app" --restart=unless-stopped "${security[@]}")
+  local -a files=(--mount "type=volume,src=$app-files,dst=/files")
   receive_release
   gh attestation verify "$work/image.tar.gz" --bundle "$work/bundle.jsonl" \
     --custom-trusted-root "$trusted_root" --repo "$repo" \
@@ -152,32 +166,44 @@ release() {
     --predicate-type https://slsa.dev/provenance/v1 --deny-self-hosted-runners
 
   docker load --input "$work/image.tar.gz"
-  metadata=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.source"}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{.Config.User}}' "$image")
-  [[ $metadata == "https://github.com/$repo $sha node" ]] || fail "镜像来源、版本或运行用户不匹配"
-  new_image=$image
-
-  # 在切换前完成创建，任何失败都不影响原服务。
+  verify_image "$gateway" "$sha" gateway nginx
+  verify_image "$web" "$sha" frontend node
+  verify_image "$backend" "$sha" backend node
+  new_images=("$gateway" "$web" "$backend")
   containers=$(docker container ls --all --format '{{.Names}}')
-  candidate=$(docker create --label "dlut.service=$app" --restart=unless-stopped \
-    --publish 127.0.0.1:3000:3000 --user node --cap-drop=ALL \
-    --security-opt=no-new-privileges --mount "type=volume,src=$app-data,dst=/home/node/.local/share/DLUT-DevZone-AIO" \
-    --mount "type=volume,src=$app-files,dst=/files" --network "${app}_default" \
-    --env-file "$database_env" "${env_args[@]}" "$image")
-  if grep -Fxq "$app" <<<"$containers"; then
-    if grep -Fxq "$previous" <<<"$containers"; then
-      retired_image=$(docker container inspect -f '{{.Config.Image}}' "$previous")
-      docker rm "$previous" >/dev/null
+  id=$(docker create "${common[@]}" --network-alias dlut-api --user node "${files[@]}" \
+    --mount "type=volume,src=$app-data,dst=/home/node/.local/share/DLUT-DevZone-AIO" \
+    --env-file "$database_env" "${env_args[@]}" "$backend")
+  ids[$app-api]=$id
+  id=$(docker create "${common[@]}" --user node "${files[@]}" --env-file "$database_env" \
+    "${env_args[@]}" --env DLUT_HEARTBEAT=/tmp/dlut-worker "$backend" python -m app.workers.runner)
+  ids[$app-worker]=$id
+  id=$(docker create "${common[@]}" --network-alias dlut-web --user node "$web")
+  ids[$app-web]=$id
+  id=$(docker create "${common[@]}" --publish 127.0.0.1:3000:3000 --user nginx "$gateway")
+  ids[$app]=$id
+
+  # Old deployments may contain only the monolith. Stop ingress and the old scheduler first.
+  for name in "$app" "$app-worker" "$app-api" "$app-web"; do
+    if grep -Fxq "$name" <<<"$containers"; then
+      if grep -Fxq "$name-previous" <<<"$containers"; then
+        retired+=("$(docker container inspect -f '{{.Config.Image}}' "$name-previous")")
+        docker rm "$name-previous" >/dev/null
+      fi
+      docker rename "$name" "$name-previous"
+      saved[$name]=yes
+      docker stop --time 20 "$name-previous" >/dev/null
     fi
-    docker rename "$app" "$previous"
-    restore=true
-    docker stop --time 20 "$previous" >/dev/null
-  fi
-  docker rename "$candidate" "$app"
-  docker start "$app" >/dev/null
+  done
+  docker run --rm "${security[@]}" --user node --env-file "$database_env" "$backend" python -m app.cli migrate
+  for name in "${service_names[@]}"; do
+    docker rename "${ids[$name]}" "$name"
+    docker start "$name" >/dev/null
+  done
   healthy || fail "新版本健康检查未通过"
-  restore=false
-  candidate=
-  new_image=
+  ids=()
+  saved=()
+  new_images=()
   echo "发布成功 $sha"
 }
 

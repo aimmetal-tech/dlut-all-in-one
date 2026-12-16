@@ -8,14 +8,15 @@
     "node": ">=24"
   },
   "scripts": {
-    "invite": "node --env-file-if-exists=.env.local scripts/invite.mjs",
-    "dev": "next dev --hostname 127.0.0.1",
-    "build": "next build",
-    "start": "next start --hostname 127.0.0.1",
-    "lint": "eslint .",
+    "lint": "pnpm --dir frontend lint && tsc -p backend/runtime && node scripts/backend.mjs check",
+    "invite": "node scripts/backend.mjs invite",
+    "start": "node scripts/stack.mjs start",
+    "build": "pnpm --dir frontend build",
+    "dev": "node scripts/stack.mjs dev",
     "test": "node scripts/test.mjs",
-    "db:migrate": "node --env-file-if-exists=.env.local scripts/migrate.mjs",
-    "db:start": "docker compose -f compose.yaml -f compose.dev.yaml --env-file .env.local up -d --wait postgres"
+    "db:start": "docker compose -f compose.yaml -f compose.dev.yaml --env-file .env.local up -d --wait postgres",
+    "db:migrate": "node scripts/backend.mjs migrate",
+    "api:generate": "node scripts/backend.mjs export && pnpm --dir frontend types"
   },
   "dependencies": {
     "@xberg-io/xberg": "1.5.5",
@@ -23,28 +24,14 @@
     "json5": "^2.2.3",
     "jsqr": "1.4.0",
     "mdast-util-from-markdown": "^2.1.0",
-    "next": "^16.5.1",
     "pg": "8.23.1",
-    "react": "^19.2.0",
-    "react-dom": "^19.2.0",
-    "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1",
     "sharp": "0.35.6",
-    "tdesign-icons-react": "0.6.12",
-    "tdesign-react": "1.19.0",
     "tough-cookie": "^6.1.0"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "^4.1.0",
-    "@types/mdast": "^4.0.4",
     "@types/node": "^24.0.0",
     "@types/pg": "^8",
-    "@types/react": "^19.2.0",
-    "@types/react-dom": "^19.2.0",
-    "eslint": "^9.39.0",
-    "eslint-config-next": "^16.5.1",
-    "postcss": "^8.5.0",
-    "tailwindcss": "^4.1.0",
+    "@types/mdast": "^4.0.4",
     "typescript": "^5.9.3"
   }
 }

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { noticeVectors } from "../src/lib/agent/semantic.ts";
-import { bgeM3, dimensions, embeddingModel, type Embedder } from "../src/lib/notices/embedding.ts";
-import { NoticeIndex, type IndexedNotice } from "../src/lib/notices/index.ts";
-import { chunks } from "../src/lib/notices/vectors.ts";
+import { noticeVectors } from "../backend/runtime/lib/agent/semantic.ts";
+import { bgeM3, dimensions, embeddingModel, type Embedder } from "../backend/runtime/lib/notices/embedding.ts";
+import { NoticeIndex, type IndexedNotice } from "../backend/runtime/lib/notices/index.ts";
+import { chunks } from "../backend/runtime/lib/notices/vectors.ts";
 
 function notice(id: number, text = "选课时间") : IndexedNotice {
   return { key: "campus/" + id, source: "campus", date: "2026-12-01", title: "课程" + id,
@@ -77,7 +77,7 @@ test("拒绝错误模型、缺项、重复编号和无效向量，限流和鉴�
 });
 
 import { testDatabase } from "./postgres.ts";
-import { syncVectors } from "../src/lib/notices/vectors.ts";
+import { syncVectors } from "../backend/runtime/lib/notices/vectors.ts";
 
 test("pgvector 按版本精确查询，更新、模型切换与撤回仅影响对应通知",async t=>{
   const db=await testDatabase(t), index=new NoticeIndex(db);

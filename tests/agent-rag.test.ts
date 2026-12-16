@@ -1,15 +1,15 @@
 import { testDatabase } from "./postgres.ts";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { answerNotices, type Assistant } from "../src/lib/agent/assistant.ts";
-import type { AnswerEvent, ChatInput } from "../src/lib/agent/chat.ts";
-import type { Model } from "../src/lib/agent/model.ts";
-import { academicCalendar } from "../src/lib/agent/calendar.ts";
-import { buildHarness } from "../src/lib/agent/harness.ts";
-import { ragQuery } from "../src/lib/agent/rag.ts";
-import type { RetrievalTrace } from "../src/lib/agent/retrieval.ts";
-import { noticeRef } from "../src/lib/notices/feed.ts";
-import { NoticeIndex } from "../src/lib/notices/index.ts";
+import { answerNotices, type Assistant } from "../backend/runtime/lib/agent/assistant.ts";
+import type { AnswerEvent, ChatInput } from "../frontend/src/lib/agent/chat.ts";
+import type { Model } from "../backend/runtime/lib/agent/model.ts";
+import { academicCalendar } from "../backend/runtime/lib/agent/calendar.ts";
+import { buildHarness } from "../backend/runtime/lib/agent/harness.ts";
+import { ragQuery } from "../backend/runtime/lib/agent/rag.ts";
+import type { RetrievalTrace } from "../backend/runtime/lib/agent/retrieval.ts";
+import { noticeRef } from "../frontend/src/lib/notices/feed.ts";
+import { NoticeIndex } from "../backend/runtime/lib/notices/index.ts";
 import { seedSoftware } from "./software-feeds.ts";
 
 async function fixture(t: TestContext) {

@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { isSoftware, sourceIds, sources } from "../src/lib/notices/feed.ts";
+import { isSoftware, sourceIds, sources } from "../frontend/src/lib/notices/feed.ts";
 
 test("跳过启动钩子时，直接提问也会补启动一次同步，等正文可检索后再问模型", async t => {
   const directory = await mkdtemp(join(tmpdir(), "agent-cold-"));
@@ -48,11 +48,11 @@ test("跳过启动钩子时，直接提问也会补启动一次同步，等正�
   });
   // 首次导入时让数据目录和通知读取器都绑定到本测试。
   await testDatabase(t);
-  const { handleChat } = await import("../src/lib/agent/http.ts");
-  const { siteStore } = await import("../src/lib/site/store.ts");
-  const { noticeIndex } = await import("../src/lib/notices/index.ts");
-  const { siteCookie } = await import("../src/lib/site/http.ts");
-  const { startNoticeSync } = await import("../src/lib/notices/sync.ts");
+  const { handleChat } = await import("../backend/runtime/lib/agent/http.ts");
+  const { siteStore } = await import("../backend/runtime/lib/site/store.ts");
+  const { noticeIndex } = await import("../backend/runtime/lib/notices/index.ts");
+  const { siteCookie } = await import("../backend/runtime/lib/site/http.ts");
+  const { startNoticeSync } = await import("../backend/runtime/lib/notices/sync.ts");
   const store = siteStore();
   t.after(async () => {
 

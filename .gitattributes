@@ -2,3 +2,6 @@
 .github/workflows/*.yml text eol=lf
 Dockerfile text eol=lf
 .dockerignore text eol=lf
+backend/openapi.json text eol=lf
+frontend/src/api/codes.ts text eol=lf
+frontend/src/api/schema.d.ts text eol=lf

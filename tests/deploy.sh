@@ -47,8 +47,14 @@ docker() {
     load) gzip -dc "$last" > "$fixture/loaded" ;;
     image)
       if [[ $2 == rm ]]; then return 0; fi
-      [[ $2 == inspect && $last == "$app:$(<"$fixture/loaded")" ]] || return 1
-      echo "https://github.com/aimmetal-tech/dlut-all-in-one ${last#*:} node"
+      [[ $2 == inspect && ${last#*:} == "$(<"$fixture/loaded")" ]] || return 1
+      case "${last%:*}" in
+        "$app") role="gateway nginx" ;;
+        "$app-frontend") role="frontend node" ;;
+        "$app-backend") role="backend node" ;;
+        *) return 1 ;;
+      esac
+      echo "https://github.com/aimmetal-tech/dlut-all-in-one ${last#*:} $role"
       ;;
     container)
       case "$2" in
@@ -66,21 +72,37 @@ docker() {
         *) return 1 ;;
       esac
       ;;
+    exec) [[ $2 == "$app-worker" && -e "$names/$app-worker" ]] ;;
+    run) [[ " $* " == *" python -m app.cli migrate "* && -z ${reject_migration:-} ]] ;;
     create)
-      [[ " $* " == *" --publish 127.0.0.1:3000:3000 "* &&
-         " $* " == *" --network ${app}_default "* && " $* " == *" --env-file $database_env "* &&
-         " $* " == *" --mount type=volume,src=$app-files,dst=/files "* &&
-         " $* " == *" --user node "* && " $* " == *" --cap-drop=ALL "* &&
-         " $* " == *" --security-opt=no-new-privileges "* &&
-         " $* " == *" --mount type=volume,src=$app-data,dst=/home/node/.local/share/DLUT-DevZone-AIO "* ]] || return 1
-      echo "${last#*:}" | tee "$names/${last#*:}"
+      [[ " $* " == *" --network ${app}_default "* && " $* " == *" --cap-drop=ALL "* &&
+         " $* " == *" --security-opt=no-new-privileges "* ]] || return 1
+      local alias='' sha
+      sha=$(<"$fixture/loaded")
+      if [[ " $* " == *" --publish 127.0.0.1:3000:3000 "* ]]; then
+        [[ " $* " == *" --user nginx "* && " $* " != *" --env-file "* ]] || return 1
+      elif [[ " $* " == *" --network-alias dlut-web "* ]]; then
+        [[ " $* " == *" --user node "* && " $* " != *" --env-file "* ]] || return 1
+        alias=-web
+      else
+        [[ " $* " != *" --publish "* && " $* " == *" --env-file $database_env "* &&
+           " $* " == *" --mount type=volume,src=$app-files,dst=/files "* &&
+           " $* " == *" --user node "* ]] || return 1
+        if [[ $last == app.workers.runner ]]; then
+          alias=-worker
+        else
+          [[ " $* " == *" --mount type=volume,src=$app-data,dst=/home/node/.local/share/DLUT-DevZone-AIO "* ]] || return 1
+          alias=-api
+        fi
+      fi
+      echo "$sha$alias" | tee "$names/$sha$alias"
       ;;
     rename)
       [[ ! -e $names/$3 ]] || return 1
       mv "$names/$2" "$names/$3"
       ;;
-    stop) cmp -s "$names/$last" "$running" && rm "$running" ;;
-    start) [[ ! -e $running ]] && cp "$names/$last" "$running" ;;
+    stop) if [[ $last == "$app-previous" ]]; then cmp -s "$names/$last" "$running" && rm "$running"; fi ;;
+    start) if [[ $last == "$app" ]]; then [[ ! -e $running ]] && cp "$names/$last" "$running"; fi ;;
     rm)
       if [[ $2 == -f ]]; then
         # 按容器 ID 清理已改名的失败候选。
@@ -98,6 +120,7 @@ docker() {
 
 sleep() { :; }
 curl() {
+  if [[ ${!#} == http://127.0.0.1:3000/sign-in ]]; then return 0; fi
   [[ ${!#} == http://127.0.0.1:3000/api/health && $(<"$fixture/running") != "$unhealthy" ]] || return 1
   echo '{"ok":true}'
 }
@@ -236,4 +259,16 @@ grep -Fxq "docker image rm $expected_app:$third" "$fixture/log" || fail "失败�
 if grep -Fxq "docker image rm $expected_app:$second" "$fixture/log"; then fail "回滚版本被误删"; fi
 [[ $(<"$fixture/running") == "$second" && $(<"$fixture/names/$expected_app") == "$second" ]] ||
   fail "健康检查失败后未恢复旧容器"
+for role in web api worker; do
+  [[ $(<"$fixture/names/$expected_app-$role") == "$second-$role" ]] || fail "未恢复 $role"
+done
+reject_migration=1 invoke reject "release $third"
+[[ -e $fixture/running && $(<"$fixture/running") == "$second" ]] || fail "迁移失败后未恢复"
+# A pre-split installation only has the original application container.
+for role in web api worker; do
+  rm -- "$fixture/names/$expected_app-$role"
+done
+invoke reject "release $third" "$third"
+[[ $(<"$fixture/running") == "$second" ]] || fail "未能恢复单容器版本"
+grep -Fq "已恢复上一版本" "$fixture/out" || fail "回退至单容器时误判健康状态"
 echo '部署模拟测试通过'

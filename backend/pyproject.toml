@@ -1,0 +1,37 @@
+[project]
+name = "dlut-backend"
+version = "1.0.0"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "alembic>=1.15,<2",
+    "asyncpg>=0.30,<1",
+    "fastapi>=0.119,<1",
+    "pydantic>=2.11,<3",
+    "psycopg[binary]>=3.2.5,<4",
+    "sqlalchemy[asyncio]>=2.0.39,<2.1",
+    "uvicorn>=0.34,<1",
+    "httpx>=0.28,<1",
+    "pgvector>=0.4,<1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=1",
+    "ruff>=0.12",
+    "mypy>=1.16",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "--tb=short"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 105
+
+[tool.mypy]
+python_version = "3.12"
+check_untyped_defs = true

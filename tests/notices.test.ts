@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { filterNotices, noticeFromPath, noticePath, noticeRef, type Feed } from "../src/lib/notices/feed.ts";
-import { createFeedReader, parseNotices } from "../src/lib/notices/server.ts";
+import { filterNotices, noticeFromPath, noticePath, noticeRef, type Feed } from "../frontend/src/lib/notices/feed.ts";
+import { createFeedReader, parseNotices } from "../backend/runtime/lib/notices/server.ts";
 
 const fixture = `
   <a href="zxq.htm" class="subnav">主校区</a>

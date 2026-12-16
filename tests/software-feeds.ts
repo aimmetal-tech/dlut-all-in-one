@@ -1,5 +1,5 @@
-import { isSoftware, noticeRef, sourceIds, type Feed } from "../src/lib/notices/feed.ts";
-import type { NoticeIndex } from "../src/lib/notices/index.ts";
+import { isSoftware, noticeRef, sourceIds, type Feed } from "../frontend/src/lib/notices/feed.ts";
+import type { NoticeIndex } from "../backend/runtime/lib/notices/index.ts";
 
 // 让原有校区、选课测试使用完整归档，且不引入会命中测试问题的关键词。
 export async function seedSoftware(index: NoticeIndex) {

@@ -7,4 +7,12 @@ next-env.d.ts
 *.log
 .env*
 !/.env.example
+.venv/
+.uv-cache/
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+__pycache__/
+*.pyc
+.local-tests/
 .session_cookies*

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { academicCalendar } from "../src/lib/agent/calendar.ts";
-import { buildHarness } from "../src/lib/agent/harness.ts";
-import { createRetrieval } from "../src/lib/agent/retrieval.ts";
+import { academicCalendar } from "../backend/runtime/lib/agent/calendar.ts";
+import { buildHarness } from "../backend/runtime/lib/agent/harness.ts";
+import { createRetrieval } from "../backend/runtime/lib/agent/retrieval.ts";
 
 const now = new Date("2026-12-13T10:00:00Z");
 const calendar = academicCalendar(now);

@@ -1,0 +1,25 @@
+import { noticeFromPath } from "../notices/feed.ts";
+
+// 同一标签页复用频道，避免退出消息触发当前页的第二次跳转。
+let channel: BroadcastChannel | undefined;
+export function siteChannel() {
+  return channel ??= new BroadcastChannel("dlut-site-session");
+}
+
+export function safeReturnPath(raw: string | null) {
+  if (!raw || (!/^\/(?:account|agent|proactive|login|affairs|affairs-apps|doors|course-table|courses|program)?(?:[?#]|$)/.test(raw)
+    && !noticeFromPath(raw.split(/[?#]/, 1)[0]))) return "/";
+  return raw;
+}
+
+export function notifySiteChange() {
+  siteChannel().postMessage(null);
+}
+
+export const siteFetch: typeof fetch = async (input, init) => {
+  // 若后台标签错过换号广播，阻止旧页面以新账号的 Cookie 提交操作。
+  const headers = new Headers(init?.headers);
+  const user = document.querySelector<HTMLElement>("[data-site-user]")?.dataset.siteUser;
+  if (user) headers.set("X-Site-User", user);
+  return fetch(input, { ...init, headers });
+};
