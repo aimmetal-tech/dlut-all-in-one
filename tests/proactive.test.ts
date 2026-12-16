@@ -540,3 +540,22 @@ test("报名开放立即发，未知资格只提示核对，严格资格关注�
   assert.doesNotMatch(job.text,/2024123456/);
   assert.equal((await inbox(store,"b",now)).cards[0].next,null);
 });
+
+test("入学年份支持年级区间、列举和排除条件，不把学年范围当作年级",async t=>{
+  const {store}=await fixture(t);
+  await store.rememberYear("a","20240001");
+  const student=await store.profile("a");
+  const match=(audience:string,year=student.year)=>assessImpact({...student,year},{
+    topic:"CSP 认证",category:"认证",audience:[audience],courses:[],actions:[],evidence:[]
+  },now,false,false).eligibility;
+  for(const scope of ["2023–2025 级","2023级至2025级","2022级及以后","2025级及以前","2023、2024、2025级"]) {
+    assert.equal(match(scope),"满足",scope);
+    assert.equal(match(scope,""),"信息不足",scope);
+  }
+  assert.equal(match("2022级及以后","2022"),"满足");
+  assert.equal(match("2022级及以后","2021"),"不满足");
+  assert.equal(match("2023-2025级","2026"),"不满足");
+  assert.equal(match("2023级至2025级（不含2024级）"),"不满足");
+  assert.equal(match("2024级除外"),"不满足");
+  assert.equal(match("2025-2026学年全校学生"),"满足");
+});

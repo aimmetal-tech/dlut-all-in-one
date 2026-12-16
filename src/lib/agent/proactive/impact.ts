@@ -37,12 +37,24 @@ export function assessImpact(profile:Profile,facts:Facts,now:number,explicit:boo
     else if (!result) {excluded=true;codes.push(reason+"不符");}
     else codes.push(reason+"匹配");
   };
-  const years=Array.from(audience.matchAll(/((?:19|20)\d\d)(?=\s*(?:级|、|，|和|及))/g),m=>m[1]);
-  if (attendance || /全年级|所有年级|各年级/.test(audience)) codes.push("全年级适用");
-  else if (years.length) {
-    const denied=/不含|除外|不包括/.test(audience);
-    check(profile.year ? years.includes(profile.year)!==denied : undefined,"入学年份");
-  }
+  // 以「级」为边界，避免把学年、毕业届次或报名日期当作入学年份。
+  const cohorts=Array.from(normalize(audience).matchAll(
+    /(不含|不包括|除去|除)?((?:19|20)\d{2})(?:级?[-~–—至到]((?:19|20)\d{2})级|级(及以后|及以前|及之后|及之前)?|(?=[、,和及](?:19|20)\d{2}))(除外)?/g
+  ),([,exclude,start,end,direction,except])=>{
+    const year=Number(profile.year);
+    const matches=end ? year>=Number(start)&&year<=Number(end)
+      :direction?.endsWith("后") ? year>=Number(start)
+      :direction?.endsWith("前") ? year<=Number(start)
+      :year===Number(start);
+    return {denied:!!(exclude||except),matches};
+  });
+  if(attendance) codes.push("全年级适用");
+  else if(cohorts.length){
+    const allowed=cohorts.filter(rule=>!rule.denied);
+    const included=!allowed.length || allowed.some(rule=>rule.matches);
+    const denied=cohorts.some(rule=>rule.denied && rule.matches);
+    check(profile.year ? included && !denied : undefined,"入学年份");
+  } else if(/全年级|所有年级|各年级/.test(audience))codes.push("全年级适用");
   const levels=audience.match(/本科|硕士(?:研究生)?|博士(?:研究生)?|研究生/g);
   const level=profile.level.replace(/^(本科|硕士|博士)生$/,"$1");
   if (levels) check(!level || (profile.level==="研究生" && levels.some(l=>/硕士|博士/.test(l)) && !levels.includes("研究生")) ? undefined :
