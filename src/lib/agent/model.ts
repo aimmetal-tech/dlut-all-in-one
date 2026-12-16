@@ -8,6 +8,13 @@ export type Block =
   | { type: "tool_result"; tool_use_id: string; content: string; is_error?: boolean };
 export type Message = { role: "user" | "assistant"; content: Block[] };
 export type Tool = { name: string; description: string; input_schema: Record<string, unknown> };
+export type ModelMetrics = {
+  firstTokenAt?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_creation_input_tokens?: number;
+  cache_read_input_tokens?: number;
+};
 export type Model = (args: {
   system: string;
   messages: Message[];
@@ -15,6 +22,7 @@ export type Model = (args: {
   choice?: { type: "tool"; name: string } | { type: "any" };
   signal: AbortSignal;
   onText: (text: string) => void;
+  metrics?: ModelMetrics;
 }) => Promise<Block[]>;
 
 export function modelConfig() {
@@ -73,11 +81,20 @@ function finish(blocks: Block[], reason: unknown) {
   return blocks;
 }
 
-async function readMessage(response: Response, signal: AbortSignal, onText: (text: string) => void) {
+async function readMessage(response: Response, signal: AbortSignal, onText: (text: string) => void, metrics?: ModelMetrics) {
   const blocks: Block[] = [];
+  // message_delta 是累计计数，不能与 message_start 的初值相加。
+  function usage(value: Record<string, unknown> | undefined) {
+    if (!metrics || !value) return;
+    for (const key of ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"] as const) {
+      const n = value[key];
+      if (typeof n === "number" && Number.isSafeInteger(n) && n >= 0) metrics[key] = n;
+    }
+  }
   if (response.headers.get("content-type")?.includes("application/json")) {
     const message = parse(await response.text());
     signal.throwIfAborted();
+    usage(message.usage);
     for (const raw of message.content) {
       const block = output(raw, onText);
       if (block) blocks.push(block);
@@ -90,13 +107,18 @@ async function readMessage(response: Response, signal: AbortSignal, onText: (tex
   for await (const event of events(response.body!)) {
     signal.throwIfAborted();
     if (event.type === "error") throw new Error("模型流异常");
-    if (event.type === "content_block_start") {
+    if (event.type === "message_start") {
+      usage(event.message?.usage);
+    } else if (event.type === "content_block_start") {
       if (current || event.index !== index) throw new Error("模型内容顺序无效");
       current = { block: output(event.content_block, onText), input: "" };
+      if (metrics && (current.block?.type === "tool_use" || current.block?.type === "text" && current.block.text))
+        metrics.firstTokenAt ??= Date.now();
     } else if (event.type === "content_block_delta") {
       if (!current || event.index !== index) throw new Error("模型增量顺序无效");
       const { block } = current;
       const { delta } = event;
+      if (metrics && (delta.text || delta.partial_json)) metrics.firstTokenAt ??= Date.now();
       if (delta.type === "text_delta") {
         if (block?.type !== "text" || typeof delta.text !== "string") throw new Error("模型文本增量无效");
         block.text += delta.text;
@@ -112,8 +134,9 @@ async function readMessage(response: Response, signal: AbortSignal, onText: (tex
       if (block) blocks.push(block);
       current = undefined;
       index++;
-    } else if (event.type === "message_delta" && event.delta.stop_reason) {
-      reason = event.delta.stop_reason;
+    } else if (event.type === "message_delta") {
+      usage(event.usage);
+      if (event.delta.stop_reason) reason = event.delta.stop_reason;
     } else if (event.type === "message_stop") {
       if (current) throw new Error("模型内容截断");
       return finish(blocks, reason);
@@ -129,7 +152,7 @@ export function createModel(config: NonNullable<ReturnType<typeof modelConfig>>,
   let prefix = endpoint.pathname.replace(/(?:\/v1)?\/*$/, "");
   if (!prefix && endpoint.origin === "https://api.deepseek.com") prefix = "/anthropic";
   endpoint.pathname = prefix + "/v1/messages";
-  return async ({ system, messages, tools, choice, signal, onText }) => {
+  return async ({ system, messages, tools, choice, signal, onText, metrics }) => {
     signal.throwIfAborted();
     let response;
     try {
@@ -152,6 +175,6 @@ export function createModel(config: NonNullable<ReturnType<typeof modelConfig>>,
       if(response.status===402)throw new ModelBillingError();
       throw new Error("模型服务响应异常，请稍后重试。");
     }
-    return readMessage(response, signal, onText);
+    return readMessage(response, signal, onText, metrics);
   };
 }

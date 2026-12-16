@@ -7,6 +7,7 @@ import type { AnswerEvent, ChatInput, Citation } from "./chat.ts";
 import { academicCalendar } from "./calendar.ts";
 import { buildHarness } from "./harness.ts";
 import type { Model } from "./model.ts";
+import type { ChatTrace } from "./langsmith.ts";
 import { generateRag, ragQuery } from "./rag.ts";
 import { citation, createRetrieval, excerpt, type RetrievalTrace } from "./retrieval.ts";
 import type { SemanticBackend, SearchIndex } from "./semantic.ts";
@@ -22,6 +23,7 @@ export type Assistant = {
   student?: (request: StudentRequest) => Promise<StudentData>;
   sync?: Promise<void> | (() => Promise<void> | undefined);
   trace?: (event: RetrievalTrace) => void;
+  observation?: ChatTrace;
 };
 
 export async function answerNotices(

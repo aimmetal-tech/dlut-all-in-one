@@ -23,7 +23,8 @@ try {
   try {await db.run("CREATE EXTENSION IF NOT EXISTS vector");} finally{await db.close();}
   const args=process.argv.slice(2);
   const result=spawnSync(process.execPath,["--test","--test-concurrency=4",...(args.length?args:["tests/*.test.ts"])],
-    {stdio:"inherit",env:{...process.env,TEST_DATABASE_URL:url,DATABASE_URL:"",LLM_API_KEY:"",LLM_BASE_URL:"",EMBEDDING_API_KEY:"",DLUT_QQ_TOKEN:""}});
+    {stdio:"inherit",env:{...process.env,TEST_DATABASE_URL:url,DATABASE_URL:"",LLM_API_KEY:"",LLM_BASE_URL:"",EMBEDDING_API_KEY:"",DLUT_QQ_TOKEN:"",
+      LANGSMITH_TRACING:"false",LANGSMITH_API_KEY:"",LANGSMITH_ENDPOINT:"",LANGSMITH_PROJECT:"",LANGSMITH_TRACING_SAMPLING_RATE:""}});
   if(result.error)throw result.error;
   process.exitCode=result.status??1;
 } finally {

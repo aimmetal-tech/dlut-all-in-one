@@ -19,11 +19,15 @@ const instructions = `你是大工开发区校区的校园助手。理解当前�
 type End = Extract<RetrievalTrace,{end:string}>["end"];
 
 export async function runAgent(input:ChatInput, assistant:Assistant, signal:AbortSignal, emit:(event:AnswerEvent)=>void) {
-  const {index,trace}=assistant;
+  const {index,observation}=assistant;
+  const trace=observation ? (event:RetrievalTrace)=>{
+    observation.record(event);
+    assistant.trace?.(event);
+  } : assistant.trace;
   const now=new Date();
   const calendar=academicCalendar(now);
   const harness=buildHarness(input,calendar,now);
-  const tools=createAgentTools(input,harness,assistant,signal,now);
+  const tools=createAgentTools(input,harness,{...assistant,trace},signal,now);
   const {question}=input;
   const {selected,retrieval,steps}=tools;
   const history=input.history.slice(-historyLimit).map(({question,references})=>({question,references}));
@@ -62,6 +66,7 @@ export async function runAgent(input:ChatInput, assistant:Assistant, signal:Abor
       chunks=[];
       const blocks=await assistant.model({
         system,messages,tools:forced?[]:tools.definitions,signal,onText:text=>chunks.push(text),
+        metrics:observation?.model(round),
       });
       signal.throwIfAborted();
       const calls=blocks.filter(b=>b.type==="tool_use");
@@ -88,7 +93,9 @@ export async function runAgent(input:ChatInput, assistant:Assistant, signal:Abor
         signal.throwIfAborted();
         const key=JSON.stringify([call.name,call.input]);
         const cached=stepResults.get(key);
-        if(cached?.type==="tool_result" && call.name!=="read_notice" && call.name!=="manage_follow"){
+        const reused=cached?.type==="tool_result" && call.name!=="read_notice" && call.name!=="manage_follow";
+        observation?.tool(round,call.name,reused);
+        if(reused){
           observations.push({...cached,tool_use_id:call.id});
           continue;
         }
@@ -102,10 +109,10 @@ export async function runAgent(input:ChatInput, assistant:Assistant, signal:Abor
           chunks=[];
           break;
         }
-        const observation:Block={type:"tool_result",tool_use_id:call.id,content:JSON.stringify(result.data),
+        const toolResult:Block={type:"tool_result",tool_use_id:call.id,content:JSON.stringify(result.data),
           ...(result.error?{is_error:true}:{})};
-        observations.push(observation);
-        if(!result.error)stepResults.set(key,observation);
+        observations.push(toolResult);
+        if(!result.error)stepResults.set(key,toolResult);
       }
       if(answer || retrieval.stopped)break;
       const gaps=retrieval.gaps();

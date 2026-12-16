@@ -4,6 +4,7 @@ import type { IndexedNotice, NoticeIndex } from "../notices/index.ts";
 import { type Passage } from "../notices/vectors.ts";
 import { matchesSource } from "../notices/feed.ts";
 import type { buildHarness } from "./harness.ts";
+import type { MeasureSearch } from "./langsmith.ts";
 
 
 export type SearchIndex = {
@@ -151,6 +152,7 @@ export function createHybridSearch(
   index: SearchIndex, harness: ReturnType<typeof buildHarness>,
   backend: SemanticBackend | undefined, signal: AbortSignal,
   identifierGroups?: string[][],
+  measure: MeasureSearch = async (_, work) => work(),
 ) {
   const cache = new Map<string, Promise<Encoded>>();
   const { data, weeklyExam } = harness;
@@ -161,13 +163,14 @@ export function createHybridSearch(
   const latest = /最近|最新|近期|刚发布|考试周/.test(harness.question);
   const topic = data.topic && normalize(harness.question).includes(normalize(data.topic)) ? normalize(data.topic) : undefined;
   let unavailable: string | undefined;
+  const keyword = (query: Search) => measure("bm25", () => index.search(query, signal));
   return async function search(input: Search, gaps: string[]) {
     signal.throwIfAborted();
     const filtered = articleRules ? { ...input, accepts, articleRules } : input;
     const start = performance.now();
     // 单轮检索在纯关键词模式下也要遵守原问题的编号和对象约束。
     const fallback = identifierGroups || weeklyExam ? filtered : input;
-    const skip = async (status: string) => ({ results: await index.search(fallback, signal), semantic: { status, reused: false, ms: 0 } });
+    const skip = async (status: string) => ({ results: await keyword(fallback), semantic: { status, reused: false, ms: 0 } });
     if (!backend) return skip("disabled");
     if (unavailable) return skip(unavailable);
     if (!input.terms.length) return skip("browse");
@@ -176,7 +179,7 @@ export function createHybridSearch(
     const reused = !!pending;
     if (!pending) {
       if (cache.size >= 2) return skip("budget");
-      pending = backend.encode(query, AbortSignal.any([signal, AbortSignal.timeout(3000)]));
+      pending = measure("bge-m3", () => backend.encode(query, AbortSignal.any([signal, AbortSignal.timeout(3000)])));
       cache.set(query, pending);
     }
     // 查询向量只在本轮复用。等待云端编码时先完成本地关键词检索。
@@ -184,7 +187,7 @@ export function createHybridSearch(
     // 先接住编码失败，避免 Worker 冷启动期间产生未处理的 rejection。
     const encoding = pending.then(value => ({ value }), (error: unknown) => ({ error }));
     const revision = backend.revision ? await backend.revision() : undefined;
-    let lexical = await index.search(filtered, signal);
+    let lexical = await keyword(filtered);
     const elapsed = () => Math.round((performance.now() - start) * 100) / 100;
     try {
       const encoded = await encoding;
@@ -192,19 +195,18 @@ export function createHybridSearch(
       const { digest, vector } = encoded.value;
       const beforeRank = await backend.revision?.();
       signal.throwIfAborted();
-      let semantic;
-      if (backend.rank) semantic = await backend.rank(digest, vector, filtered, signal);
-      else {
+      const semantic = await measure("semantic_search", () => {
+        if (backend.rank) return backend.rank(digest, vector, filtered, signal);
         const passages = backend.snapshot?.(digest);
-        if (passages?.length) semantic = nearest(passages, vector, filtered);
-      }
+        if (passages?.length) return nearest(passages, vector, filtered);
+      });
       signal.throwIfAborted();
       if (beforeRank !== await backend.revision?.()) throw new EmbeddingError("catalog-changed");
       if (!semantic) throw new EmbeddingError("not-ready");
       // 云端编码期间可能发生改稿或撤稿，不把旧候选与新快照合并。
-      if (revision !== await backend.revision?.()) lexical = await index.search(filtered, signal);
+      if (revision !== await backend.revision?.()) lexical = await keyword(filtered);
       if (beforeRank !== await backend.revision?.()) return skip("catalog-changed");
-      return { results: fuse(lexical, semantic, latest, input.scope, input.terms.length > 1 ? topic : undefined),
+      return { results: await measure("rrf", () => fuse(lexical, semantic, latest, input.scope, input.terms.length > 1 ? topic : undefined)),
         semantic: { status: semantic.length ? "ok" : "below-threshold", reused, ms: elapsed() } };
     } catch (error) {
       signal.throwIfAborted();
@@ -212,7 +214,7 @@ export function createHybridSearch(
       else if (error instanceof Error && error.name === "TimeoutError") unavailable = "timeout";
       else if (error instanceof Error && "code" in error && error.code === "57014") unavailable = "index-error";
       else throw error;
-      return { results: filtered === fallback && revision === await backend.revision?.() ? lexical : await index.search(fallback, signal),
+      return { results: filtered === fallback && revision === await backend.revision?.() ? lexical : await keyword(fallback),
         semantic: { status: unavailable, reused, ms: elapsed() } };
     }
   };

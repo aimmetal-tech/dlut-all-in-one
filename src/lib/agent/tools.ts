@@ -44,7 +44,7 @@ const invalid = (data:string):Observation => ({data,error:true});
 
 export function createAgentTools(input:ChatInput,harness:Harness,assistant:Assistant,signal:AbortSignal,now:Date) {
   const {index,trace}=assistant;
-  const retrieval=createRetrieval(index,harness,signal,trace,assistant.vectors,identifierGroups(harness.data));
+  const retrieval=createRetrieval(index,harness,signal,trace,assistant.vectors,identifierGroups(harness.data),assistant.observation?.measure);
   const {hits,selected,opened}=retrieval;
   const last=input.history.at(-1);
   let personal=false, previousUsed=false, publicLookup=false, managed=false, checked=false;

@@ -21,6 +21,7 @@ import { pushStore } from "./proactive/store.ts";
 import { conversationStore, ConversationStore } from "./conversation.ts";
 import { createModel, modelConfig, ModelBillingError } from "./model.ts";
 import { noticeVectors } from "./semantic.ts";
+import { observeChat, type Delivery } from "./langsmith.ts";
 
 const headers = { "Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin" };
 
@@ -132,8 +133,9 @@ export async function handleChat(req: Request, store?: SiteStore, connect: () =>
   }
   if (typeof question !== "string" || !question.trim() || question.length > questionLimit
       || typeof retry !== "boolean" || "history" in input) return error("请检查问题和对话记录。", 400);
-  const history = await db.context(userId, revision, retry);
-  if (!history) return error(conflictMessage, 409);
+  const prepared = await db.prepare(userId, revision, retry);
+  if (!prepared) return error(conflictMessage, 409);
+  const { history, firstPosition } = prepared;
   const prior=retry?await db.last(userId):undefined;
   if(retry && prior?.question!==question)return error(conflictMessage,409);
   const assistant = connect();
@@ -144,17 +146,24 @@ export async function handleChat(req: Request, store?: SiteStore, connect: () =>
   const signal = AbortSignal.any([req.signal, stop.signal, timeout]);
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
+      const observation=observeChat("web",[userId,id,firstPosition],retry);
+      let delivery: Delivery="error";
       const encoder = new TextEncoder();
       const send = (event: ChatEvent) => controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
       try {
         let answer = "";
         const emit = async (event: AnswerEvent) => {
-          if (event.type === "delta") answer += event.text;
+          if (event.type === "delta") {
+            observation?.visible();
+            answer += event.text;
+          }
           if (event.type !== "done") return send(event);
+          observation?.sources(event.sources);
           const next = await db.save(userId, revision, { question, answer, sources:event.sources, warning:event.warning,
             steps:event.steps,reusable:event.reusable }, retry);
           if (next!==null && !retry && !event.steps?.some(s=>s.tool==="manage_follow")) await recordSignal(pushStore(),userId,question,"提问");
           send(next === null ? { type: "conflict", text: conflictMessage } : { ...event, revision: next });
+          delivery=next === null ? "conflict" : "saved";
         };
         if (prior?.steps?.some(s=>s.tool==="manage_follow" && !s.failed)) {
           await emit({type:"delta",text:prior.answer});
@@ -167,15 +176,18 @@ export async function handleChat(req: Request, store?: SiteStore, connect: () =>
             if(result && connect===service)void analyzeNotices();
             return result;
           };
-          await answerForUser(userId,access.active,{question,history,channel:"web"},{...assistant,follow:retry?undefined:follow},signal,emit);
+          await answerForUser(userId,access.active,{question,history,channel:"web"},{...assistant,observation,follow:retry?undefined:follow},signal,emit);
         }
       } catch (error) {
         if (!stop.signal.aborted && !req.signal.aborted) {
-          const text = !await access.active() ? "登录状态已变化，请刷新页面。"
+          const inactive = !await access.active();
+          delivery=inactive ? "inactive" : timeout.aborted ? "timeout" : error instanceof ModelBillingError ? "billing" : "error";
+          const text = inactive ? "登录状态已变化，请刷新页面。"
             : timeout.aborted ? "回答超时，请重试。" : error instanceof ModelBillingError ? error.message : "暂时无法完成回答，请重试。";
           send({ type: "error", text });
         }
       } finally {
+        observation?.finish(stop.signal.aborted || req.signal.aborted ? "cancelled" : delivery);
         if (!stop.signal.aborted) controller.close();
       }
     },

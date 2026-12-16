@@ -21,24 +21,35 @@ export class ConversationStore {
   }
 
   private async snapshot(userId: string, limit: number | null) {
-    const rows = await this.db.all<{revision:number;content:SavedTurn|null}>(
-      `SELECT c.revision,t.content FROM conversations c LEFT JOIN turns t
+    const rows = await this.db.all<{revision:number;content:SavedTurn|null;first_position:number|null}>(
+      `SELECT c.revision,t.content,(SELECT min(position) FROM turns WHERE user_id=$1 AND conversation_id=$2) AS first_position
+        FROM conversations c LEFT JOIN turns t
         ON t.user_id=c.user_id AND t.conversation_id=c.id
         WHERE c.user_id=$1 AND c.id=$2 ORDER BY t.position DESC LIMIT $3`,userId,this.id,limit);
-    return { revision: rows[0]?.revision ?? 0, turns: rows.reverse().flatMap(r=>r.content ? [r.content] : []) };
+    const revision=rows[0]?.revision ?? 0;
+    // 重答保留位置，清空后第一轮从新的 revision + 1 开始，超过六轮后仍能定位同一会话。
+    const firstPosition=rows[0]?.first_position ?? revision+1;
+    return { revision, firstPosition, turns: rows.reverse().flatMap(r=>r.content ? [r.content] : []) };
   }
 
-  read(userId: string) { return this.snapshot(userId, null); }
+  async read(userId: string) {
+    const {revision,turns}=await this.snapshot(userId,null);
+    return {revision,turns};
+  }
 
   async last(userId: string) {
     return (await this.snapshot(userId,1)).turns.at(-1);
   }
 
   async context(userId: string, revision: number, retry: boolean): Promise<ChatInput["history"] | null> {
+    return (await this.prepare(userId,revision,retry))?.history ?? null;
+  }
+
+  async prepare(userId: string, revision: number, retry: boolean) {
     const current = await this.snapshot(userId, historyLimit + Number(retry));
     if (current.revision !== revision || (retry && !current.turns.length)) return null;
     if (retry) current.turns.pop();
-    return current.turns.map(({ question, sources, answer, reusable },i) => ({
+    const history = current.turns.map(({ question, sources, answer, reusable },i) => ({
       ...(reusable && i === current.turns.length-1 ? { publicAnswer: answer } : {}),
       question,
       references: sources.map(({ href, number, title, date, files, version }) => ({
@@ -47,6 +58,7 @@ export class ConversationStore {
         number, title, date, files: files.map(f => f.name),
       })),
     }));
+    return {history,firstPosition:current.firstPosition};
   }
 
   private write(userId: string, revision: number, change: () => Promise<boolean>) {

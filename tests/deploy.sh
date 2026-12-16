@@ -203,9 +203,23 @@ printf 'LLM_API_KEY=mock-secret\nLLM_BASE_URL=https://example.invalid\nDLUT_QQ_T
 invoke reject check
 printf 'LLM_API_KEY=mock-secret\nLLM_BASE_URL=https://example.invalid\nLLM_MODEL=deepseek-flash\nEMBEDDING_API_KEY=mock-vector-key\n' > "$fixture/agent.env"
 printf 'DLUT_QQ_TOKEN=mock-qq-token\n' >> "$fixture/agent.env"
+printf 'LANGSMITH_TRACING=true\n' >> "$fixture/agent.env"
+invoke reject check
+for key in mock-secret mock-vector-key mock-qq-token; do
+  printf 'LANGSMITH_API_KEY=%s\n' "$key" >> "$fixture/agent.env"
+  invoke reject check
+  sed -i '$d' "$fixture/agent.env"
+done
+printf 'LANGSMITH_API_KEY=mock-trace-key\nLANGSMITH_PROJECT=dlut-test\nLANGSMITH_ENDPOINT=https://api.smith.langchain.com\n' >> "$fixture/agent.env"
+for bad in LANGSMITH_TRACING_SAMPLING_RATE=1.1 LANGSMITH_TRACING_SAMPLING_RATE=invalid LANGSMITH_TRACING=false LANGSMITH_UNEXPECTED=yes; do
+  printf '%s\n' "$bad" >> "$fixture/agent.env"
+  invoke reject check
+  sed -i '$d' "$fixture/agent.env"
+done
+printf 'LANGSMITH_TRACING_SAMPLING_RATE=0.25\n' >> "$fixture/agent.env"
 invoke ok "release $second"
 grep -Fq -- " --env-file $fixture/agent.env " "$fixture/log" || fail "未传入管理员的模型配置"
-if grep -Eq 'mock-secret|mock-vector-key' "$fixture/log" "$fixture/out"; then fail "模型密钥出现在参数或日志中"; fi
+if grep -Eq 'mock-secret|mock-vector-key|mock-trace-key' "$fixture/log" "$fixture/out"; then fail "密钥出现在参数或日志中"; fi
 [[ $(<"$fixture/running") == "$second" && $(<"$fixture/names/$expected_app-previous") == "$first" ]] ||
   fail "正常发布没有保留上一版"
 

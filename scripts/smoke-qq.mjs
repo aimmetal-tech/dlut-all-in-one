@@ -13,6 +13,8 @@ import { PushStore } from "../src/lib/agent/proactive/store.ts";
 import { processEvents } from "../src/lib/agent/proactive/delivery.ts";
 import { handleQQ } from "../src/lib/agent/proactive/qq.ts";
 
+process.env.LANGSMITH_TRACING = "false";
+delete process.env.LANGSMITH_API_KEY;
 const root = resolve(process.argv[2]);
 const python = join(root, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
 const schema="smoke_"+crypto.randomUUID().replaceAll("-","");

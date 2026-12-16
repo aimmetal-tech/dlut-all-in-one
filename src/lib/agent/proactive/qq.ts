@@ -9,6 +9,7 @@ import { analyzeNotices } from "../../notices/sync.ts";
 import { recordSignal } from "./learning.ts";
 import { manageFollow } from "./follow.ts";
 import type { Assistant } from "../assistant.ts";
+import { observeChat, type Delivery } from "../langsmith.ts";
 
 export const validQQ = (v: unknown): v is string => typeof v === "string" && /^[1-9]\d{4,11}$/.test(v);
 const messageId = (v: unknown): v is string => typeof v === "string" && /^-?[1-9]\d{0,19}$/.test(v);
@@ -93,6 +94,7 @@ async function privateChat(store: PushStore, bot: string, qq: string, message: s
   if (!assistant) return respond("智能助手尚未配置。");
   const pinned=target ? references.find(r=>r.number===target) : reply && references.length===1 ? references[0] : undefined;
   if(target && !pinned)return respond("未找到该编号，请核对上一条消息。");
+  const observation=observeChat("qq",[binding.version,binding.chat_epoch]);
   const timeout=AbortSignal.any([signal,AbortSignal.timeout(90_000)]);
   const follow:Assistant["follow"]=async params=>{
     const result=await manageFollow(store,user,"qq",question,params,"qq:"+binding.version+":"+message,
@@ -103,12 +105,14 @@ async function privateChat(store: PushStore, bot: string, qq: string, message: s
   let text = "";
   const refs: Reference[] = [];
   const lines: string[] = [];
+  let failure: Delivery | undefined;
   try {
-    await answerForUser(user,active,{ question,history,pinned,channel:"qq" },{...assistant,follow},timeout,
+    await answerForUser(user,active,{ question,history,pinned,channel:"qq" },{...assistant,follow,observation},timeout,
       async event => {
         if (event.type === "delta") text += event.text;
         if (event.type === "error") text = event.text;
         if (event.type !== "done") return;
+        observation?.sources(event.sources);
         if (event.reusable)publicAnswer=text;
         if (!event.steps?.some(s=>s.tool==="manage_follow") && await active()) await recordSignal(store,user,question,"提问");
         for (const source of event.sources) {
@@ -123,7 +127,16 @@ async function privateChat(store: PushStore, bot: string, qq: string, message: s
         if (event.warning) lines.push(event.warning);
       });
   } catch (error) {
-    return respond(error instanceof ModelBillingError?error.message:"本次回答未完成，请重新提问。");
+    failure=timeout.aborted ? "timeout" : error instanceof ModelBillingError ? "billing" : "error";
+    text=error instanceof ModelBillingError?error.message:"本次回答未完成，请重新提问。";
+    publicAnswer=undefined;
   }
-  return respond([text,...lines].join("\n"),refs);
+  let delivery: Delivery="error";
+  try {
+    const reply=failure ? await respond(text) : await respond([text,...lines].join("\n"),refs);
+    delivery=reply ? failure ?? "queued" : "inactive";
+    return reply;
+  } finally {
+    observation?.finish(signal.aborted ? "cancelled" : delivery);
+  }
 }

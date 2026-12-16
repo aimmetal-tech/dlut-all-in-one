@@ -97,6 +97,18 @@ DLUT_QQ_TOKEN=<工具箱和机器人共享的独立随机密钥>
 
 前两项必填。服务使用 Anthropic Messages 协议，基础地址可以带或不带末尾的 `/v1`。`LLM_MODEL` 省略时使用 `deepseek-flash`。
 
+LangSmith 默认关闭。启用前先更新服务器上已安装的受限入口，按 [在线问答追踪](../README.md#langsmith-在线问答追踪) 确认采集范围。按需追加以下配置至 `agent.env`，不要把空白占位行写入服务器。工作区密钥须与其他密钥独立，端点按工作区区域填写 HTTPS API 域名，容器需要出站访问该域名。
+
+```dotenv
+LANGSMITH_TRACING=true
+LANGSMITH_API_KEY=<独立工作区密钥>
+LANGSMITH_PROJECT=dlut-devzone-aio-production
+LANGSMITH_ENDPOINT=https://api.smith.langchain.com
+LANGSMITH_TRACING_SAMPLING_RATE=1
+```
+
+重新发布后用一轮网页问答检查 `agent.chat`。采样率接受 0 到 1，省略时全量。停用时移除这组配置并重新发布。追踪失败只记录固定提示，不影响问答和健康检查。
+
 不用 QQ 时删除 `DLUT_QQ_TOKEN` 行。启用前管理员须更新已安装的受限入口，在同机 nl_robot 配置相同的独立随机值并启用 `dlut_assistant` 插件。机器人通过宿主机 `127.0.0.1:3000/api/internal/qq/` 访问工具箱，反向代理应拒绝对外转发该路径。
 
 机器人首次轮询 `outbox` 后，刷新「工具箱账号 → 主动助手」即可看到机器人 QQ 号。填入自己的 QQ 号并点击「绑定并开启推送」后，系统直接关联最近轮询的机器人，不校验号码归属。加机器人为好友后即可收发私聊。升级时只移除旧绑定码表，已有绑定、暂停状态、关注和对话保留。停用时先暂停推送，再禁用插件。
