@@ -72,11 +72,17 @@ export class NoticeIndex {
     return this.db.get<NoticeVersion>("SELECT id,key,hash,observed,kind,silent FROM notice_versions WHERE key=$1 ORDER BY id DESC LIMIT 1",key);
   }
 
-  versions(key?:string) {
-    return this.db.all<NoticeVersion>(`SELECT id,v.key,hash,observed,kind,silent FROM notice_versions v
-      LEFT JOIN notices n ON n.key=v.key WHERE ($1::text IS NULL OR v.key=$1)
-      AND id=(SELECT max(id) FROM notice_versions WHERE key=v.key)
-      AND (kind='withdrawn' OR n.stale=false) ORDER BY silent,id`,key??null);
+  versions(key?:string,events?:{extractor:number;lease?:string}) {
+    // 补查不读取退避中、暂停或已被他人领取的正文。实际执行前仍由队列原子领取。
+    return this.db.all<NoticeVersion>(`SELECT v.id,v.key,hash,observed,kind,silent FROM notice_versions v
+      LEFT JOIN notices n ON n.key=v.key
+      LEFT JOIN jobs j ON j.task='events' AND j.key=v.key AND j.version=v.id
+      WHERE ($1::text IS NULL OR v.key=$1) AND v.id=(SELECT max(id) FROM notice_versions WHERE key=v.key)
+      AND (kind='withdrawn' OR n.stale=false)
+      AND ($2::integer IS NULL OR (
+        NOT EXISTS (SELECT 1 FROM consumed c WHERE c.key=v.key AND c.version=v.id)
+        AND (j.id IS NULL OR j.extractor<$2 OR j.available<=$3 OR j.lease=$4)))
+      ORDER BY silent,v.id`,key??null,events?.extractor,Date.now(),events?.lease);
   }
 
   async current(key:string,version:number) {

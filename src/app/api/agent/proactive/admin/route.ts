@@ -1,6 +1,7 @@
 import { siteAccess } from "@/lib/site/http";
 import { pushStore } from "@/lib/agent/proactive/store";
 import { allRules, dashboard, setRule } from "@/lib/agent/proactive/metrics";
+import { retryExtraction } from "@/lib/notices/jobs";
 import { analyzeNotices } from "@/lib/notices/sync";
 
 async function handle(req:Request) {
@@ -20,6 +21,11 @@ async function handle(req:Request) {
     if (!body || !await access.active()) return invalid();
     if (body.action==="review" && Number.isSafeInteger(body.id) && ["准确","误判"].includes(body.review)) {
       if (!await store.db.run(`UPDATE evaluations SET review=$1 WHERE id=$2`, body.review, body.id)) return invalid();
+    } else if (body.action==="retryExtraction" && Number.isSafeInteger(body.version) && body.version>0) {
+      if (!await retryExtraction(store.db,body.version)) {
+        return Response.json({error:"任务已恢复或通知已更新，请刷新后查看。"},{status:409,headers});
+      }
+      // 每分钟的队列轮询只会领取到期任务，无需触发全量关注复核。
     } else if (body.action==="mode" && typeof body.enabled==="boolean") {
       if (!await store.transaction(async ()=>await setRule(store,body.rule,body.enabled,Date.now()))) return invalid();
       void analyzeNotices();

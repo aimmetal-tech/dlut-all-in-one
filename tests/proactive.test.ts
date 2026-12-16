@@ -10,8 +10,9 @@ import { NoticeIndex } from "../src/lib/notices/index.ts";
 import { deadlineAt, parseTime } from "../src/lib/agent/proactive/dates.ts";
 import { dispose } from "../src/lib/agent/proactive/ledger.ts";
 import { inbox } from "../src/lib/agent/proactive/inbox.ts";
-import { extractFacts } from "../src/lib/agent/proactive/facts.ts";
-import type { Model } from "../src/lib/agent/model.ts";
+import { extractFacts, extractor, FactError, locate } from "../src/lib/agent/proactive/facts.ts";
+import { ModelBillingError, ModelTruncatedError, type Model } from "../src/lib/agent/model.ts";
+import { drain, retryExtraction } from "../src/lib/notices/jobs.ts";
 import { PushStore } from "../src/lib/agent/proactive/store.ts";
 import { manageFollow } from "../src/lib/agent/proactive/follow.ts";
 import { claim, processEvents, quiet, receipt } from "../src/lib/agent/proactive/delivery.ts";
@@ -228,6 +229,162 @@ test("基线、重复抓取、更新、撤回、重新发布和正文证据",asy
   const article=(await index.read(first.key))!;
   await assert.rejects(extractFacts(article,async()=>[{type:"tool_use",name:"notice_facts",id:"1",input:{matters:[fact("伪造")]}}]),/原文/);
   assert.equal((await extractFacts(article,model))[0].evidence[0].part,"title");
+});
+
+test("事项证据只容忍空白和全半角差异，始终返回可切片的原句",async ()=>{
+  const notice={...feed(1).notices[0],key:"campus/1",title:"ＣＳＰ　报名",
+    text:"📢  请于 １２月１８日\n１７：００ 前报名。",attachments:[{id:"f",name:"安排（１）.pdf"}]};
+  const [item]=await extractFacts(notice,async()=>[{type:"tool_use",name:"notice_facts",id:"1",
+    input:{matters:[{...fact("CSP报名"),evidence:["请于12月18日 17:00前报名。"]}]}}]);
+  assert.equal(item.topic,notice.title);
+  assert.equal(item.actions[0].times[0].raw,"１２月１８日\n１７：００");
+  assert.equal(item.actions[0].times[0].at,Date.parse("2026-12-18T17:00+08:00"));
+  const quote=item.evidence[0];
+  assert.equal(quote.part,"text");
+  assert.equal(quote.text,notice.text.slice(quote.start,quote.end));
+  assert.equal(quote.text,"请于 １２月１８日\n１７：００ 前报名。");
+  assert.deepEqual(locate(notice,"安排(1).pdf"),{key:notice.key,part:"attachment/f",start:0,end:9,text:"安排（１）.pdf"});
+  assert.equal(locate({...notice,text:"CSP报名"},"CSP报名").part,"text");
+  assert.throws(()=>locate({...notice,text:"场次 １\t８日"},"18日"),/原文/);
+  for (const q of ["12月19日","下午5点","请报名","CSP报名📢","安排(2).pdf","csp报名","请于12月18日17:00前报名!"]) {
+    assert.throws(()=>locate(notice,q),/原文/);
+  }
+});
+
+test("抽取失败只返回固定分类，不带模型内容、异常或输入",async ()=>{
+  const notice={...feed(1).notices[0],key:"campus/1",text:deadline,attachments:[]};
+  const failures:[Model,string][]=[
+    [async()=>{throw new DOMException("private","TimeoutError");},"模型超时"],
+    [async()=>{throw new ModelTruncatedError();},"模型输出截断"],
+    [async()=>{throw new ModelBillingError();},"模型计费异常"],
+    [async()=>{throw new Error("private");},"模型服务异常"],
+    [async()=>[{type:"text",text:"private"}],"工具调用格式无效"],
+    [async()=>[{type:"tool_use",id:"1",name:"notice_facts",input:{matters:[null]}}],"事项字段无效"],
+    [async()=>[{type:"tool_use",id:"1",name:"notice_facts",input:{matters:[fact("private")]}}],"通知事实缺少原文依据"],
+  ];
+  for(const [bad,reason] of failures) await assert.rejects(extractFacts(notice,bad),
+    error=>error instanceof FactError && error.reason===reason && error.message===reason);
+});
+
+test("全量补查与队列共用租约和退避，三次失败暂停，管理员只可恢复指定的暂停版本",async t=>{
+  const {store,index,dir:db}=await fixture(t);
+  const key="campus/1";
+  await index.merge([feed(1)],false);
+  await index.save(key,deadline,[]);
+  const version=(await index.version(key))!.id;
+  // 没有用户时旧任务已出队，首次关注补查必须能重建任务。
+  const queue=(run:Model)=>drain(db,"events",job=>processEvents(store,index,run,Date.now(),job));
+  await queue(model);
+  assert.equal(await db.get("SELECT 1 FROM jobs WHERE task='events'"),undefined);
+  await store.rememberYear("a","2024123456");
+  const warnings:string[]=[];
+  t.mock.method(console,"warn",(...args:unknown[])=>warnings.push(args.join(" ")));
+  let calls=0;
+  const fail:Model=async ()=>{
+    calls++;
+    if (calls===1) await queue(fail);
+    if (calls===2) await processEvents(store,index,fail);
+    throw new Error("private "+deadline);
+  };
+  const scan=()=>processEvents(new PushStore(db),new NoticeIndex(db),fail);
+  const pending=()=>db.get("SELECT attempts,available,lease FROM jobs WHERE task='events'");
+  await scan();
+  assert.deepEqual(await pending(),{attempts:1,available:now+60_000,lease:null});
+  assert.equal(await retryExtraction(db,version),0);
+  t.mock.timers.tick(59_999);
+  await Promise.all([scan(),queue(fail)]);
+  assert.equal(calls,1);
+  t.mock.timers.tick(1);
+  await queue(fail);
+  assert.deepEqual(await pending(),{attempts:2,available:now+180_000,lease:null});
+  t.mock.timers.tick(119_999);
+  await scan();
+  assert.equal(calls,2);
+  t.mock.timers.tick(1);
+  await Promise.all([scan(),queue(fail),scan()]);
+  assert.deepEqual(await pending(),{attempts:3,available:null,lease:null});
+  t.mock.timers.tick(86400000);
+  await scan();
+  await queue(fail);
+  assert.equal(calls,3);
+  assert.deepEqual(warnings.map(line=>JSON.parse(line)),[now+60_000,now+180_000,null].map((retryAt,i)=>({
+    event:"notice_extraction_failed",key,version,extractor,attempt:i+1,reason:"模型服务异常",paused:i===2,retryAt,
+  })));
+  assert.deepEqual((await dashboard(store,"",30,Date.now())).paused,[{key,version,attempts:3,failure:"模型服务异常"}]);
+  assert.equal(await db.get("SELECT 1 FROM consumed"),undefined);
+  assert.equal(await db.get("SELECT 1 FROM notice_facts"),undefined);
+  assert.equal(await retryExtraction(db,version+1),0);
+  assert.equal(await retryExtraction(db,version),1);
+  assert.equal(await retryExtraction(db,version),0);
+  let success=0;
+  const retry:Model=async args=>{success++;return model(args);};
+  await Promise.all([queue(retry),processEvents(store,index,retry)]);
+  await processEvents(store,index,retry);
+  assert.equal(success,1);
+  assert.equal(await pending(),undefined);
+  assert.deepEqual(await db.get("SELECT * FROM consumed"),{key,version});
+});
+
+test("暂时过期的原文不消耗也不清空抽取次数，恢复后从上次失败继续",async t=>{
+  const {store,index,dir:db}=await fixture(t);
+  const key="campus/1";
+  await store.rememberYear("a","2024123456");
+  await index.merge([feed(1)],false);
+  await index.save(key,deadline,[]);
+  const warn=t.mock.method(console,"warn",()=>{});
+  const fail:Model=async()=>{throw new Error("private");};
+  await processEvents(store,index,fail);
+  await index.markStale(key);
+  t.mock.timers.tick(60_000);
+  await drain(db,"events",job=>processEvents(store,index,fail,Date.now(),job));
+  assert.deepEqual(await db.get("SELECT attempts,lease FROM jobs WHERE task='events'"),{attempts:1,lease:null});
+  await index.save(key,deadline,[]);
+  await processEvents(store,index,fail);
+  assert.equal(warn.mock.callCount(),1);
+  t.mock.timers.tick(300_000);
+  await processEvents(store,index,fail);
+  assert.equal(warn.mock.callCount(),2);
+  assert.deepEqual(await db.get("SELECT attempts,lease FROM jobs WHERE task='events'"),{attempts:2,lease:null});
+});
+
+test("抽取器升级和通知换版分别解除暂停，不覆盖新任务或重跑已成功版本",async t=>{
+  const {store,index,dir:db}=await fixture(t);
+  await store.rememberYear("a","2024123456");
+  await index.merge([feed(1),feed(2,"无事项")],false);
+  const key="campus/1";
+  await index.save(key,deadline,[]);
+  await index.save("campus/2","正文",[]);
+  const version=(await index.version(key))!.id;
+  const pause=(revision:number)=>db.run(`UPDATE jobs SET extractor=$1,attempts=3,available=NULL,failure='模型超时'
+    WHERE task='events' AND key=$2`,revision,key);
+  await pause(extractor-1);
+  const warn=t.mock.method(console,"warn",()=>{});
+  let calls=0;
+  await processEvents(store,index,async args=>{
+    calls++;
+    if (JSON.stringify(args.messages).includes("CSP")) {
+      return [{type:"tool_use",name:"notice_facts",id:"f",input:{matters:[fact("伪造")]}}];
+    }
+    return model(args);
+  });
+  assert.equal(calls,2);
+  assert.equal(warn.mock.callCount(),1);
+  assert.deepEqual(await db.get("SELECT attempts,extractor,failure FROM jobs WHERE task='events' AND version=$1",version),
+    {attempts:1,extractor,failure:"通知事实缺少原文依据"});
+  await pause(extractor);
+  await index.save(key,"12月19日",[]);
+  assert.equal(await retryExtraction(db,version),0);
+  await processEvents(store,index,async()=>{
+    await index.save(key,"12月20日",[]);
+    throw new Error("旧版迟到");
+  });
+  assert.equal(warn.mock.callCount(),1);
+  const current=(await index.version(key))!.id;
+  assert.deepEqual(await db.get("SELECT version,attempts,available FROM jobs WHERE task='events' AND key=$1",key),
+    {version:current,attempts:0,available:0});
+  await processEvents(store,index,async args=>{calls++;return model(args);});
+  assert.equal(calls,3);
+  assert.deepEqual(await db.get("SELECT version FROM consumed WHERE key=$1",key),{version:current});
 });
 
 test("无 QQ 时可晚关注，已读与办结独立，变更后不覆盖办结",async t=>{

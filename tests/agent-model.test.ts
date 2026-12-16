@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createModel, modelConfig, type Model } from "../src/lib/agent/model.ts";
+import { createModel, modelConfig, ModelTruncatedError, type Model } from "../src/lib/agent/model.ts";
 
 const config = { apiKey: "fake-key", baseURL: "https://test.invalid/anthropic", model: "deepseek-flash" };
 const args: Parameters<Model>[0] = {
@@ -104,6 +104,17 @@ test("拒绝截断、超出生成上限和上游错误，错误信息不回显�
   ]) {
     await assert.rejects(createModel(config, async () => res)(args), (error: Error) => !error.message.includes("sensitive"));
   }
+});
+
+test("工具参数在生成上限被截断时按结束原因分类，不当作普通 JSON 错误",async ()=>{
+  const tool={type:"tool_use",id:"call-1",name:"search",input:{}};
+  const partial={type:"content_block_delta",index:0,delta:{type:"input_json_delta",partial_json:'{"private":'}};
+  for (const response of [
+    stream({...start,content_block:tool},partial,stop,reason("max_tokens"),finish),
+    Response.json({content:[tool],stop_reason:"max_tokens"}),
+  ]) await assert.rejects(createModel(config,async()=>response)(args),ModelTruncatedError);
+  await assert.rejects(createModel(config,async()=>stream({...start,content_block:tool},partial,stop,
+    reason("tool_use"),finish))(args),/响应格式错误/);
 });
 
 test("取消后不再推送，调用方可通过回调中断本轮", async () => {

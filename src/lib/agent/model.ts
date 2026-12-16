@@ -2,6 +2,10 @@ export class ModelBillingError extends Error {
   constructor() { super("服务端内部错误"); }
 }
 
+export class ModelTruncatedError extends Error {
+  constructor() { super("模型输出未完成"); }
+}
+
 export type Block =
   | { type: "text"; text: string }
   | { type: "tool_use"; id: string; name: string; input: unknown }
@@ -48,7 +52,7 @@ async function* events(body: ReadableStream<Uint8Array>) {
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) throw new Error("缺少 message_stop");
+      if (done) throw new ModelTruncatedError();
       const frames = (pending + decoder.decode(value, { stream: true })).split(/\r?\n\r?\n/);
       pending = frames.pop()!;
       for (const frame of frames) {
@@ -77,6 +81,7 @@ function output(block: Block, onText: (text: string) => void): Block | undefined
 
 function finish(blocks: Block[], reason: unknown) {
   const expected = blocks.some(block => block.type === "tool_use") ? "tool_use" : "end_turn";
+  if (reason === "max_tokens" || reason === "model_context_window_exceeded") throw new ModelTruncatedError();
   if (!blocks.length || reason !== expected) throw new Error("模型输出未完成");
   return blocks;
 }
@@ -101,6 +106,8 @@ async function readMessage(response: Response, signal: AbortSignal, onText: (tex
     }
     return finish(blocks, message.stop_reason);
   }
+  // 工具 JSON 可能在输出达到上限时被截断；先检查后续 message_delta 的结束原因。
+  const inputs: { block: Extract<Block, {type:"tool_use"}>; input: string }[] = [];
   let index = 0;
   let current: { block?: Block; input: string } | undefined;
   let reason: unknown;
@@ -130,7 +137,7 @@ async function readMessage(response: Response, signal: AbortSignal, onText: (tex
     } else if (event.type === "content_block_stop") {
       if (!current || event.index !== index) throw new Error("模型内容不完整");
       const { block, input } = current;
-      if (block?.type === "tool_use" && input) block.input = parse(input);
+      if (block?.type === "tool_use" && input) inputs.push({block,input});
       if (block) blocks.push(block);
       current = undefined;
       index++;
@@ -138,11 +145,13 @@ async function readMessage(response: Response, signal: AbortSignal, onText: (tex
       usage(event.usage);
       if (event.delta.stop_reason) reason = event.delta.stop_reason;
     } else if (event.type === "message_stop") {
-      if (current) throw new Error("模型内容截断");
-      return finish(blocks, reason);
+      if (current) throw new ModelTruncatedError();
+      finish(blocks, reason);
+      for (const {block,input} of inputs) block.input = parse(input);
+      return blocks;
     }
   }
-  throw new Error("模型流中断");
+  throw new ModelTruncatedError();
 }
 
 export function createModel(config: NonNullable<ReturnType<typeof modelConfig>>, request = fetch): Model {

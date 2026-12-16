@@ -113,7 +113,7 @@ export function runQueues(index:NoticeIndex) {
   }
   start("archive",job=>archiveFiles(index.db,job));
   if(config) start("events",async job=>{
-    await processEvents(pushStore(),index,createModel(config),Date.now(),job.key);
+    await processEvents(pushStore(),index,createModel(config),Date.now(),job);
   });
   if(config) start("wiki",job=>compileWiki(index,job,createModel(config)));
   if(client) start("vectors",async job=>{await syncVectors(index.db,client,undefined,job.key);});

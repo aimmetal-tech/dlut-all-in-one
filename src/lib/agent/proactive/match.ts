@@ -40,9 +40,8 @@ hit 列出命中的关注条件，excluded 列出触发的不符合条件，均�
     {match:{type:"boolean"},hit:strings,excluded:strings,evidence:strings});
   if (typeof result.match!=="boolean" || !arrayOfStrings(result.hit) || !arrayOfStrings(result.excluded) ||
       !arrayOfStrings(result.evidence)) throw new Error("语义判断格式无效");
-  for (const quote of result.evidence) {
-    if (!facts.evidence.some(q=>q.text.includes(quote))) locate(notice,quote);
-  }
+  result.evidence = result.evidence.map(quote =>
+    facts.evidence.some(q=>q.text.includes(quote)) ? quote : locate(notice,quote).text);
   if (result.match && (!result.evidence.length || !result.hit.length || result.excluded.length ||
       f.include.some(s=>!result.hit.includes(s)))) throw new Error("关注缺少匹配依据");
   return result;

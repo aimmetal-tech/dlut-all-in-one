@@ -1,4 +1,5 @@
 import type { IndexedNotice, NoticeIndex } from "../../notices/index.ts";
+import type { Job as NoticeJob } from "../../notices/jobs.ts";
 import type { Reference } from "../chat.ts";
 import type { Model } from "../model.ts";
 import { beijing, day } from "./dates.ts";
@@ -173,12 +174,13 @@ async function assess(store:PushStore,index:NoticeIndex,model:Model,user:string,
   });
 }
 
-export async function processEvents(store:PushStore,index:NoticeIndex,model:Model,now=Date.now(),key?:string) {
+export async function processEvents(store:PushStore,index:NoticeIndex,model:Model,now=Date.now(),target?:string|NoticeJob) {
+  const key = typeof target==="string" ? target : target?.key;
   const {db}=store;
   const users=await db.all(`SELECT "user" FROM profiles UNION SELECT "user" FROM follows UNION SELECT "user" FROM impacts`);
   await store.transaction(async ()=>await expire(store,now));
   if (!users.length) return;
-  await updateMatters(store,index,model,now,key);
+  await updateMatters(store,index,model,now,target);
   await store.transaction(async ()=>await expire(store,now));
   const matters=(await db.all(`SELECT * FROM matters WHERE state='open' AND ($1::text IS NULL OR id IN (SELECT matter FROM matter_sources WHERE key=$1)) ORDER BY silent,observed,ends,id`,key??null)).map(matterOf);
   for (const m of matters) {

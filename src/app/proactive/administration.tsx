@@ -57,6 +57,18 @@ export default function Administration() {
           <dt className="text-secondary">{name}</dt><dd className="mt-1 text-lg font-semibold tabular-nums">{value}</dd>
         </div>)}
       </dl>
+      {report.paused.length>0 && <section className="surface divide-y divide-line px-5">
+        <h2 className="section-title py-4">已暂停的事项抽取</h2>
+        <p className="py-3 text-sm text-secondary">重试将重新排队，可能产生模型调用费用。最多显示 100 条。</p>
+        {report.paused.map(item=><div key={item.version} className="flex items-center justify-between gap-3 py-3">
+          <div>
+            <strong>{item.key} · 版本 {item.version}</strong>
+            <p className="text-secondary">{item.failure} · 已尝试 {item.attempts} 次</p>
+          </div>
+          <Button size="small" variant="outline" disabled={busy}
+            onClick={()=>void update(url,undefined,{action:"retryExtraction",version:item.version})}>重新排队</Button>
+        </div>)}
+      </section>}
       <section className="surface divide-y divide-line px-5">
         <h2 className="section-title py-4">个人影响规则</h2>
         {report.rules.map(item=><div key={item.name} className="flex items-center justify-between gap-3 py-3">

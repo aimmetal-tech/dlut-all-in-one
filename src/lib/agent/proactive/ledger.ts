@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import type { IndexedNotice, NoticeIndex, NoticeVersion } from "../../notices/index.ts";
+import { drain, enqueue, type Job } from "../../notices/jobs.ts";
 import type { Model } from "../model.ts";
 import { academicCalendar } from "../calendar.ts";
 import { beijing, parseTime } from "./dates.ts";
-import { extractFacts, extractor, schedule, type Facts } from "./facts.ts";
+import { extractFacts, extractor, FactError, schedule, type Facts } from "./facts.ts";
 import { normalize, type Match } from "./match.ts";
 import { recordSignal } from "./learning.ts";
 import type { Assessment } from "./impact.ts";
@@ -210,37 +211,52 @@ function historicalCandidate(n:IndexedNotice,from:string,today:number,terms:stri
   return false;
 }
 
-export async function updateMatters(store:PushStore,index:NoticeIndex,model:Model,now:number,key?:string) {
+async function versionFacts(index:NoticeIndex,v:NoticeVersion,n:IndexedNotice,model:Model):Promise<Facts[]> {
+  const attachment=await index.evidence(v.key,v.id);
+  if (attachment) n.text+="\n"+attachment;
+  try {
+    const saved=await index.facts(v,extractor);
+    if (saved) return JSON.parse(saved);
+    const facts=await extractFacts(n,model);
+    await index.facts(v,extractor,JSON.stringify(facts));
+    return facts;
+  } catch (error) {
+    if (error instanceof FactError) throw error;
+    throw new FactError("事项缓存异常");
+  }
+}
+
+export async function updateMatters(store:PushStore,index:NoticeIndex,model:Model,now:number,target?:string|Job) {
   const {db}=store;
   const from = academicCalendar(new Date(now)).current?.start ?? beijing(now-90*86400000);
   const terms = (await db.all(`SELECT text FROM follows WHERE status='active'`))
     .flatMap(r=>normalize(String(r.text)).match(/[a-z]+\d*|[\u4e00-\u9fa5]{2,}/g)??[]);
-  const processed = async (key:string) => await db.get(`SELECT version FROM consumed WHERE key=$1`, key);
-  for (const v of await index.versions(key)) {
-    if ((await processed(v.key))?.version===v.id) continue;
+  const claimed = typeof target==="object" ? target : undefined;
+  const key = typeof target==="string" ? target : claimed?.key;
+  for (const v of await index.versions(key,{extractor,lease:claimed?.lease})) {
+    if (claimed && claimed.version!==v.id) continue;
     const n = await index.read(v.key);
     if (n && v.silent && !historicalCandidate(n,from,now,terms)) continue;
-    let facts:Facts[]=[];
-    if (n) {
-      const attachment=await index.evidence(v.key,v.id);
-      if(attachment)n.text+="\n"+attachment;
-      const saved=await index.facts(v,extractor);
-      try {
-        facts = saved ? JSON.parse(saved) : await extractFacts(n,model);
-        if (!saved) await index.facts(v,extractor,JSON.stringify(facts));
-      } catch {
-        if(key) throw Error("事项抽取未完成");
-        console.warn("事项抽取未完成",v.key,v.id);
-        continue;
-      }
+
+    const consumed = () => db.get("SELECT 1 FROM consumed WHERE key=$1 AND version=$2",v.key,v.id);
+    const apply = async (job:Job) => {
+      // 从扫描到领取之间，另一个进程可能已完成，或者原文已经换版。
+      if (await consumed() || (n ? !await index.current(v.key,v.id) : v.kind!=="withdrawn")) return;
+      const facts = n ? await versionFacts(index,v,n,model) : [];
+      await store.transaction(async ()=>{
+        await db.run("SELECT pg_advisory_xact_lock(12092161)");
+        if (!await db.get("SELECT 1 FROM jobs WHERE id=$1 AND lease=$2 FOR UPDATE",job.id,job.lease) ||
+            await consumed() || (await index.version(v.key))?.id!==v.id || (n && !await index.current(v.key,v.id))) return;
+        await applyVersion(store,v,n,facts,now);
+        await db.run("UPDATE notice_versions SET analyzed=$1 WHERE id=$2",Date.now(),v.id);
+        await db.run(`INSERT INTO consumed VALUES($1,$2) ON CONFLICT (key) DO UPDATE SET version=excluded.version`, v.key, v.id);
+      });
+    };
+    if (claimed) await apply(claimed);
+    else {
+      // 早期无用户或不匹配的历史通知可能已出队。补查也必须先取得同一份租约。
+      await enqueue(db,"events",v.key,v.id,v.silent?0:10);
+      await drain(db,"events",apply,{key:v.key,version:v.id});
     }
-    if ((await index.version(v.key))?.id!==v.id || (n && !await index.current(v.key,v.id))) continue;
-    await store.transaction(async ()=>{
-      await db.run("SELECT pg_advisory_xact_lock(12092161)");
-      if ((await processed(v.key))?.version===v.id || (await index.version(v.key))?.id!==v.id) return;
-      await applyVersion(store,v,n,facts,now);
-      await db.run("UPDATE notice_versions SET analyzed=$1 WHERE id=$2",Date.now(),v.id);
-      await db.run(`INSERT INTO consumed VALUES($1,$2) ON CONFLICT (key) DO UPDATE SET version=excluded.version`, v.key, v.id);
-    });
   }
 }

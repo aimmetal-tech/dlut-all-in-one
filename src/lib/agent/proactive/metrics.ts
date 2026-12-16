@@ -56,6 +56,9 @@ export async function dashboard(store:PushStore,rule:string,days:number,now:numb
   return {
     rules:await Promise.all(personalRules.map(async name=>({name,enabled:await enabled(store,name)}))),
     samples:samples.slice(0,100),history:await diagnostics(store,from,rule),
+    paused:await db.all<{key:string;version:number;attempts:number;failure:string}>(
+      `SELECT key,version,attempts,failure FROM jobs WHERE task='events' AND available IS NULL
+       ORDER BY priority DESC,version DESC LIMIT 100`),
     metrics:{
       "发现至正文入库均时":delay(timing!.capture),
       "正文入库至分析均时":delay(timing!.analysis),
