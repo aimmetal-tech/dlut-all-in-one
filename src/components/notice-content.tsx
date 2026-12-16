@@ -55,8 +55,8 @@ export function NoticeAttachmentList({ article }: { article: NoticeArticle }) {
           <span className="min-w-0 flex-1 wrap-anywhere">{file.name}</span>
           <a className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-control bg-surface px-2.5 text-brand hover:border-brand"
             href={`/api/notices/${article.source}/${article.id}?file=${encodeURIComponent(file.id)}`}
-            target="_blank" rel="noopener noreferrer" title="如需验证码，请在学校页面完成验证"
-            aria-label={`下载 ${file.name}（如需验证将打开学校页面）`}>
+            target="_blank" rel="noopener noreferrer" title="自动识别验证码并下载，失败时打开学校页面"
+            aria-label={`下载 ${file.name}`}>
             <DownloadIcon size={16} aria-hidden />下载
           </a>
         </li>

@@ -77,14 +77,14 @@ test("并发归档不重复领取，拦截验证页、公开附件去重，删�
     return String(input)===url("open")?new Response("bytes"):new Response('<title>附件下载</title><input name="codeValue">',{headers:{"content-type":"text/html"}});
   },folder);
   await Promise.all([drain(db,"archive",run),drain(db,"archive",run)]);
-  assert.equal(calls,2);
+  assert.equal(calls,3);
   assert.equal((await db.get("SELECT state FROM attachments WHERE id='blocked'"))?.state,"verification");
   assert.equal((await readdir(folder)).length,1);
   const article={...notices[0],id:"1",attachments:files,body:[]};
   assert.equal(await (await archivedFile(db,article,"open",folder))!.text(),"bytes");
   await index.save("campus/2","名单见附件",files.slice(0,1));
   await drain(db,"archive",run);
-  assert.equal(calls,2);
+  assert.equal(calls,3);
   await index.merge([{source:"campus",status:"ok",notices:notices.slice(1)}],true);
   assert.equal(await archivedFile(db,article,"open",folder),undefined);
   assert.equal((await readdir(folder)).length,1);

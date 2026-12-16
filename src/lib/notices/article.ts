@@ -1,4 +1,5 @@
 import { load } from "cheerio";
+import { recognizeCaptcha } from "./captcha.ts";
 import { isSoftware, sources, type noticeRef } from "./feed.ts";
 
 type Reference = NonNullable<ReturnType<typeof noticeRef>>;
@@ -133,16 +134,90 @@ export async function fetchAttachment(file:Attachment,referer:string,request=fet
     throw new Error("附件不可用");
   }
   if (/text\/html/i.test(result.headers.get("content-type") ?? "")) {
-    const $ = load(await result.text());
-    if ($("title").text().trim() !== "附件下载" || !$('input[name="codeValue"]').length) {
-      throw new Error("附件不可用");
+    if (!isCaptchaPage(await result.text())) throw new Error("附件不可用");
+    const cookies = new Map<string, string>();
+    collectCookies(result, cookies);
+    try {
+      return await solveCaptcha(file, referer, request, cookies);
+    } catch {
+      // 图片或模型暂不可用时保留原站入口，首页和归档任务仍可人工验证后继续。
+      return manualVerification(file);
     }
-    // 验证码绑定校方浏览器会话，只使用本篇已核验的附件地址，由用户在原站完成验证。
-    return new Response(null, { status: 303, headers: {
-      Location: file.url, "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
-    } });
   }
   return result;
+}
+
+const CAPTCHA_PATH = "/system/resource/js/filedownload/createimage.jsp";
+const CAPTCHA_ATTEMPTS = 4;
+const MAX_CAPTCHA_BYTES = 64 * 1024;
+
+function isCaptchaPage(html: string) {
+  const $ = load(html);
+  return $("title").text().trim() === "附件下载" && $('input[name="codeValue"]').length > 0;
+}
+
+function collectCookies(response: Response, cookies: Map<string, string>) {
+  const values = typeof response.headers.getSetCookie === "function"
+    ? response.headers.getSetCookie()
+    : [response.headers.get("set-cookie")].filter((value): value is string => Boolean(value));
+  for (const header of values) {
+    const pair = header.split(";", 1)[0]?.trim();
+    const separator = pair?.indexOf("=") ?? -1;
+    if (!pair || separator <= 0) continue;
+    const name = pair.slice(0, separator).trim();
+    const value = pair.slice(separator + 1).trim();
+    if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name) || /[\r\n]/.test(value)) continue;
+    cookies.set(name, value);
+  }
+}
+
+function cookieHeader(cookies: Map<string, string>) {
+  return [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
+}
+
+function manualVerification(file: Attachment) {
+  return new Response(null, { status: 303, headers: {
+    Location: file.url, "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
+  } });
+}
+
+async function solveCaptcha(file: Attachment, referer: string, request: typeof fetch, cookies: Map<string, string>) {
+  for (let attempt = 0; attempt < CAPTCHA_ATTEMPTS; attempt++) {
+    const imageUrl = new URL(CAPTCHA_PATH, file.url);
+    imageUrl.searchParams.set("randnum", String(Date.now() + attempt));
+    const imageHeaders = new Headers({ Referer: referer, Accept: "image/jpeg,image/png,image/*;q=0.8" });
+    const currentCookie = cookieHeader(cookies);
+    if (currentCookie) imageHeaders.set("Cookie", currentCookie);
+    const imageResponse = await request(imageUrl.href, {
+      headers: imageHeaders, redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10_000),
+    });
+    collectCookies(imageResponse, cookies);
+    if (!imageResponse.ok || !imageResponse.body || Number(imageResponse.headers.get("content-length")) > MAX_CAPTCHA_BYTES ||
+        !/^image\/(?:jpeg|png)\b/i.test(imageResponse.headers.get("content-type") ?? "")) {
+      await imageResponse.body?.cancel();
+      throw new Error("验证码不可用");
+    }
+    const image = new Uint8Array(await imageResponse.arrayBuffer());
+    if (!image.byteLength || image.byteLength > MAX_CAPTCHA_BYTES) throw new Error("验证码不可用");
+
+    const submitUrl = new URL(file.url);
+    submitUrl.searchParams.set("codeValue", await recognizeCaptcha(image));
+    const submitHeaders = new Headers({ Referer: referer });
+    const submitCookie = cookieHeader(cookies);
+    if (submitCookie) submitHeaders.set("Cookie", submitCookie);
+    const submitted = await request(submitUrl.href, {
+      headers: submitHeaders, redirect: "error", cache: "no-store", signal: AbortSignal.timeout(60_000),
+    });
+    collectCookies(submitted, cookies);
+    if (!submitted.ok || !submitted.body) {
+      await submitted.body?.cancel();
+      throw new Error("附件不可用");
+    }
+    if (!/text\/html/i.test(submitted.headers.get("content-type") ?? "")) return submitted;
+    if (!isCaptchaPage(await submitted.text())) throw new Error("附件不可用");
+    // 验证码错误时校方复用当前会话并刷新题目；继续取新图重试，不把 HTML 当文件返回。
+  }
+  return manualVerification(file);
 }
 
 export function attachmentResponse(name:string,body:ReadableStream<Uint8Array>) {

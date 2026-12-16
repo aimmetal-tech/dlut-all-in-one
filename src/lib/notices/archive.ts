@@ -106,7 +106,7 @@ export async function archiveFiles(db:Database,job:Job,request=fetch,folder=root
         await sleep(500);
         saved=await storeOriginal(file,folder,request);
       }
-      if(!saved) { state="verification"; reason="需在学校原站完成验证"; }
+      if(!saved) { state="verification"; reason="自动验证未通过，需在学校原站完成验证"; }
     } catch {
       failed=job.attempts<3;
       state=failed?"retry":"failed"; reason="原站下载失败";
