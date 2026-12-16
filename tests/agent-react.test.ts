@@ -69,7 +69,11 @@ test("三种口语浏览由模型选择列表，日期稳定、10 条可点，�
     assert.equal(events.filter(e=>e.type==="step").length,1);
     assert.equal(done.reusable,true);
   }
-  const one=await run("指定范围",{index,model:script([call("list_notices",{source:"campus",limit:1,to:"2026-12-04"})])});
+  const broad=await run("这几天发了什么",{index,model:script([call("list_notices",{
+    limit:5,from:"2026-12-11",to:"2026-12-12",
+  })])});
+  assert.equal(broad.done.sources.length,10,"不能擅自把模糊时间收窄成两天或限制成五条");
+  const one=await run("截至12月4日的最新一条校区通知",{index,model:script([call("list_notices",{source:"campus",limit:1,to:"2026-12-04"})])});
   assert.deepEqual(one.done.sources.map(s=>s.href),["/notices/campus/4"]);
 });
 
@@ -81,7 +85,7 @@ test("问候与澄清不检查通知库，错误参数只作为观察，模型�
   const clarify=await run("就刚才那个",{index,model:script("你想了解哪一条？")});
   assert.match(clarify.text,/哪一条/);
   const db=await fixture(t);
-  const corrected=await run("最新消息",{index:db.index,model:script([call("list_notices",{source:"private"})],
+  const corrected=await run("最新两条消息",{index:db.index,model:script([call("list_notices",{source:"private"})],
     [call("list_notices",{limit:2})])});
   assert.equal(corrected.done.steps?.[0].failed,true);
   assert.equal(corrected.done.sources.length,2);
@@ -115,7 +119,7 @@ test("规则、搜索、读文和个人工具在同一循环内组合，私有�
 test("网页只在显式改写时读取上次公开回答，旧版本和个人回复不可再用",async t=>{
   const {index,db}=await fixture(t);
   const store=new ConversationStore(db);
-  const first=await run("最新消息",{index,model:script([call("list_notices",{limit:1})])});
+  const first=await run("最新一条消息",{index,model:script([call("list_notices",{limit:1})])});
   const answer="公开回答测试片段 [1]";
   await store.save("u",0,{question:"最新消息",answer,sources:first.done.sources,steps:first.done.steps,reusable:true},false);
   const history=(await store.context("u",1,false))!;

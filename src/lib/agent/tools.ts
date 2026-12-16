@@ -21,7 +21,7 @@ function tool(name:AgentTool, description:string, properties:Record<string,unkno
   return {name,description,input_schema:{type:"object",additionalProperties:false,properties,required}};
 }
 
-const list = tool("list_notices","浏览任意来源或指定栏目的最新公告、消息、文件。无明确主题的近况问题首选。纯列表用 display，按日期直接返回标题、来源与链接。需要归纳、筛选、比较或执行后续操作时用 inspect 再读原文。日期仅限制发布日期。",{
+const list = tool("list_notices","浏览任意来源或指定栏目的最新公告、消息、文件。无明确主题的近况问题首选。纯列表用 display，按日期直接返回标题、来源与链接。需要归纳、筛选、比较或执行后续操作时用 inspect 再读原文。用户未指定具体日期和条数时省略 from、to、limit。",{
   ...dates,source:{type:"string",enum:[...sourceIds,"software"]},
   limit:{type:"integer",minimum:1,maximum:10,description:"默认 10 条"},
   purpose:{type:"string",enum:["display","inspect"]},
@@ -139,7 +139,13 @@ export function createAgentTools(input:ChatInput,harness:Harness,assistant:Assis
     if(name===list.name) {
       if((source!==undefined && !isSourceFilter(source)) || typeof limit!=="number" || !Number.isInteger(limit)
         || limit<1 || limit>10 || (purpose!=="display" && purpose!=="inspect"))return invalid("请检查栏目、列表用途和条数。");
-      const latest=await index.list!({source,from,to,limit});
+      // 工具由模型选择。直接展示时只接受用户实际限定的日期和条数。
+      const question=input.question.normalize("NFKC").replace(/\s/g,"");
+      const count=question.match(/(\d+|[一二两三四五六七八九十])(?:条|篇|则|份|个(?!月|学期|小时|星期|礼拜))/)?.[1];
+      const requested=count && (Number(count) || "一二三四五六七八九十".indexOf(count.replace("两","二"))+1);
+      const bounded=purpose==="inspect" || /[0-9一二两三四五六七八九十]个?(?:天|日|号|周|月|年|小时|星期|礼拜)|\d{1,2}[-./]\d{1,2}|(?:今|昨|前)天|(?:本|这|上)个?(?:周|月|学期)|周[一二三四五六日天]|今年|去年/.test(question);
+      const latest=await index.list!({source,from:bounded?from:undefined,to:bounded?to:undefined,
+        limit:purpose==="inspect"?limit:Math.min(requested||10,10)});
       for(const item of latest)hits.set(item.key,{...item,snippet:"",matchedTerms:[],bm25:null,matchType:"latest",ranks:{}});
       const data=latest.map(({key,title,source,date})=>({key,title,source:sourceLabel(source),date}));
       if(!only || purpose==="inspect" || selected.size || personal)return {data,count:data.length};
