@@ -13,7 +13,7 @@
 
 在仓库根目录操作。首次安装时复制 `.env.example` 为 `.env.local`，将两处 `CHANGE_ME` 替换为同一个随机十六进制口令。模型配置可留空。
 
-**已有实例升级**时保留原配置、数据库和文件卷。停止旧服务，备份数据库、学校会话和附件后再运行下列命令。`pnpm db:migrate` 会检查 `schema_migrations` 中的版本 1–5 和实际表结构，补齐缺失版本并登记 Alembic 基线 `legacy_5`。已有账号请跳过签发首码。
+**已有实例升级**时保留原配置、数据库和文件卷。停止旧服务，备份数据库、学校会话和附件后再运行下列命令。`pnpm db:migrate` 会检查 `schema_migrations` 中的版本 1–5 和实际表结构，补齐缺失版本并登记 Alembic 基线 `legacy_5`。已有账号请跳过签发首码。生产环境仍为 SQLite 单容器时，先按[旧库升级说明](docs/DEPLOYMENT.md#从-sqlite-单容器发布到-postgresql)准备，单独运行 `pnpm db:migrate` 只处理 PostgreSQL。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -47,6 +47,7 @@ FastAPI 和 Worker 仍各自用 Node.js 24 子进程运行校方连接、通知�
 | `EMBEDDING_API_KEY` | 硅基流动的独立密钥，用于 BGE-M3 语义检索。未配置时仍可使用关键词检索 |
 | `DLUT_QQ_TOKEN` | 与同机 nl_robot 共享的独立随机密钥，用于 QQ 私聊和主动通知。需配置对话模型并启用机器人插件 `dlut_assistant` |
 | `COZELOOP_TRACING`、`COZELOOP_WORKSPACE_ID`、`COZELOOP_API_TOKEN` | [在线问答追踪](#cozeloop-在线问答追踪)默认关闭。开启需设为 `true` 并填写数字空间 ID 和独立访问令牌 |
+| `COZELOOP_PROJECT`、`COZELOOP_ENVIRONMENT` | 追踪的项目和环境标签，默认项目 `dlut-devzone-aio`，环境取 `NODE_ENV`，缺省为 `development`，生产镜像为 `production` |
 | `COZELOOP_API_BASE_URL` | 默认使用扣子罗盘 API 根地址 `https://api.coze.cn` |
 | `COZELOOP_TRACING_SAMPLING_RATE` | 按整次问答抽样，默认 `1` 全量，`0.1` 约为 10%，`0` 不采集 |
 
@@ -69,6 +70,10 @@ FastAPI 和 Worker 仍各自用 Node.js 24 子进程运行校方连接、通知�
 1. 按 [CozeLoop 授权说明](https://loop.coze.cn/open/docs/cozeloop/authentication-for-sdk) 获取目标空间 ID 和具有 Trace 上报权限的个人访问令牌（PAT）。单独签发令牌，不要复用模型、向量或 QQ 密钥。
 2. 在本机 `.env.local` 填写 `COZELOOP_WORKSPACE_ID`、`COZELOOP_API_TOKEN`（只填令牌，不加 `Bearer`），设置 `COZELOOP_TRACING=true` 并重启服务。
 3. 默认全量采样。在同一网页会话提问后追问一次，在目标空间的 [Trace 列表](https://loop.coze.cn/open/docs/cozeloop/trace_integrate) 中查看两条 `agent.chat`。两轮的 `trace_id` 不同，`thread_id` 相同。
+
+同一工作空间可按项目和环境筛选。服务端给每个 Span 设置 `service_name` 和 `tags_string.project` 为项目名，`tags_string.environment` 为环境名。保留 `channel=web` 或 `channel=qq`。项目和环境名以英文字母或数字开头，只使用英文字母、数字、点、下划线和连字符，最长 64 位。请勿填入凭据或个人资料。
+
+在 Trace 列表用字符串字段 `project` 等于 `dlut-devzone-aio` 且 `environment` 等于 `production` 筛选生产数据，开发环境改选 `development`。其他项目需要按同样的字段名上报。标签用于检索，同一空间的访问权限保持不变。会话摘要包含项目、环境和渠道，切换后新 Trace 使用新分组，历史记录不补写。
 
 服务端在问答结束后异步调用 `POST /v1/loop/traces/ingest`。上报失败不重试，不影响问答。自建服务请将 `COZELOOP_API_BASE_URL` 设为 HTTPS 根地址，不附加接口路径。本机调试也可使用 `http://127.0.0.1:8888`。
 

@@ -94,12 +94,26 @@ export class NoticeIndex {
     return (await this.db.get("SELECT facts FROM notice_facts WHERE key=$1 AND hash=$2 AND extractor=$3",v.key,v.hash+":"+v.id,extractor))?.facts as string|undefined;
   }
 
+  // The SQLite catalog stored file names and ids only. A fresh original may supply
+  // a missing download URL without changing the document version or an existing job.
+  private async rememberFiles(key:string,version:number,files:{id:string;name:string;url?:string}[],priority:number) {
+    let added = false;
+    for (const file of files) {
+      if (file.url && await this.db.run(`INSERT INTO attachments(key,version,id,name,url) VALUES($1,$2,$3,$4,$5)
+        ON CONFLICT(key,version,id) DO NOTHING`,key,version,file.id,file.name,file.url)) added = true;
+    }
+    if (added) await enqueue(this.db,"archive",key,version,priority);
+  }
+
   private async record(key:string,removed=false,files:{id:string;name:string;url?:string}[]=[]) {
     const article=(await this.read(key))!;
     const {version:previousId,...snapshot}=article;
     const previous=await this.version(key);
     const hash=createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
-    if(!removed && previous?.kind!=="withdrawn" && previous?.hash===hash) return;
+    if(!removed && previous?.kind!=="withdrawn" && previous?.hash===hash) {
+      await this.rememberFiles(key,previous.id,files,previous.silent?0:10);
+      return;
+    }
     const kind=removed?"withdrawn":previous && previous.kind!=="withdrawn"?"changed":"new";
     const row=await this.db.get(`INSERT INTO notice_versions(key,hash,observed,kind,silent,snapshot,listed)
       SELECT key,$2,$3,$4,CASE WHEN live OR $5 THEN 0 ELSE 1 END,$6,coalesce(listed,$3) FROM notices WHERE key=$1 RETURNING id,silent`,
@@ -113,11 +127,7 @@ export class NoticeIndex {
     const content=[snapshot.title,snapshot.text,...snapshot.attachments.map(f=>f.name)].join("\n");
     await this.db.run("UPDATE notices SET version=$1,live=false,terms=$2,size=$3,listed=NULL WHERE key=$4",
       version,termsFor(content),content.length,key);
-    for (const file of files) {
-      if(!file.url) continue;
-      await this.db.run("INSERT INTO attachments(key,version,id,name,url) VALUES($1,$2,$3,$4,$5)",key,version,file.id,file.name,file.url);
-    }
-    if(files.some(f=>f.url)) await enqueue(this.db,'archive',key,version,row!.silent?0:10);
+    await this.rememberFiles(key,version,files,row!.silent?0:10);
     await writePassages(this.db,key,version,"body",chunks(snapshot).map(c=>({body:c.text,location:"正文",hash:c.hash})));
     await enqueue(this.db,"vectors",key,version,row!.silent?0:10);
     if(!key.startsWith("wechat/")) await enqueue(this.db,"wiki",key,version,row!.silent?0:10);

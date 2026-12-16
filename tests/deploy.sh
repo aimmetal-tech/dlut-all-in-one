@@ -73,7 +73,14 @@ docker() {
       esac
       ;;
     exec) [[ $2 == "$app-worker" && -e "$names/$app-worker" ]] ;;
-    run) [[ " $* " == *" python -m app.cli migrate "* && -z ${reject_migration:-} ]] ;;
+    run)
+      if [[ $last == runtime/import-sqlite.mjs ]]; then
+        [[ ! -e $running && " $* " == *"src=$app-data,dst=/legacy,readonly "* &&
+           " $* " == *"src=$app-pre-pg-"* && " $* " != *" --env-file $agent_env "* && -z ${reject_import:-} ]]
+      else
+        [[ " $* " == *" python -m app.cli migrate "* && -z ${reject_migration:-} ]]
+      fi
+      ;;
     create)
       [[ " $* " == *" --network ${app}_default "* && " $* " == *" --cap-drop=ALL "* &&
          " $* " == *" --security-opt=no-new-privileges "* ]] || return 1
@@ -240,14 +247,17 @@ for key in mock-secret mock-vector-key mock-qq-token; do
 done
 printf 'COZELOOP_API_TOKEN=mock-trace-key\n' >> "$fixture/agent.env"
 invoke ok check
-for bad in COZELOOP_TRACING_SAMPLING_RATE=1.1 COZELOOP_TRACING_SAMPLING_RATE=invalid COZELOOP_TRACING=false \
+for bad in COZELOOP_PROJECT=bad/label COZELOOP_PROJECT=mock-secret COZELOOP_ENVIRONMENT=mock-trace-key \
+  COZELOOP_PROJECT=mock-qq-token COZELOOP_ENVIRONMENT=mock-vector-key COZELOOP_ENVIRONMENT=.hidden \
+  COZELOOP_TRACING_SAMPLING_RATE=1.1 COZELOOP_TRACING_SAMPLING_RATE=invalid COZELOOP_TRACING=false \
   COZELOOP_API_BASE_URL=http://api.coze.cn COZELOOP_API_BASE_URL=https://api.coze.cn/v1 COZELOOP_UNEXPECTED=yes; do
   printf '%s\n' "$bad" >> "$fixture/agent.env"
   invoke reject check
   sed -i '$d' "$fixture/agent.env"
 done
-printf 'COZELOOP_API_BASE_URL=https://api.coze.cn\nCOZELOOP_TRACING_SAMPLING_RATE=0.25\n' >> "$fixture/agent.env"
+printf 'COZELOOP_PROJECT=dlut-devzone-aio\nCOZELOOP_ENVIRONMENT=production\nCOZELOOP_API_BASE_URL=https://api.coze.cn\nCOZELOOP_TRACING_SAMPLING_RATE=0.25\n' >> "$fixture/agent.env"
 invoke ok "release $second"
+if grep -Fq 'runtime/import-sqlite.mjs' "$fixture/log"; then fail "多容器升级触发了历史导入"; fi
 grep -Fq -- " --env-file $fixture/agent.env " "$fixture/log" || fail "未传入管理员的模型配置"
 if grep -Eq 'mock-secret|mock-vector-key|mock-trace-key' "$fixture/log" "$fixture/out"; then fail "密钥出现在参数或日志中"; fi
 [[ $(<"$fixture/running") == "$second" && $(<"$fixture/names/$expected_app-previous") == "$first" ]] ||
@@ -271,4 +281,7 @@ done
 invoke reject "release $third" "$third"
 [[ $(<"$fixture/running") == "$second" ]] || fail "未能恢复单容器版本"
 grep -Fq "已恢复上一版本" "$fixture/out" || fail "回退至单容器时误判健康状态"
+grep -Fq 'runtime/import-sqlite.mjs' "$fixture/log" || fail "单容器升级未检查旧库"
+reject_import=1 invoke reject "release $third"
+[[ $(<"$fixture/running") == "$second" ]] || fail "导入失败后未恢复单容器版本"
 echo '部署模拟测试通过'

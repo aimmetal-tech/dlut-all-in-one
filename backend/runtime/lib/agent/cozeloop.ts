@@ -24,13 +24,20 @@ type Span = {
   output: Record<string, unknown>;
 };
 
+const label = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
 function traceConfig() {
   if (process.env.COZELOOP_TRACING !== "true") return;
   const token = process.env.COZELOOP_API_TOKEN?.trim();
   const workspace = process.env.COZELOOP_WORKSPACE_ID?.trim();
+  const project = process.env.COZELOOP_PROJECT || "dlut-devzone-aio";
+  const environment = process.env.COZELOOP_ENVIRONMENT || process.env.NODE_ENV || "development";
+  const credentials = [process.env.LLM_API_KEY, process.env.EMBEDDING_API_KEY, process.env.DLUT_QQ_TOKEN]
+    .map(value => value?.trim());
   const rate = process.env.COZELOOP_TRACING_SAMPLING_RATE?.trim() || "1";
   const base = URL.parse(process.env.COZELOOP_API_BASE_URL?.trim() || "https://api.coze.cn");
-  if (!token || [process.env.LLM_API_KEY, process.env.EMBEDDING_API_KEY, process.env.DLUT_QQ_TOKEN].some(k => k?.trim() === token)
+  if (!token || credentials.includes(token)
+    || [project, environment].some(value => !label.test(value) || value === token || credentials.includes(value))
     || !workspace || !/^[1-9]\d{0,18}$/.test(workspace) || !/^(0(\.\d+)?|1(\.0+)?)$/.test(rate)
     || !base || base.username || base.password || base.search || base.hash || base.pathname !== "/"
     || !(base.protocol === "https:" || base.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(base.hostname))) {
@@ -39,16 +46,16 @@ function traceConfig() {
   }
   const probability = Number(rate);
   if (!probability || probability < 1 && Math.random() >= probability) return;
-  return { token, workspace, endpoint: new URL("/v1/loop/traces/ingest", base) };
+  return { token, workspace, project, environment, endpoint: new URL("/v1/loop/traces/ingest", base) };
 }
 
 // 直接提交 CozeLoop 的结构化 span，不自动采集模型消息、工具入参或异常。每批上限 100 条。
-async function upload({ token, workspace, endpoint }: NonNullable<ReturnType<typeof traceConfig>>, spans: Span[]) {
+async function upload({ token, workspace, project, endpoint }: NonNullable<ReturnType<typeof traceConfig>>, spans: Span[]) {
   const signal = AbortSignal.timeout(3000);
   const batchSize = 100;
   for (let i = 0; i < spans.length; i += batchSize) {
     const batch = spans.slice(i, i + batchSize).map(span => ({
-      ...span, workspace_id: workspace, service_name: "dlut-devzone-aio", method: "",
+      ...span, workspace_id: workspace, service_name: project, method: "",
       input: "{}", output: JSON.stringify(span.output), latency_first_resp: span.tags_long.latency_first_resp,
     }));
     const response = await fetch(endpoint, {
@@ -97,14 +104,16 @@ function recordUsage(span: Span, metrics: ModelMetrics) {
 export function observeChat(channel: "web" | "qq", identity: (string | number)[], retry = false) {
   const config = traceConfig();
   if (!config) return;
-  const thread = createHash("sha256").update(JSON.stringify([channel, ...identity])).digest("hex");
+  // Capture labels once per trace, including every child span and batch.
+  const { project, environment } = config;
+  const thread = createHash("sha256").update(JSON.stringify([project, environment, channel, ...identity])).digest("hex");
   const traceId = randomBytes(16).toString("hex");
   const spans: Span[] = [];
   function start(name: string, type: Span["span_type"], parent?: Span) {
     const span: Span = {
       trace_id: traceId, span_id: randomBytes(8).toString("hex"), parent_id: parent?.span_id ?? "0",
       span_name: name, span_type: type, started_at_micros: micros(), duration_micros: 0, status_code: 0,
-      tags_string: { thread_id: thread, channel, environment: process.env.NODE_ENV || "development" },
+      tags_string: { thread_id: thread, project, environment, channel },
       tags_long: {}, tags_bool: {}, output: {},
     };
     spans.push(span);

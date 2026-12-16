@@ -22,6 +22,7 @@ const simple: Model = async () => [{ type: "text", text: "回答隐私样本" }]
 // 按实际 HTTP 协议断言，不复用应用的内部 span 类型。
 type Span = {
   workspace_id: string;
+  service_name: string;
   trace_id: string;
   span_id: string;
   parent_id: string;
@@ -67,6 +68,9 @@ async function receiver(t: TestContext, status = 200, code = 0) {
     COZELOOP_API_TOKEN: "fake-trace-key", COZELOOP_API_BASE_URL: "http://127.0.0.1:" + address.port,
     COZELOOP_WORKSPACE_ID: workspace, LLM_API_KEY: config.apiKey, LLM_MODEL: config.model, LLM_BASE_URL: config.baseURL,
     DLUT_QQ_TOKEN: "fake-robot-key", EMBEDDING_API_KEY: "fake-vector-key" });
+  delete process.env.COZELOOP_PROJECT;
+  delete process.env.COZELOOP_ENVIRONMENT;
+  delete process.env.NODE_ENV;
   return {
     batches,
     async received(n: number) {
@@ -130,6 +134,9 @@ test("CozeLoop 批量上报模型、并行检索、复用与工具，只发送�
   assert.equal(new Set(spans.map(s => s.span_id)).size, spans.length);
   for (const span of spans) {
     assert.equal(span.workspace_id, workspace);
+    assert.equal(span.service_name, "dlut-devzone-aio");
+    assert.equal(span.tags_string.project, "dlut-devzone-aio");
+    assert.equal(span.tags_string.environment, "development");
     assert.equal(span.tags_string.thread_id, thread);
     assert.equal(span.trace_id, root.trace_id);
     assert.match(span.span_id, /^[0-9a-f]{16}$/);
@@ -235,6 +242,8 @@ test("QQ 只记录回复入队，/clear 后分组变化，未知工具和异常�
   const first = (await received(1))[0];
   assert.equal(output(first).delivery, "queued");
   assert.equal(first.tags_string.channel, "qq");
+  assert.equal(first.tags_string.project, "dlut-devzone-aio");
+  assert.equal(first.tags_string.environment, "development");
   assert.equal(first.tags_long.first_visible_ms, undefined);
   await send("2","再问");
   assert.equal((await received(2))[0].tags_string.thread_id, first.tags_string.thread_id);
@@ -251,6 +260,37 @@ test("QQ 只记录回复入队，/clear 后分组变化，未知工具和异常�
   assert.equal(output(errors[0]).delivery, "error");
   assert.doesNotMatch(JSON.stringify(batches), /隐私样本|57123456789|65876543210|fake-robot-key/);
   assert.ok(!JSON.stringify(batches).includes(binding.version));
+});
+
+test("同一空间按项目、环境和渠道区分整轮 Span 与会话，显式环境优先", async t => {
+  const { received } = await receiver(t);
+  process.env.NODE_ENV = "production";
+  const send = async (n: number, project: string, environment: string, channel: "web"|"qq" = "web") => {
+    const trace = observeChat(channel, ["same-id"])!;
+    process.env.COZELOOP_PROJECT = "changed-after-start";
+    trace.tool(1,"search_notices",false);
+    trace.finish("saved");
+    const spans = await received(n);
+    assert.ok(spans.length > 1);
+    for (const span of spans) {
+      assert.equal(span.service_name, project);
+      assert.equal(span.tags_string.project, project);
+      assert.equal(span.tags_string.environment, environment);
+      assert.equal(span.tags_string.channel, channel);
+      assert.equal(span.tags_string.thread_id, spans[0].tags_string.thread_id);
+      assert.equal(span.workspace_id, workspace);
+    }
+    process.env.COZELOOP_PROJECT = project;
+    return spans[0].tags_string.thread_id;
+  };
+  const prod = await send(1,"dlut-devzone-aio","production");
+  assert.equal(await send(2,"dlut-devzone-aio","production"), prod);
+  process.env.COZELOOP_ENVIRONMENT = "staging";
+  const staging = await send(3,"dlut-devzone-aio","staging");
+  process.env.COZELOOP_PROJECT = "second.project";
+  const other = await send(4,"second.project","staging");
+  const qq = await send(5,"second.project","staging","qq");
+  assert.equal(new Set([prod,staging,other,qq]).size, 4);
 });
 
 test("关闭、未采样、无效配置和离线评测都不投递", async t => {
@@ -270,6 +310,8 @@ test("关闭、未采样、无效配置和离线评测都不投递", async t => 
   random.mock.restore();
   process.env.COZELOOP_TRACING_SAMPLING_RATE = "1";
   for (const [key, invalid] of Object.entries({
+    COZELOOP_PROJECT: ["bad/name", "a".repeat(65), config.apiKey, "fake-vector-key"],
+    COZELOOP_ENVIRONMENT: ["dev\n", "local test", "fake-trace-key", "fake-robot-key"],
     COZELOOP_API_TOKEN: ["", config.apiKey, "fake-vector-key", "fake-robot-key"],
     COZELOOP_WORKSPACE_ID: ["", "0", "test-chat"],
     COZELOOP_TRACING_SAMPLING_RATE: ["1.1", "invalid"],
@@ -280,7 +322,8 @@ test("关闭、未采样、无效配置和离线评测都不投递", async t => 
       process.env[key] = value;
       assert.equal(observeChat("web", ["u"]), undefined);
     }
-    process.env[key] = saved;
+    if (saved === undefined) delete process.env[key];
+    else process.env[key] = saved;
   }
   assert.doesNotMatch(JSON.stringify(warn.mock.calls.map(c=>c.arguments)), /fake-|secret/);
   await answerNotices({question:"离线",history:[]},{index,model:simple},new AbortController().signal,()=>{});

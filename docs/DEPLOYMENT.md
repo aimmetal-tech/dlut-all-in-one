@@ -81,6 +81,17 @@ ssh -T -o StrictHostKeyChecking=yes -i <部署私钥路径> -p <SSH端口> deplo
 
 第一条应仅输出 `linux/amd64` 或 `linux/arm64`，第二条必须失败。首次运行前确认 `127.0.0.1:3000` 可用。若存在同名但无项目标签的容器，先由管理员处理冲突。
 
+### 从 SQLite 单容器发布到 PostgreSQL
+
+已有 SQLite 实例时，先备份旧卷并启动独立的空 PostgreSQL。保留名为 `dlut-devzone-aio` 的旧容器供受限发布脚本识别。不要在新库提前注册账号或生成首码。首次切换时需短暂停服，旧容器停止后才复制数据。
+
+1. 发布脚本在一次性容器内完成 Alembic 迁移。仅单容器升级才只读挂载旧数据卷，在本机新建 `dlut-devzone-aio-pre-pg-*` 快照卷。快照含私有数据，按生产备份管理。
+2. [导入脚本](../backend/runtime/import-sqlite.mjs)检查五个 SQLite 库，将账号、邀请码、有效登录摘要、对话、偏好、关注和 QQ 数据写入 PostgreSQL。旧对话归入 `default`。保留学校会话卷，原课表快照、旧绑定码和待确认操作不导入，课表同步需要重新授权。
+3. 通知以静默版本写入，匹配当前模型、内容摘要和位置的向量可复用。旧附件只保存编号和名称，后续从每篇最新原文补齐下载链接。导入不调用模型。上线后 Worker 依配置进行正常的规则、事项、附件和向量处理。
+4. 发现待处理的旧队列、非空目标库或导入错误时停止切换。导入事务失败会回滚，部署脚本尝试恢复旧服务。若导入已提交而后续探活失败，应先核对数据库与回退期间的写入，再安排重试，禁止直接覆盖已有记录。
+
+首次发布后核对迁移汇总、应用健康、登录页及 Worker。保留旧容器和备份至验收完成，不要把备份复制到开发机或提交到仓库。
+
 ### 通知问答模型（可选）
 
 管理员在服务器上单独配置模型。模型密钥只保存在服务器，不写入仓库、Actions Secrets、镜像或发布包。
@@ -103,13 +114,15 @@ CozeLoop（扣子罗盘）默认关闭。`agent.env` 只接受本节列出的字
 
 ```dotenv
 COZELOOP_TRACING=true
+COZELOOP_PROJECT=dlut-devzone-aio
+COZELOOP_ENVIRONMENT=production
 COZELOOP_WORKSPACE_ID=<数字空间ID>
 COZELOOP_API_TOKEN=<独立个人访问令牌>
 COZELOOP_API_BASE_URL=https://api.coze.cn
 COZELOOP_TRACING_SAMPLING_RATE=1
 ```
 
-重新发布后用一轮网页问答检查目标空间的 `agent.chat`。采样率接受 0 到 1，省略时全量。停用时移除这组配置并重新发布。追踪失败只记录固定提示，不影响问答和健康检查。
+项目和环境标签均可省略，生产镜像默认上报 `dlut-devzone-aio` 和 `production`。同一镜像部署到预发布环境时应显式填写 `COZELOOP_ENVIRONMENT=staging`。重新发布后用一轮网页问答检查目标空间的 `agent.chat` 和子 Span，按 `project`、`environment` 筛选。采样率接受 0 到 1，省略时全量。停用时移除这组配置并重新发布。追踪失败只记录固定提示，不影响问答和健康检查。
 
 不用 QQ 时删除 `DLUT_QQ_TOKEN` 行。启用时，在同机 nl_robot 配置相同的独立随机值并启用 `dlut_assistant` 插件。机器人通过宿主机 `127.0.0.1:3000/api/internal/qq/` 访问工具箱，反向代理应拒绝对外转发该路径。
 

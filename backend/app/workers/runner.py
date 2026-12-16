@@ -18,7 +18,8 @@ async def main():
     listener = await asyncpg.connect(url)
     runtime = Runtime(url, wake.set, worker=True)
     try:
-        if not await listener.fetchval("SELECT pg_try_advisory_lock(12092161)"):
+        # Use the two-int lock space. The ledger needs the single bigint 12092161 in its own transactions.
+        if not await listener.fetchval("SELECT pg_try_advisory_lock(12092161, 1)"):
             raise RuntimeError("已有后台调度器在运行。")
         await listener.add_listener("dlut_recheck", lambda *_: wake.set())
         await runtime.call("ping")

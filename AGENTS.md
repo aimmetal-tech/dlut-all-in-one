@@ -17,7 +17,7 @@
 - 前端只通过 HTTP 读取业务数据。SSR 使用 [serverRead](frontend/src/api/server.ts)，浏览器请求经过 [统一解码](frontend/src/api/response.ts)。Next.js 不连接数据库、不访问学校会话文件、不持有模型密钥、不运行后台任务。
 - [FastAPI](backend/app/main.py) 按业务域注册路由。新增业务放在 [modules](backend/app/modules)，复用登录和管理员依赖。API 和 [Worker](backend/app/workers/runner.py) 分进程运行，校方连接、检索与模型等模块仍依赖 [Node 子进程](backend/runtime/engine.mjs)。校方连接和一次性引用保存在进程内，API 保持单实例、单应用进程。详见[项目结构](docs/PROJECT-STRUCTURE.md)。
 - Web 路径统一以 `/api/v1` 开头。普通 JSON 成功须同时满足 HTTP 2xx 和 `errcode=0`。失败保留 HTTP 语义并使用[业务码注册表](backend/app/core/errors.py)中的稳定编号。聊天 NDJSON 每行均含 `errcode`、`errmsg` 和 `data`。原生媒体、附件重定向、健康检查和内部 QQ 协议详见[接口约定](docs/API.md)。
-- 改动接口后执行 `pnpm api:generate`，同时提交 `backend/openapi.json`、`frontend/src/api/schema.d.ts` 和 `frontend/src/api/codes.ts`。数据库变更新增 Alembic 迁移，保留旧版 SQL 基线。升级前备份原库和卷。
+- 改动接口后执行 `pnpm api:generate`，同时提交 `backend/openapi.json`、`frontend/src/api/schema.d.ts` 和 `frontend/src/api/codes.ts`。数据库变更新增 Alembic 迁移，保留旧版 SQL 基线。升级前备份原库和卷。SQLite 单容器首次升级使用[停服快照和事务导入](docs/DEPLOYMENT.md#从-sqlite-单容器发布到-postgresql)，保留旧容器，禁止提前向目标库签发首码。
 
 ## 部署与回退
 
@@ -67,7 +67,7 @@ Python Worker 调度后台同步八个公开栏目。PostgreSQL 保存通知、�
 
 ## 智能助手
 
-Web 和 QQ 的在线问答可选接入 [CozeLoop](README.md#cozeloop-在线问答追踪)。仅显式启用并配置空间 ID 和独立访问令牌后按整轮抽样，结束时异步批量上报。按账号、渠道和会话分组，清空后换组。只采集结构化模型用量、耗时、工具状态、公开通知编号、检索分数与交付结果，不得记录问答、提示词、原始工具数据、身份资料、凭据或向量。QQ 出站记录与送达回执分开。后台、回放和评测不接入，`pnpm test tests/agent-cozeloop.test.ts` 通过本机模拟端点检查实际载荷。
+Web 和 QQ 的在线问答可选接入 [CozeLoop](README.md#cozeloop-在线问答追踪)。仅显式启用并配置空间 ID 和独立访问令牌后按整轮抽样，结束时异步批量上报。所有 Span 携带 `project`、`environment` 和 `channel`，按项目、环境、账号、渠道和会话分组，清空后换组。只采集结构化模型用量、耗时、工具状态、公开通知编号、检索分数与交付结果，不得记录问答、提示词、原始工具数据、身份资料、凭据或向量。QQ 出站记录与送达回执分开。后台、回放和评测不接入，`pnpm test tests/agent-cozeloop.test.ts` 通过本机模拟端点检查实际载荷。
 
 网页与 QQ 共用 ReAct 和关注列表，网页会话之间及两端的历史、提议和撤销互相隔离。每个已绑定 QQ 好友有一条独立对话。私聊发送完整的 `/clear` 后，服务端在同一事务中清除该绑定的上下文、旧引用、待确认和撤销记录，使在途回答失效。保留消息去重、投递回执、关注与计划，确认消息不加入下一轮。该命令不调用模型，也不操作 QQ 客户端本地聊天记录。用 `node --env-file=.env.local scripts/smoke-qq.mjs <nl_robot 仓库路径>` 在临时 schema 和模拟 OneBot 中联调。
 

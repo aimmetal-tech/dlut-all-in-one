@@ -66,6 +66,8 @@ docker network connect --alias gateway "$network" "$gateway"
 [[ $(docker port "$gateway" 3000/tcp) =~ ^127\.0\.0\.1:[0-9]+$ ]]
 wait_ready
 docker exec "$worker" test -f /tmp/dlut-worker
+# The scheduler must exclude another scheduler without blocking the ledger.
+[[ $(docker exec "$db" psql -U postgres -Atc 'SELECT pg_try_advisory_lock(12092161,1),pg_try_advisory_xact_lock(12092161)') == 'f|t' ]]
 docker exec "$web" node -e 'if(process.getuid()===0 || process.env.DATABASE_URL || process.env.LLM_API_KEY)process.exit(1)'
 docker exec -i "$api" python - <<'PY'
 from pathlib import Path
