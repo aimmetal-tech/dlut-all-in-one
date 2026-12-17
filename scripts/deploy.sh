@@ -122,7 +122,7 @@ cleanup() {
   done
   ids=()
   if (( rollback )); then
-    if healthy; then echo "已恢复上一版本" >&2; else echo "回滚失败，需管理员检查" >&2; fi
+    if wait_ready "$app" healthy; then echo "已恢复上一版本" >&2; else echo "回滚失败，需管理员检查" >&2; fi
   fi
   for tag in "${new_images[@]}" "${retired[@]}"; do remove_unused_tag "$tag"; done
   if [[ -n $work ]]; then rm -rf -- "$work"; fi
@@ -140,18 +140,53 @@ receive_release() {
   [[ -s $work/image.tar.gz && $(stat -c %s "$work/image.tar.gz") -le 1073741824 ]] || fail "镜像长度无效"
 }
 
-healthy() {
+gateway_ready() {
   local result
+  result=$(curl -q --noproxy '*' -fs --max-time 2 http://127.0.0.1:3000/api/health) &&
+    [[ $result == '{"ok":true}' ]] &&
+    curl -q --noproxy '*' -fs --max-time 3 http://127.0.0.1:3000/sign-in >/dev/null
+}
+
+worker_ready() {
+  timeout --kill-after=2s 4s docker exec "$app-worker" python -c 'from pathlib import Path; import time; assert time.time()-int(Path("/tmp/dlut-worker").read_text())<125'
+}
+
+healthy() {
+  gateway_ready &&
+    { [[ -z ${ids[$app-worker]:-} && -z ${saved[$app-worker]:-} ]] || worker_ready; }
+}
+
+wait_ready() {
+  local service=$1
+  shift
   for _ in {1..45}; do
-    if result=$(curl -q --noproxy '*' -fs --max-time 2 http://127.0.0.1:3000/api/health) &&
-        [[ $result == '{"ok":true}' ]] &&
-        curl -q --noproxy '*' -fs --max-time 3 http://127.0.0.1:3000/sign-in >/dev/null &&
-        { [[ -z ${ids[$app-worker]:-} && -z ${saved[$app-worker]:-} ]] || docker exec "$app-worker" python -c 'from pathlib import Path; import time; assert time.time()-int(Path("/tmp/dlut-worker").read_text())<125'; }; then
+    if "$@" 2>/dev/null; then
+      echo "服务已就绪 $service"
       return 0
     fi
     sleep 1
   done
+  echo "就绪检查失败 $service" >&2
+  timeout --kill-after=2s 4s docker inspect \
+    --format '{{.Name}} state={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restarts={{.RestartCount}}' \
+    "$service" >&2 || :
   return 1
+}
+
+api_ready() {
+  timeout --kill-after=2s 4s docker exec "$app-api" python -c 'from urllib.request import urlopen; assert urlopen("http://127.0.0.1:8000/api/health",timeout=2).read()==b"{\"ok\":true}"'
+}
+
+frontend_ready() {
+  timeout --kill-after=2s 4s docker exec "$app-web" node -e 'fetch("http://127.0.0.1:3001/sign-in",{signal:AbortSignal.timeout(2500),redirect:"manual"}).then(r=>{if(r.status!==200)process.exit(1);return r.body.cancel()}).catch(()=>process.exit(1))'
+}
+
+start_candidate() {
+  local service=$1
+  docker rename "${ids[$service]}" "$service"
+  docker start "$service" >/dev/null
+  shift
+  wait_ready "$service" "$@"
 }
 
 verify_image() {
@@ -183,7 +218,8 @@ release() {
     --env-file "$database_env" "${env_args[@]}" "$backend")
   ids[$app-api]=$id
   id=$(docker create "${common[@]}" --user node "${files[@]}" --env-file "$database_env" \
-    "${env_args[@]}" --env DLUT_HEARTBEAT=/tmp/dlut-worker "$backend" python -m app.workers.runner)
+    "${env_args[@]}" --env DLUT_HEARTBEAT=/tmp/dlut-worker \
+    --env DLUT_WORKER_RELEASE_GATE=/tmp/dlut-worker-enabled "$backend" python -m app.workers.runner)
   ids[$app-worker]=$id
   id=$(docker create "${common[@]}" --network-alias dlut-web --user node "$web")
   ids[$app-web]=$id
@@ -212,11 +248,11 @@ release() {
       "$backend" node runtime/import-sqlite.mjs
     echo "切换前的快照卷 $snapshot"
   fi
-  for name in "${service_names[@]}"; do
-    docker rename "${ids[$name]}" "$name"
-    docker start "$name" >/dev/null
-  done
-  healthy || fail "新版本健康检查未通过"
+  start_candidate "$app-api" api_ready
+  start_candidate "$app-web" frontend_ready
+  start_candidate "$app-worker" worker_ready
+  start_candidate "$app" healthy
+  timeout --kill-after=2s 4s docker exec "$app-worker" touch /tmp/dlut-worker-enabled
   ids=()
   saved=()
   new_images=()

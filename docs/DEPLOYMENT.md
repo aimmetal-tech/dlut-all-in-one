@@ -158,7 +158,7 @@ install -o root -g deploy -m 0640 /root/agent.env /etc/dlut-deploy/agent.env
 - 服务器在 `docker load` 前用 [gh attestation verify](https://cli.github.com/manual/gh_attestation_verify) 离线校验压缩包内容、`aimmetal-tech/dlut-all-in-one`、`.github/workflows/deploy.yml`、`refs/heads/main` 和本次提交。拒绝自托管 Runner。验签能拦截伪造的发布包，不能阻止持有有效旧包和证明的人重放该版本。请保护 main 和工作流的写入权限。
 - 网关 `dlut-devzone-aio` 使用 nginx 用户，仅发布 `127.0.0.1:3000`。另三个容器名带 `-web`、`-api`、`-worker` 后缀，以非 root 身份运行。仅 API 和 Worker 接收模型及数据库配置。API 和 Worker 共用后端镜像，Next.js 与网关没有数据库或学校会话卷。
 - 受限入口核对全部镜像的来源、角色、SHA 及运行用户，先创建候选组，停止旧入口和写入者，再运行后端镜像中的 `python -m app.cli migrate`。迁移核对旧表结构及版本，保留旧记录，在同一事务中登记 Alembic 基线。不要手动 stamp 未核实的数据库。
-- 依次启动 API、Worker、前端和网关。发布脚本分别检查 `/api/health`、`/sign-in` 和 Worker 心跳。迁移或启动失败会清理候选组，并恢复所有重命名为 `-previous` 的旧容器。支持从单容器首次升级。回退不会回滚数据库写入，后续数据库迁移需要保持向后兼容。
+- 按 API、前端、Worker、网关的顺序启动并检查各容器。Worker 先连接数据库、写入心跳，入口的 `/api/health` 和 `/sign-in` 通过后才开始同步和处理队列。启动失败时记录失败容器的状态、退出码和 OOM 标记。迁移或启动失败会清理候选组，恢复所有重命名为 `-previous` 的旧容器。支持从单容器首次升级。回退不会回滚数据库写入，后续数据库迁移需要保持向后兼容。
 - 命名卷 `dlut-devzone-aio-data` 挂载到 `/home/node/.local/share/DLUT-DevZone-AIO`。首次使用需要在服务器版工具箱里登录学校账号。切换版本不会删除数据卷，也不会回滚卷内数据。不要同时启动两个使用这一数据卷的实例。
 
 在服务器本机执行 `curl -fsS http://127.0.0.1:3000/api/health`，应返回 `{"ok":true}`。该接口只检查 API 内部运行进程、数据库、Alembic 基线和向量扩展。单独请求它不会检查前端或 Worker，也不会访问学校或读取会话。如果预检失败，先检查 deploy 的用户级 systemd 服务、权限、主机记录和端口占用。如果验签失败，核对仓库、分支和可信根，禁止跳过验签。若自动回滚失败，用管理员账号核对各组容器的运行状态及端口占用，再恢复已知可用的版本。

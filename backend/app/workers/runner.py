@@ -10,6 +10,7 @@ from app.integrations.runtime import Runtime
 
 logger = logging.getLogger("dlut.worker")
 HEARTBEAT = Path(os.getenv("DLUT_HEARTBEAT", "/tmp/dlut-worker"))
+RELEASE_GATE = os.getenv("DLUT_WORKER_RELEASE_GATE")
 
 
 async def main():
@@ -30,13 +31,22 @@ async def main():
             except Exception as exc:  # noqa: BLE001 - preserve independent job loops
                 logger.error("job_failed task=%s kind=%s", op, type(exc).__name__)
 
+        async def heartbeat():
+            if listener.is_closed() or runtime.process.poll() is not None:
+                raise RuntimeError("后台连接中断。")
+            await listener.execute("SELECT 1")
+            if os.getenv("DLUT_HEARTBEAT"):
+                HEARTBEAT.write_text(str(int(time())))
+
+        if RELEASE_GATE:
+            marker = Path(RELEASE_GATE)
+            while not marker.is_file():
+                await heartbeat()
+                await asyncio.sleep(2)
+
         async def schedule():
             while True:
-                if listener.is_closed() or runtime.process.poll() is not None:
-                    raise RuntimeError("后台连接中断。")
-                await listener.execute("SELECT 1")
-                if os.getenv("DLUT_HEARTBEAT"):
-                    HEARTBEAT.write_text(str(int(time())))
+                await heartbeat()
                 await run("drain")
                 await asyncio.sleep(60)
 

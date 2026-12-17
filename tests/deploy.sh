@@ -40,6 +40,8 @@ gh() {
   sha256sum < "$3" | cmp -s - "$5"
 }
 
+# The timeout mock below invokes this function directly.
+# shellcheck disable=SC2032
 docker() {
   printf 'docker %s\n' "$*" >> "$fixture/log"
   local last=${!#} names="$fixture/names" running="$fixture/running"
@@ -72,7 +74,13 @@ docker() {
         *) return 1 ;;
       esac
       ;;
-    exec) [[ $2 == "$app-worker" && -e "$names/$app-worker" ]] ;;
+    exec)
+      case "$2" in
+        "$app-api"|"$app-web"|"$app-worker") [[ -e "$names/$2" ]] || return 1 ;;
+        *) return 1 ;;
+      esac
+      [[ $2 != "$app-api" || -z ${api_unready:-} || $(<"$names/$2") != "$unhealthy-api" ]]
+      ;;
     run)
       if [[ $last == runtime/import-sqlite.mjs ]]; then
         [[ ! -e $running && " $* " == *"src=$app-data,dst=/legacy,readonly "* &&
@@ -126,6 +134,14 @@ docker() {
 }
 
 sleep() { :; }
+timeout() {
+  if [[ $1 == --kill-after=2s && $2 == 4s && $3 == docker ]]; then
+    shift 2
+    "$@"
+  else
+    command timeout "$@"
+  fi
+}
 curl() {
   if [[ ${!#} == http://127.0.0.1:3000/sign-in ]]; then return 0; fi
   [[ ${!#} == http://127.0.0.1:3000/api/health && $(<"$fixture/running") != "$unhealthy" ]] || return 1
@@ -257,6 +273,10 @@ for bad in COZELOOP_PROJECT=bad/label COZELOOP_PROJECT=mock-secret COZELOOP_ENVI
 done
 printf 'COZELOOP_PROJECT=dlut-devzone-aio\nCOZELOOP_ENVIRONMENT=production\nCOZELOOP_API_BASE_URL=https://api.coze.cn\nCOZELOOP_TRACING_SAMPLING_RATE=0.25\n' >> "$fixture/agent.env"
 invoke ok "release $second"
+grep -Fq -- '--env DLUT_WORKER_RELEASE_GATE=/tmp/dlut-worker-enabled' "$fixture/log" || fail "后台允许在入口探活前处理任务"
+gateway=$(awk -v app="$expected_app" '$0=="docker start " app {print NR}' "$fixture/log")
+activation=$(awk -v app="$expected_app-worker" '$0=="docker exec " app " touch /tmp/dlut-worker-enabled" {print NR}' "$fixture/log")
+[[ -n $gateway && -n $activation && $activation -gt $gateway ]] || fail "任务启动顺序错误"
 if grep -Fq 'runtime/import-sqlite.mjs' "$fixture/log"; then fail "多容器升级触发了历史导入"; fi
 grep -Fq -- " --env-file $fixture/agent.env " "$fixture/log" || fail "未传入管理员的模型配置"
 if grep -Eq 'mock-secret|mock-vector-key|mock-trace-key' "$fixture/log" "$fixture/out"; then fail "密钥出现在参数或日志中"; fi
@@ -272,6 +292,12 @@ if grep -Fxq "docker image rm $expected_app:$second" "$fixture/log"; then fail "
 for role in web api worker; do
   [[ $(<"$fixture/names/$expected_app-$role") == "$second-$role" ]] || fail "未恢复 $role"
 done
+api_unready=1 invoke reject "release $third" "$third"
+grep -Fq "就绪检查失败 $expected_app-api" "$fixture/out" || fail "缺少 API 启动失败标记"
+if grep -Fq "docker rename $third-worker $expected_app-worker" "$fixture/log"; then
+  fail "API 未就绪就启动了新 Worker"
+fi
+if grep -Fq 'touch /tmp/dlut-worker-enabled' "$fixture/log"; then fail "失败时仍放行后台任务"; fi
 reject_migration=1 invoke reject "release $third"
 [[ -e $fixture/running && $(<"$fixture/running") == "$second" ]] || fail "迁移失败后未恢复"
 # A pre-split installation only has the original application container.

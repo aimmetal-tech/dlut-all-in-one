@@ -57,17 +57,35 @@ for path in ("/api/health","/sign-in"):
 }
 migrate
 start_api
+# This job finishes without upstream calls. It must stay queued until the gateway is ready.
+docker exec "$db" psql -X -U postgres -v ON_ERROR_STOP=1 \
+  -c "INSERT INTO jobs(task,key,version,priority) VALUES('archive','release-gate-smoke',1,0)" >/dev/null
+queued_smoke() {
+  docker exec "$db" psql -X -U postgres -Atc "SELECT count(*) FROM jobs WHERE key='release-gate-smoke'"
+}
 worker=$(docker run -d "${common[@]}" "${db_args[@]}" --mount "type=volume,src=$files,dst=/files" \
-  -e DLUT_HEARTBEAT=/tmp/dlut-worker "$api_image" python -m app.workers.runner)
+  -e DLUT_HEARTBEAT=/tmp/dlut-worker -e DLUT_WORKER_RELEASE_GATE=/tmp/dlut-worker-enabled \
+  "$api_image" python -m app.workers.runner)
 web=$(docker run -d "${common[@]}" --network-alias dlut-web "$web_image")
 gateway=$(docker run -d --cap-drop=ALL --security-opt=no-new-privileges --network bridge \
   --publish 127.0.0.1::3000 "$image")
 docker network connect --alias gateway "$network" "$gateway"
 [[ $(docker port "$gateway" 3000/tcp) =~ ^127\.0\.0\.1:[0-9]+$ ]]
 wait_ready
+for _ in {1..25}; do
+  docker exec "$worker" test -f /tmp/dlut-worker && break
+  sleep 1
+done
 docker exec "$worker" test -f /tmp/dlut-worker
 # The scheduler must exclude another scheduler without blocking the ledger.
 [[ $(docker exec "$db" psql -U postgres -Atc 'SELECT pg_try_advisory_lock(12092161,1),pg_try_advisory_xact_lock(12092161)') == 'f|t' ]]
+[[ $(queued_smoke) == 1 ]]
+docker exec "$worker" touch /tmp/dlut-worker-enabled
+for _ in {1..25}; do
+  [[ $(queued_smoke) == 0 ]] && break
+  sleep 1
+done
+[[ $(queued_smoke) == 0 ]]
 docker exec "$web" node -e 'if(process.getuid()===0 || process.env.DATABASE_URL || process.env.LLM_API_KEY)process.exit(1)'
 docker exec -i "$api" python - <<'PY'
 from pathlib import Path
