@@ -23,7 +23,7 @@
 
 服务器使用 Rootless Docker，宿主机仅发布 `127.0.0.1:3000`。仅在构建前端镜像时启用 `DLUT_STANDALONE=1`。工作流只允许手动运行。管理员须同步更新服务器上已安装的 `scripts/deploy.sh`，工作流不会替换受限入口。
 
-网关、前端、后端三个镜像按同一提交发布。后端镜像同时供 API、Worker 和一次性迁移容器使用。迁移入口为 `python -m app.cli migrate`，首码入口为 `python -m app.cli invite`。发布检查分别验证 API 健康、登录页与 Worker 心跳。回退不会还原数据库或文件卷。
+网关、前端、后端三个镜像按同一提交发布。GitHub Actions 将通过验收的镜像推到 ACR，SSH 只传送签名证明和镜像摘要清单。受限入口验证清单并拉齐镜像后再切换。后端镜像同时供 API、Worker 和一次性迁移容器使用。迁移入口为 `python -m app.cli migrate`，首码入口为 `python -m app.cli invite`。发布检查分别验证 API 健康、登录页与 Worker 心跳。回退不会还原数据库或文件卷。
 
 部署相关修改还须按[本地检查](docs/DEPLOYMENT.md#本地检查)执行 actionlint、ShellCheck、`bash tests/deploy.sh` 和整组镜像验收。模拟测试和本地验收不触发真实发布。
 

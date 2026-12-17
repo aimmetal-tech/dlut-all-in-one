@@ -10,11 +10,15 @@ export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/docker.sock"
 
 app=dlut-devzone-aio
 declare -gA ids=() saved=()
+declare -gA release_images=()
 service_names=("$app-api" "$app-worker" "$app-web" "$app")
 repo=aimmetal-tech/dlut-all-in-one
 trusted_root=/etc/dlut-deploy/trusted-root.jsonl
 agent_env=/etc/dlut-deploy/agent.env
 database_env=/etc/dlut-deploy/database.env
+acr_image_file=/etc/dlut-deploy/acr-image
+acr_image=
+target_platform=
 env_args=()
 work=
 new_images=()
@@ -56,6 +60,18 @@ check_agent_env() {
   env_args+=(--env-file "$agent_env")
 }
 
+check_acr_image() {
+  [[ -f $acr_image_file && ! -L $acr_image_file && -r $acr_image_file &&
+     $(stat -c %u:%a "$acr_image_file") =~ ^0:[46]40$ ]] ||
+    fail "需要管理员配置 acr-image，权限为 0640 或 0440"
+  local -a lines
+  mapfile -t lines < "$acr_image_file"
+  [[ ${#lines[@]} == 1 && ${lines[0]} =~ ^[a-z0-9][a-z0-9.-]*/[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*$ ]] ||
+    fail "acr-image 只能有一行 ACR 域名/命名空间/仓库"
+  acr_image=${lines[0]}
+  [[ ${acr_image%%/*} == *.aliyuncs.com ]] || fail "拉取端点必须使用 ACR 官方域名"
+}
+
 preflight() {
   [[ $(id -un) == deploy && $EUID != 0 ]] || fail "必须以 deploy 身份运行"
   [[ ! -w /var/run/docker.sock ]] || fail "deploy 可以操作系统 Docker，拒绝继续"
@@ -66,7 +82,8 @@ preflight() {
   awk '/^DATABASE_URL=postgresql:\/\/[^[:space:]]+$/ {n++; next} {bad=1} END {exit (n!=1 || bad)}' "$database_env" ||
     fail "database.env 只能有一行 DATABASE_URL"
   check_agent_env
-  local tool platform security
+  check_acr_image
+  local tool security
   for tool in docker gh systemctl loginctl flock ss curl timeout; do
     command -v "$tool" >/dev/null || fail "缺少依赖 $tool"
   done
@@ -75,8 +92,8 @@ preflight() {
   systemctl --user is-active --quiet docker.service || fail "用户级 Docker 未运行"
   security=$(docker info --format '{{json .SecurityOptions}}')
   [[ $security == *'"name=rootless"'* ]] || fail "目标 Docker 未启用 Rootless 模式"
-  platform=$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')
-  case "$platform" in
+  target_platform=$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')
+  case "$target_platform" in
     linux/amd64|linux/arm64) ;;
     *) fail "不支持的服务器架构" ;;
   esac
@@ -93,15 +110,17 @@ preflight() {
   if [[ -n $listeners ]] && ! grep -Fxq "$app" <<<"$containers"; then
     fail "端口 3000 已被其他服务占用"
   fi
-  printf '%s\n' "$platform"
+  printf '%s\n' "$target_platform"
 }
 
-remove_unused_tag() {
-  local tag=$1 used
-  [[ $tag =~ ^dlut-devzone-aio(-frontend|-backend)?:[0-9a-f]{40}$ ]] || return 0
+remove_unused_image() {
+  local image=$1 used
+  if [[ ! $image =~ ^dlut-devzone-aio(-frontend|-backend)?:[0-9a-f]{40}$ ]]; then
+    [[ -n $acr_image && $image == "$acr_image"@* && ${image##*@} =~ ^sha256:[0-9a-f]{64}$ ]] || return 0
+  fi
   used=$(docker container ls --all --format '{{.Image}}') || return 0
-  if ! grep -Fxq "$tag" <<<"$used"; then
-    docker image rm "$tag" >/dev/null || echo "未能清理旧镜像 $tag" >&2
+  if ! grep -Fxq "$image" <<<"$used"; then
+    docker image rm "$image" >/dev/null || echo "未能清理旧镜像 $image" >&2
   fi
 }
 
@@ -124,20 +143,36 @@ cleanup() {
   if (( rollback )); then
     if wait_ready "$app" healthy; then echo "已恢复上一版本" >&2; else echo "回滚失败，需管理员检查" >&2; fi
   fi
-  for tag in "${new_images[@]}" "${retired[@]}"; do remove_unused_tag "$tag"; done
+  for tag in "${new_images[@]}" "${retired[@]}"; do remove_unused_image "$tag"; done
   if [[ -n $work ]]; then rm -rf -- "$work"; fi
   exit "$status"
 }
 
 receive_release() {
   local length
-  # 只读定长证明和镜像流，不解包 SSH 发送方提供的文件路径。
+  # SSH 只接收证明和小型文本清单。
   IFS= read -r -t 15 -n 9 length || fail "缺少证明长度"
   [[ $length =~ ^[1-9][0-9]{0,6}$ && $length -le 4194304 ]] || fail "证明长度无效"
   timeout 45 head -c "$length" > "$work/bundle.jsonl"
   [[ $(stat -c %s "$work/bundle.jsonl") == "$length" ]] || fail "证明不完整"
-  timeout 600 head -c 1073741825 > "$work/image.tar.gz"
-  [[ -s $work/image.tar.gz && $(stat -c %s "$work/image.tar.gz") -le 1073741824 ]] || fail "镜像长度无效"
+  timeout 15 head -c 4097 > "$work/images.txt"
+  [[ -s $work/images.txt && $(stat -c %s "$work/images.txt") -le 4096 ]] || fail "镜像清单长度无效"
+}
+
+read_manifest() {
+  local sha=$1 role line digest i
+  local -a lines roles=(gateway frontend backend)
+  mapfile -t lines < "$work/images.txt"
+  [[ ${#lines[@]} == 7 && ${lines[0]} == dlut-release-v1 && ${lines[1]} == "sha=$sha" &&
+     ${lines[2]} == "repository=${acr_image#*/}" && ${lines[3]} == "platform=$target_platform" ]] ||
+    fail "镜像清单的版本、仓库或架构不匹配"
+  for i in "${!roles[@]}"; do
+    role=${roles[i]}
+    line=${lines[4+i]}
+    digest=${line#"$role="}
+    [[ $line == "$role="* && $digest =~ ^sha256:[0-9a-f]{64}$ ]] || fail "镜像摘要无效 $role"
+    release_images[$role]="$acr_image@$digest"
+  done
 }
 
 gateway_ready() {
@@ -191,27 +226,37 @@ start_candidate() {
 
 verify_image() {
   local image=$1 sha=$2 role=$3 user=$4 metadata
-  metadata=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.source"}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "dlut.role"}} {{.Config.User}}' "$image")
-  [[ $metadata == "https://github.com/$repo $sha $role $user" ]] || fail "镜像来源、角色、版本或运行用户不匹配"
+  metadata=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.source"}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "dlut.role"}} {{.Config.User}} {{.Os}}/{{.Architecture}}' "$image")
+  [[ $metadata == "https://github.com/$repo $sha $role $user $target_platform" ]] || fail "镜像来源、角色、版本、运行用户或架构不匹配"
 }
 
-release() {
-  local sha=$1 gateway="$app:$1" web="$app-frontend:$1" backend="$app-backend:$1" containers name id
-  local -a security=(--cap-drop=ALL --security-opt=no-new-privileges --network "${app}_default")
-  local -a common=(--label "dlut.service=$app" --restart=unless-stopped "${security[@]}")
-  local -a files=(--mount "type=volume,src=$app-files,dst=/files")
+prepare_images() {
+  local sha=$1 role image
   receive_release
-  gh attestation verify "$work/image.tar.gz" --bundle "$work/bundle.jsonl" \
+  gh attestation verify "$work/images.txt" --bundle "$work/bundle.jsonl" \
     --custom-trusted-root "$trusted_root" --repo "$repo" \
     --signer-workflow "$repo/.github/workflows/deploy.yml" \
     --source-ref refs/heads/main --source-digest "$sha" \
     --predicate-type https://slsa.dev/provenance/v1 --deny-self-hosted-runners
 
-  docker load --input "$work/image.tar.gz"
-  verify_image "$gateway" "$sha" gateway nginx
-  verify_image "$web" "$sha" frontend node
-  verify_image "$backend" "$sha" backend node
-  new_images=("$gateway" "$web" "$backend")
+  read_manifest "$sha"
+  # 完成所有拉取与核验后才停止旧服务。
+  for role in backend frontend gateway; do
+    image=${release_images[$role]}
+    timeout --kill-after=10s 600s docker pull --platform "$target_platform" "$image"
+    new_images+=("$image")
+  done
+  verify_image "${release_images[gateway]}" "$sha" gateway nginx
+  verify_image "${release_images[frontend]}" "$sha" frontend node
+  verify_image "${release_images[backend]}" "$sha" backend node
+}
+
+release() {
+  local sha=$1 gateway=${release_images[gateway]} web=${release_images[frontend]}
+  local backend=${release_images[backend]} containers name id
+  local -a security=(--cap-drop=ALL --security-opt=no-new-privileges --network "${app}_default")
+  local -a common=(--label "dlut.service=$app" --restart=unless-stopped "${security[@]}")
+  local -a files=(--mount "type=volume,src=$app-files,dst=/files")
   containers=$(docker container ls --all --format '{{.Names}}')
   id=$(docker create "${common[@]}" --network-alias dlut-api --user node "${files[@]}" \
     --mount "type=volume,src=$app-data,dst=/home/node/.local/share/DLUT-DevZone-AIO" \
@@ -260,19 +305,26 @@ release() {
 }
 
 main() {
-  local command=${SSH_ORIGINAL_COMMAND-} sha
+  local command=${SSH_ORIGINAL_COMMAND-} mode sha
   if [[ $command == check ]]; then
     preflight
     return
   fi
-  [[ $command =~ ^release\ ([0-9a-f]{40})$ ]] || fail "仅允许 check 或 release <commit>"
-  sha=${BASH_REMATCH[1]}
+  [[ $command =~ ^(prepare|release)\ ([0-9a-f]{40})$ ]] || fail "仅允许 check、prepare <commit> 或 release <commit>"
+  mode=${BASH_REMATCH[1]}
+  sha=${BASH_REMATCH[2]}
   exec 9>"$XDG_RUNTIME_DIR/dlut-deploy.lock"
   flock -n 9 || fail "已有发布正在进行"
   preflight >/dev/null
   work=$(mktemp -d /var/tmp/dlut-release.XXXXXXXX)
   trap cleanup EXIT
   trap 'exit 1' HUP INT TERM
+  prepare_images "$sha"
+  if [[ $mode == prepare ]]; then
+    new_images=()
+    echo "镜像预拉取与验签通过 $sha"
+    return
+  fi
   release "$sha"
 }
 

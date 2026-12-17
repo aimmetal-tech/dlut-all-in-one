@@ -15,7 +15,30 @@
 | `SERVER_PORT` | SSH 端口 |
 | `SSH_KNOWN_HOSTS` | 已通过可信途径核对的主机公钥记录，非默认端口使用 `[主机]:端口` 格式 |
 
-4. 管理员准备与 `PRIVATE_KEY` 配对的单行**公钥**文件 `/root/actions.pub`，可带注释，不能带 SSH 选项。`SSH_KNOWN_HOSTS` 保存的是服务器身份，不能代替这把客户端公钥。服务器无需保存部署私钥、GitHub 访问令牌或镜像仓库密码。
+4. 管理员准备与 `PRIVATE_KEY` 配对的单行**公钥**文件 `/root/actions.pub`，可带注释，不能带 SSH 选项。`SSH_KNOWN_HOSTS` 保存服务器主机公钥记录。服务器只需部署公钥、构建证明的可信根以及 ACR 拉取凭据。
+
+### 准备阿里云 ACR
+
+在阿里云控制台选择 ACR 实例，创建私有仓库，例如 `dlut-all-in-one`。代码源选「本地仓库」。同一个仓库存放网关、前端和后端镜像，标签分别为 `gateway-<完整提交SHA>`、`frontend-<完整提交SHA>`、`backend-<完整提交SHA>`。GitHub Actions 构建并推送，ECS 拉取。ECS 可访问同实例的 VPC 端点时，优先使用该端点。[个人版推送与拉取](https://help.aliyun.com/zh/acr/user-guide/use-a-container-registry-personal-edition-instance-to-push-and-pull-images/)
+
+在 GitHub 仓库 Settings → Secrets and variables → Actions 新增以下三项。公网端点需能从托管 Runner 访问。
+
+| 配置 | 内容 |
+| --- | --- |
+| `ACR_IMAGE` | 完整公网仓库路径，格式为 `域名/命名空间/仓库`，可存为 Secret 或 Variable |
+| `ACR_USERNAME` | 有对应仓库推送权限的 Registry 登录用户名，存为 Secret |
+| `ACR_PASSWORD` | 上述用户在 ACR「访问凭证」设置的 Registry 密码，存为 Secret |
+
+以服务器管理员身份创建 `/etc/dlut-deploy/acr-image`，所有者为 `root:deploy`，权限为 `0640`。文件只有一行，格式为 `拉取域名/命名空间/仓库`，无协议和标签。公网仓库与服务器拉取仓库的命名空间及仓库名应一致。域名使用 ECS 能访问的同一 ACR 实例端点。
+
+让 `deploy` 用户登录对应端点。使用具备拉取权限的凭据，并在终端提示时输入 Registry 密码。可在控制台「访问凭证」查看 `docker login` 显示的完整用户名。
+
+```bash
+sudo -H -u deploy docker --host "unix:///run/user/$(id -u deploy)/docker.sock" \
+  login '<拉取域名>' --username '<Registry 登录用户名>'
+```
+
+Docker 凭据由 `deploy` 用户管理。安装受限入口前，先准备本节文件和下文的数据库配置。更新仓库或轮换密码后，同步相应的 GitHub 配置或服务器登录凭据。
 
 ### 管理员检查
 
@@ -51,13 +74,14 @@ bash scripts/setup-server.sh /root/actions.pub
 | `/usr/local/libexec/dlut-deploy` | 强制命令，始终以 deploy 运行 |
 | `/etc/ssh/authorized_keys/deploy` | 仅包含专用部署公钥及限制选项 |
 | `/etc/dlut-deploy/trusted-root.jsonl` | 验证构建证明的可信根 |
+| `/etc/dlut-deploy/acr-image` | 服务器允许拉取的 ACR 仓库 |
 | `/etc/ssh/sshd_config` | 在文件末尾维护专属的 `Match User deploy` 块 |
 
 脚本会验证 `sshd -t` 和 `sshd -T` 的生效规则，检查 root 的配置未变，通过后重新加载 `ssh.service` 或 `sshd.service`。为避免非交互 SSH 读取用户可改写的 Bash 启动文件，必要时会将 deploy 的登录 shell 更改为 `/bin/sh`。应用过程中失败会尝试恢复原文件及 shell。更新服务端入口、轮换公钥或刷新可信根时，用审核过的文件再次执行安装命令。普通工作流没有更新这些文件的权限。
 
 ### 数据库与存储
 
-全新安装使用空库。已使用 PostgreSQL 且 `schema_migrations` 登记版本为 1–5 的实例沿用数据库和数据卷，保留账号、历史、绑定及有效会话。切换前由管理员更新服务器上的受限入口，并对数据库、学校会话和附件卷做一致备份。工作流不会覆盖已安装的受限入口。旧的单镜像入口无法发布本版本。
+全新安装使用空库。已使用 PostgreSQL 且 `schema_migrations` 登记版本为 1–5 的实例沿用数据库和数据卷，保留账号、历史、绑定及有效会话。切换前由管理员更新服务器上的受限入口，并对数据库、学校会话和附件卷做一致备份。服务器上的入口版本需要支持 ACR 清单协议。
 
 管理员在服务器放置经审核的 `compose.yaml`。仅用生产配置启动同机数据库服务，不叠加开发端口配置。准备以下两个由 root 管理的文件，属组 deploy、权限 0640，首次安装时使用同一个随机十六进制口令。已有实例应保留数据库正在使用的口令。
 
@@ -150,12 +174,12 @@ install -o root -g deploy -m 0640 /root/agent.env /etc/dlut-deploy/agent.env
 
 ## 手动发布
 
-在 GitHub → Actions → Deploy → Run workflow 中选择 `main` 并点击运行。工作流按顺序预检、构建、签名和发布，正在执行的部署不会被新一次运行取消。
+在 GitHub → Actions → Deploy → Run workflow 中选择 `main`。首次验证 ACR 时勾选 `prepare_only`，服务器完成验签和预拉取，原容器继续运行。正式切换时按默认值运行，工作流按顺序预检、构建和推送、签名和发布，正在执行的部署不会被新一次运行取消。
 
-- 同架构 Runner 按锁文件构建 frontend、backend 和 gateway 三个目标，一并导出、签名和验证。使用构建阶段镜像和一次性 pgvector 实例运行测试，Lint 和 standalone 构建无需数据库凭据。
-- 临时容器验证健康接口、静态资源、非 root 身份及数据卷跨容器重建。镜像和证明作为当前运行的构件保留一天，超期后重新运行整个工作流。
-- 只有签名任务获得 OIDC 和构建证明写权限。SSH 私钥仅用于预检和传输。SSH 严格校验固定主机记录。发布命令为 `release <40 位小写提交 SHA>`，标准输入依次为十进制证明长度及换行、对应字节的 JSONL 签名证明和压缩镜像。证明上限 4 MiB，压缩包上限 1 GiB。
-- 服务器在 `docker load` 前用 [gh attestation verify](https://cli.github.com/manual/gh_attestation_verify) 离线校验压缩包内容、`aimmetal-tech/dlut-all-in-one`、`.github/workflows/deploy.yml`、`refs/heads/main` 和本次提交。拒绝自托管 Runner。验签能拦截伪造的发布包，不能阻止持有有效旧包和证明的人重放该版本。请保护 main 和工作流的写入权限。
+- 同架构 Runner 按锁文件构建 frontend、backend 和 gateway，完成测试和镜像验收后推送到 ACR。推送步骤记录三个镜像的实际摘要，签名任务对包含提交、仓库路径、架构和摘要的文本清单生成构建证明。
+- ACR 保存镜像。GitHub 构件保存文本清单与证明，期限为一天。镜像保留策略需覆盖部署和回退窗口。
+- 只有签名任务获得 OIDC 和构建证明写权限。SSH 严格核对固定主机记录。预拉取命令为 `prepare <40 位小写提交 SHA>`，发布命令为 `release <40 位小写提交 SHA>`。标准输入依次为十进制证明长度及换行、对应字节的 JSONL 证明和镜像清单。证明上限 4 MiB，清单上限 4 KiB。
+- 服务器用 [gh attestation verify](https://cli.github.com/manual/gh_attestation_verify) 离线核对清单、`aimmetal-tech/dlut-all-in-one`、`.github/workflows/deploy.yml`、`refs/heads/main` 和指定提交。然后根据管理员配置的仓库逐一按 `sha256` 摘要拉取并验证镜像。三只镜像就绪后才停止旧服务。现有签名证明在允许范围内可被重放，继续保护 main 和工作流的写入权限。
 - 网关 `dlut-devzone-aio` 使用 nginx 用户，仅发布 `127.0.0.1:3000`。另三个容器名带 `-web`、`-api`、`-worker` 后缀，以非 root 身份运行。仅 API 和 Worker 接收模型及数据库配置。API 和 Worker 共用后端镜像，Next.js 与网关没有数据库或学校会话卷。
 - 受限入口核对全部镜像的来源、角色、SHA 及运行用户，先创建候选组，停止旧入口和写入者，再运行后端镜像中的 `python -m app.cli migrate`。迁移核对旧表结构及版本，保留旧记录，在同一事务中登记 Alembic 基线。不要手动 stamp 未核实的数据库。
 - 按 API、前端、Worker、网关的顺序启动并检查各容器。Worker 先连接数据库、写入心跳，入口的 `/api/health` 和 `/sign-in` 通过后才开始同步和处理队列。启动失败时记录失败容器的状态、退出码和 OOM 标记。迁移或启动失败会清理候选组，恢复所有重命名为 `-previous` 的旧容器。支持从单容器首次升级。回退不会回滚数据库写入，后续数据库迁移需要保持向后兼容。

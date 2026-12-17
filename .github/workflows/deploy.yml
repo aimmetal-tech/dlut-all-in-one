@@ -2,6 +2,11 @@ name: Deploy
 
 on:
   workflow_dispatch:
+    inputs:
+      prepare_only:
+        description: Push and verify the server pull without switching containers
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,7 +40,7 @@ jobs:
     runs-on: ${{ needs.preflight.outputs.runner }}
     timeout-minutes: 30
     outputs:
-      archive: image-${{ github.run_id }}-${{ github.run_attempt }}
+      manifest: images-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,14 +56,17 @@ jobs:
             docker build --target "$role" --build-arg "GIT_SHA=$GITHUB_SHA" -t "$name:$GITHUB_SHA" .
           done
           bash tests/image.sh "dlut-devzone-aio:$GITHUB_SHA" dlut-devzone-aio:test
-      - name: Export image
+      - name: Push verified images to Alibaba Cloud ACR
         shell: bash
-        run: docker save "dlut-devzone-aio:$GITHUB_SHA" "dlut-devzone-aio-backend:$GITHUB_SHA" "dlut-devzone-aio-frontend:$GITHUB_SHA" | gzip -1 > image.tar.gz
+        env:
+          ACR_IMAGE: ${{ secrets.ACR_IMAGE || vars.ACR_IMAGE }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+        run: bash scripts/publish-acr.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: image-${{ github.run_id }}-${{ github.run_attempt }}
-          path: image.tar.gz
-          compression-level: 0
+          name: images-${{ github.run_id }}-${{ github.run_attempt }}
+          path: images.txt
           if-no-files-found: error
           retention-days: 1
 
@@ -67,7 +75,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      bundle: proof-${{ github.run_id }}-${{ github.run_attempt }}
+      bundle: release-${{ github.run_id }}-${{ github.run_attempt }}
     permissions:
       contents: read
       id-token: write
@@ -75,11 +83,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.build.outputs.archive }}
+          name: ${{ needs.build.outputs.manifest }}
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         id: provenance
         with:
-          subject-path: image.tar.gz
+          subject-path: images.txt
           create-storage-record: false
       - name: Prepare offline verification bundle
         env:
@@ -87,31 +95,30 @@ jobs:
         run: cp -- "$BUNDLE" bundle.jsonl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: proof-${{ github.run_id }}-${{ github.run_attempt }}
-          path: bundle.jsonl
+          name: release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            images.txt
+            bundle.jsonl
           if-no-files-found: error
           retention-days: 1
 
   deploy:
     needs: [build, sign]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.build.outputs.archive }}
-          path: release
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
           name: ${{ needs.sign.outputs.bundle }}
           path: release
-      - name: Send signed release to the forced command
+      - name: Request server pull from the signed manifest
         env:
+          RELEASE_MODE: ${{ inputs.prepare_only && 'prepare' || 'release' }}
           PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
           SERVER_HOST: ${{ secrets.SERVER_HOST }}
           SERVER_PORT: ${{ secrets.SERVER_PORT }}
           SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
-        run: bash scripts/dispatch-deploy.sh release
+        run: bash scripts/dispatch-deploy.sh "$RELEASE_MODE"

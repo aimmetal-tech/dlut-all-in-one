@@ -30,12 +30,13 @@ case "${1-}" in
     esac
     echo "runner=$runner" >> "$GITHUB_OUTPUT"
     ;;
-  release)
-    [[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ && -s release/bundle.jsonl && -s release/image.tar.gz ]]
+  prepare|release)
+    [[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ && -s release/bundle.jsonl && -s release/images.txt ]]
+    [[ $(stat -c %s release/bundle.jsonl) -le 4194304 && $(stat -c %s release/images.txt) -le 4096 ]]
     {
       stat -c %s release/bundle.jsonl
-      cat release/bundle.jsonl release/image.tar.gz
-    } | remote "release $GITHUB_SHA"
+      cat release/bundle.jsonl release/images.txt
+    } | remote "$1 $GITHUB_SHA"
     ;;
   *) exit 1 ;;
 esac

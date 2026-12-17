@@ -9,6 +9,34 @@ first=$(printf 'a%.0s' {1..40})
 second=$(printf 'b%.0s' {1..40})
 third=$(printf 'c%.0s' {1..40})
 expected_app=dlut-devzone-aio
+repository=example-team/dlut-all-in-one
+fixture_registry=acr-vpc.example.aliyuncs.com
+printf '%s/%s\n' "$fixture_registry" "$repository" > "$fixture/acr-image"
+chmod 640 "$fixture/acr-image"
+
+digest() {
+  local role=$1 sha=$2 padding
+  case "$role" in
+    gateway) padding=1 ;;
+    frontend) padding=2 ;;
+    backend) padding=3 ;;
+    *) return 1 ;;
+  esac
+  printf 'sha256:%s%023d%s' "$padding" 0 "$sha"
+}
+
+reference() {
+  printf '%s/%s@%s' "$fixture_registry" "$repository" "$(digest "$1" "$2")"
+}
+
+container_image() {
+  local id=$1
+  case "$id" in
+    *-api|*-worker) reference backend "${id%%-*}" ;;
+    *-web) reference frontend "${id%%-*}" ;;
+    *) reference gateway "$id" ;;
+  esac
+}
 
 fail() {
   printf '测试失败：%s\n' "$*" >&2
@@ -17,11 +45,18 @@ fail() {
 }
 
 packet() {
-  printf '%s\n' "$1" | gzip -n > "$fixture/image"
-  sha256sum < "$fixture/image" > "$fixture/bundle"
+  local sha=$1 role
+  {
+    printf '%s\n' dlut-release-v1 "sha=$sha" "repository=${signed_repository:-$repository}" \
+      "platform=${signed_platform:-linux/amd64}"
+    for role in gateway frontend backend; do
+      printf '%s=%s\n' "$role" "$(digest "$role" "$sha")"
+    done
+  } > "$fixture/images.txt"
+  sha256sum < "$fixture/images.txt" > "$fixture/bundle"
   {
     wc -c < "$fixture/bundle"
-    cat "$fixture/bundle" "$fixture/image"
+    cat "$fixture/bundle" "$fixture/images.txt"
   } > "$fixture/packet"
 }
 
@@ -33,7 +68,7 @@ gh() {
   [[ $args == *" --repo $source "* &&
      $args == *" --signer-workflow $source/.github/workflows/deploy.yml "* &&
      $args == *" --source-ref refs/heads/main "* &&
-     $args == *" --source-digest ${SSH_ORIGINAL_COMMAND#release } "* &&
+     $args == *" --source-digest ${SSH_ORIGINAL_COMMAND##* } "* &&
      $args == *" --custom-trusted-root /etc/dlut-deploy/trusted-root.jsonl "* &&
      $args == *" --predicate-type https://slsa.dev/provenance/v1 "* &&
      $args == *" --deny-self-hosted-runners "* ]] || return 1
@@ -45,18 +80,25 @@ gh() {
 docker() {
   printf 'docker %s\n' "$*" >> "$fixture/log"
   local last=${!#} names="$fixture/names" running="$fixture/running"
+  local sha=${SSH_ORIGINAL_COMMAND##* } role
   case "$1" in
-    load) gzip -dc "$last" > "$fixture/loaded" ;;
+    pull)
+      [[ $2 == --platform && $3 == linux/amd64 ]] || return 1
+      for role in backend frontend gateway; do
+        if [[ $last == "$(reference "$role" "$sha")" ]]; then [[ $role != "${unavailable_role:-}" ]]; return; fi
+      done
+      return 1
+      ;;
     image)
       if [[ $2 == rm ]]; then return 0; fi
-      [[ $2 == inspect && ${last#*:} == "$(<"$fixture/loaded")" ]] || return 1
-      case "${last%:*}" in
-        "$app") role="gateway nginx" ;;
-        "$app-frontend") role="frontend node" ;;
-        "$app-backend") role="backend node" ;;
+      [[ $2 == inspect ]] || return 1
+      case "$last" in
+        "$(reference gateway "$sha")") role="gateway nginx" ;;
+        "$(reference frontend "$sha")") role="frontend node" ;;
+        "$(reference backend "$sha")") role="backend node" ;;
         *) return 1 ;;
       esac
-      echo "https://github.com/aimmetal-tech/dlut-all-in-one ${last#*:} $role"
+      echo "https://github.com/aimmetal-tech/dlut-all-in-one $sha $role linux/amd64"
       ;;
     container)
       case "$2" in
@@ -64,13 +106,13 @@ docker() {
           if [[ $last == '{{.Image}}' ]]; then
             local file
             for file in "$names"/*; do
-              if [[ -f $file ]]; then echo "$app:$(<"$file")"; fi
+              if [[ -f $file ]]; then container_image "$(<"$file")"; printf '\n'; fi
             done
           else
             ls -1 "$names"
           fi
           ;;
-        inspect) echo "$app:$(<"$names/$last")" ;;
+        inspect) container_image "$(<"$names/$last")"; printf '\n' ;;
         *) return 1 ;;
       esac
       ;;
@@ -92,17 +134,18 @@ docker() {
     create)
       [[ " $* " == *" --network ${app}_default "* && " $* " == *" --cap-drop=ALL "* &&
          " $* " == *" --security-opt=no-new-privileges "* ]] || return 1
-      local alias='' sha
-      sha=$(<"$fixture/loaded")
+      local alias=''
       if [[ " $* " == *" --publish 127.0.0.1:3000:3000 "* ]]; then
-        [[ " $* " == *" --user nginx "* && " $* " != *" --env-file "* ]] || return 1
+        [[ $last == "$(reference gateway "$sha")" && " $* " == *" --user nginx "* &&
+           " $* " != *" --env-file "* ]] || return 1
       elif [[ " $* " == *" --network-alias dlut-web "* ]]; then
-        [[ " $* " == *" --user node "* && " $* " != *" --env-file "* ]] || return 1
+        [[ $last == "$(reference frontend "$sha")" && " $* " == *" --user node "* &&
+           " $* " != *" --env-file "* ]] || return 1
         alias=-web
       else
         [[ " $* " != *" --publish "* && " $* " == *" --env-file $database_env "* &&
            " $* " == *" --mount type=volume,src=$app-files,dst=/files "* &&
-           " $* " == *" --user node "* ]] || return 1
+           " $* " == *" --user node "* && " $* " == *" $(reference backend "$sha") "* ]] || return 1
         if [[ $last == app.workers.runner ]]; then
           alias=-worker
         else
@@ -135,7 +178,7 @@ docker() {
 
 sleep() { :; }
 timeout() {
-  if [[ $1 == --kill-after=2s && $2 == 4s && $3 == docker ]]; then
+  if [[ $1 == --kill-after=* && $3 == docker ]]; then
     shift 2
     "$@"
   else
@@ -159,15 +202,23 @@ invoke() {
     export XDG_RUNTIME_DIR="$fixture/run" SSH_ORIGINAL_COMMAND="$requested"
     agent_env="$fixture/agent.env"
     database_env="$fixture/database.env"
+    acr_image_file="$fixture/acr-image"
     # 临时文件由测试用户创建，只模拟所有者，权限仍取自文件。
     stat() {
       if [[ $2 == %u:%a && $3 == "$agent_env" ]]; then
         command stat -c "${agent_owner:-0}:%a" "$3"
+      elif [[ $2 == %u:%a && $3 == "$acr_image_file" ]]; then
+        command stat -c '0:%a' "$3"
       else
         command stat "$@"
       fi
     }
-    preflight() { check_agent_env; echo linux/amd64; }
+    preflight() {
+      check_agent_env
+      check_acr_image
+      target_platform=linux/amd64
+      printf '%s\n' "$target_platform"
+    }
     main
   ) < "$fixture/packet" > "$fixture/out" 2>&1
   rc=$?
@@ -178,6 +229,36 @@ invoke() {
 }
 
 packet "$first"
+(
+  publish=$PWD/scripts/publish-acr.sh
+  cd "$fixture"
+  export GITHUB_SHA="$first" ACR_IMAGE="acr-public.example.aliyuncs.com/$repository"
+  export ACR_USERNAME=mock-ci-user ACR_PASSWORD=mock-ci-password
+  # The publisher invokes this mock in its Bash process.
+  # shellcheck disable=SC2329
+  docker() {
+    case "$1" in
+      version) echo linux/amd64 ;;
+      login)
+        read -r password
+        [[ $password == mock-ci-password && $2 == acr-public.example.aliyuncs.com &&
+           $3 == --username && $4 == mock-ci-user && $5 == --password-stdin ]]
+        ;;
+      tag) [[ $2 == dlut-devzone-aio*":$GITHUB_SHA" && $3 == "$ACR_IMAGE:"*"$GITHUB_SHA" ]] ;;
+      push)
+        local tag=${2##*:} role=${2##*:}
+        role=${role%%-*}
+        [[ $2 == "$ACR_IMAGE:$role-$GITHUB_SHA" && ! -v ACR_USERNAME && ! -v ACR_PASSWORD ]] || return 1
+        printf '%s: digest: %s size: 812\n' "$tag" "$(digest "$role" "$GITHUB_SHA")"
+        ;;
+      *) return 1 ;;
+    esac
+  }
+  export -f docker digest
+  cp images.txt expected.text
+  bash "$publish" >/dev/null
+  cmp -s images.txt expected.text
+)
 # 用真实发送脚本接入模拟 SSH，确保客户端和服务端对输入帧的约定一致。
 mkdir "$fixture/bin" "$fixture/release"
 cat > "$fixture/bin/ssh" <<'MOCK'
@@ -187,13 +268,13 @@ set -eu
 [[ ! -v PRIVATE_KEY && ! -v SSH_KNOWN_HOSTS ]]
 case "${!#}" in
   check) echo linux/arm64 ;;
-  "release $GITHUB_SHA") cat ;;
+  "prepare $GITHUB_SHA"|"release $GITHUB_SHA") cat ;;
   *) exit 1 ;;
 esac
 MOCK
 chmod +x "$fixture/bin/ssh"
 cp "$fixture/bundle" "$fixture/release/bundle.jsonl"
-cp "$fixture/image" "$fixture/release/image.tar.gz"
+cp "$fixture/images.txt" "$fixture/release/images.txt"
 (
   sender=$PWD/scripts/dispatch-deploy.sh
   cd "$fixture"
@@ -204,9 +285,14 @@ cp "$fixture/image" "$fixture/release/image.tar.gz"
   grep -Fxq 'runner=ubuntu-24.04-arm' "$GITHUB_OUTPUT"
   bash "$sender" release > "$fixture/from-client"
   cmp "$fixture/packet" "$fixture/from-client"
+  bash "$sender" prepare > "$fixture/from-client"
+  cmp "$fixture/packet" "$fixture/from-client"
 )
 invoke ok check
 [[ $(<"$fixture/out") == linux/amd64 ]] || fail "架构输出错误"
+printf 'https://wrong.example/%s\n' "$repository" > "$fixture/acr-image"
+invoke reject check
+printf '%s/%s\n' "$fixture_registry" "$repository" > "$fixture/acr-image"
 for invalid in '' 'docker ps' 'release main' "release $first extra" "release $first; true"; do
   invoke reject "$invalid"
   [[ ! -s $fixture/log ]] || fail "非法命令进入发布流程"
@@ -284,9 +370,24 @@ if grep -Eq 'mock-secret|mock-vector-key|mock-trace-key' "$fixture/log" "$fixtur
   fail "正常发布没有保留上一版"
 
 packet "$third"
+invoke ok "prepare $third"
+[[ $(<"$fixture/running") == "$second" ]] || fail "预拉取动了旧容器"
+[[ $(grep -c '^docker pull --platform linux/amd64 ' "$fixture/log") == 3 ]] || fail "没有拉取三只镜像"
+if grep -Eq '^docker (image rm|create|stop|rename|run|start) ' "$fixture/log"; then fail "预拉取执行了切换"; fi
+
+signed_repository=wrong/dlut-all-in-one packet "$third"
+invoke reject "release $third"
+[[ $(<"$fixture/log") == verify && $(<"$fixture/running") == "$second" ]] || fail "错误仓库进入拉取流程"
+signed_platform=linux/arm64 packet "$third"
+invoke reject "release $third"
+[[ $(<"$fixture/log") == verify && $(<"$fixture/running") == "$second" ]] || fail "错误架构进入拉取流程"
+packet "$third"
+unavailable_role=frontend invoke reject "release $third"
+[[ $(<"$fixture/running") == "$second" ]] || fail "拉取失败后旧服务失效"
+if grep -Fq 'docker stop' "$fixture/log"; then fail "镜像未拉齐就停止了旧服务"; fi
 invoke reject "release $third" "$third"
-grep -Fxq "docker image rm $expected_app:$third" "$fixture/log" || fail "失败版本的镜像没有清理"
-if grep -Fxq "docker image rm $expected_app:$second" "$fixture/log"; then fail "回滚版本被误删"; fi
+grep -Fxq "docker image rm $(reference gateway "$third")" "$fixture/log" || fail "失败版本的镜像没有清理"
+if grep -Fxq "docker image rm $(reference gateway "$second")" "$fixture/log"; then fail "回滚版本被误删"; fi
 [[ $(<"$fixture/running") == "$second" && $(<"$fixture/names/$expected_app") == "$second" ]] ||
   fail "健康检查失败后未恢复旧容器"
 for role in web api worker; do
