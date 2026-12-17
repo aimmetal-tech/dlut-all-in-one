@@ -203,11 +203,12 @@ invoke() {
     agent_env="$fixture/agent.env"
     database_env="$fixture/database.env"
     acr_image_file="$fixture/acr-image"
+    worker_limits_file="$fixture/worker-limits"
     # 临时文件由测试用户创建，只模拟所有者，权限仍取自文件。
     stat() {
       if [[ $2 == %u:%a && $3 == "$agent_env" ]]; then
         command stat -c "${agent_owner:-0}:%a" "$3"
-      elif [[ $2 == %u:%a && $3 == "$acr_image_file" ]]; then
+      elif [[ $2 == %u:%a && ( $3 == "$acr_image_file" || $3 == "$worker_limits_file" ) ]]; then
         command stat -c '0:%a' "$3"
       else
         command stat "$@"
@@ -216,6 +217,7 @@ invoke() {
     preflight() {
       check_agent_env
       check_acr_image
+      check_worker_limits
       target_platform=linux/amd64
       printf '%s\n' "$target_platform"
     }
@@ -293,6 +295,11 @@ invoke ok check
 printf 'https://wrong.example/%s\n' "$repository" > "$fixture/acr-image"
 invoke reject check
 printf '%s/%s\n' "$fixture_registry" "$repository" > "$fixture/acr-image"
+printf '0 320\n' > "$fixture/worker-limits"
+chmod 640 "$fixture/worker-limits"
+invoke reject check
+printf '0.50 320\n' > "$fixture/worker-limits"
+invoke ok check
 for invalid in '' 'docker ps' 'release main' "release $first extra" "release $first; true"; do
   invoke reject "$invalid"
   [[ ! -s $fixture/log ]] || fail "非法命令进入发布流程"
@@ -359,6 +366,9 @@ for bad in COZELOOP_PROJECT=bad/label COZELOOP_PROJECT=mock-secret COZELOOP_ENVI
 done
 printf 'COZELOOP_PROJECT=dlut-devzone-aio\nCOZELOOP_ENVIRONMENT=production\nCOZELOOP_API_BASE_URL=https://api.coze.cn\nCOZELOOP_TRACING_SAMPLING_RATE=0.25\n' >> "$fixture/agent.env"
 invoke ok "release $second"
+limits=$(grep -F -- ' --cpus 0.50 --memory 320m --memory-swap 320m ' "$fixture/log")
+[[ $limits == docker\ create*' python -m app.workers.runner' && $limits != *$'\n'* ]] ||
+  fail "Worker 资源上限未准确应用到后台容器"
 grep -Fq -- '--env DLUT_WORKER_RELEASE_GATE=/tmp/dlut-worker-enabled' "$fixture/log" || fail "后台允许在入口探活前处理任务"
 gateway=$(awk -v app="$expected_app" '$0=="docker start " app {print NR}' "$fixture/log")
 activation=$(awk -v app="$expected_app-worker" '$0=="docker exec " app " touch /tmp/dlut-worker-enabled" {print NR}' "$fixture/log")

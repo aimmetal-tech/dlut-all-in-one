@@ -17,9 +17,11 @@ trusted_root=/etc/dlut-deploy/trusted-root.jsonl
 agent_env=/etc/dlut-deploy/agent.env
 database_env=/etc/dlut-deploy/database.env
 acr_image_file=/etc/dlut-deploy/acr-image
+worker_limits_file=/etc/dlut-deploy/worker-limits
 acr_image=
 target_platform=
 env_args=()
+worker_limits=()
 work=
 new_images=()
 retired=()
@@ -72,6 +74,21 @@ check_acr_image() {
   [[ ${acr_image%%/*} == *.aliyuncs.com ]] || fail "拉取端点必须使用 ACR 官方域名"
 }
 
+check_worker_limits() {
+  worker_limits=()
+  [[ -e $worker_limits_file || -L $worker_limits_file ]] || return 0
+  [[ -f $worker_limits_file && ! -L $worker_limits_file && -r $worker_limits_file &&
+     $(stat -c %u:%a "$worker_limits_file") =~ ^0:[46]40$ ]] ||
+    fail "worker-limits 必须由 root 管理，权限为 0640 或 0440，且 deploy 可读"
+  local -a lines
+  local pattern='^([0-9]{1,4}([.][0-9]{1,3})?) ([1-9][0-9]{2,5})$'
+  mapfile -t lines < "$worker_limits_file"
+  [[ ${#lines[@]} == 1 && ${lines[0]} =~ $pattern ]] || fail "worker-limits 格式为 CPU 核数和内存 MiB，例如 0.50 320"
+  local cpus=${BASH_REMATCH[1]} memory=${BASH_REMATCH[3]}
+  [[ $cpus =~ [1-9] ]] || fail "Worker CPU 核数必须大于零"
+  worker_limits=(--cpus "$cpus" --memory "${memory}m" --memory-swap "${memory}m")
+}
+
 preflight() {
   [[ $(id -un) == deploy && $EUID != 0 ]] || fail "必须以 deploy 身份运行"
   [[ ! -w /var/run/docker.sock ]] || fail "deploy 可以操作系统 Docker，拒绝继续"
@@ -83,6 +100,7 @@ preflight() {
     fail "database.env 只能有一行 DATABASE_URL"
   check_agent_env
   check_acr_image
+  check_worker_limits
   local tool security
   for tool in docker gh systemctl loginctl flock ss curl timeout; do
     command -v "$tool" >/dev/null || fail "缺少依赖 $tool"
@@ -262,7 +280,7 @@ release() {
     --mount "type=volume,src=$app-data,dst=/home/node/.local/share/DLUT-DevZone-AIO" \
     --env-file "$database_env" "${env_args[@]}" "$backend")
   ids[$app-api]=$id
-  id=$(docker create "${common[@]}" --user node "${files[@]}" --env-file "$database_env" \
+  id=$(docker create "${common[@]}" "${worker_limits[@]}" --user node "${files[@]}" --env-file "$database_env" \
     "${env_args[@]}" --env DLUT_HEARTBEAT=/tmp/dlut-worker \
     --env DLUT_WORKER_RELEASE_GATE=/tmp/dlut-worker-enabled "$backend" python -m app.workers.runner)
   ids[$app-worker]=$id

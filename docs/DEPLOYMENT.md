@@ -75,6 +75,7 @@ bash scripts/setup-server.sh /root/actions.pub
 | `/etc/ssh/authorized_keys/deploy` | 仅包含专用部署公钥及限制选项 |
 | `/etc/dlut-deploy/trusted-root.jsonl` | 验证构建证明的可信根 |
 | `/etc/dlut-deploy/acr-image` | 服务器允许拉取的 ACR 仓库 |
+| `/etc/dlut-deploy/worker-limits` | 可选的 Worker CPU 和内存上限 |
 | `/etc/ssh/sshd_config` | 在文件末尾维护专属的 `Match User deploy` 块 |
 
 脚本会验证 `sshd -t` 和 `sshd -T` 的生效规则，检查 root 的配置未变，通过后重新加载 `ssh.service` 或 `sshd.service`。为避免非交互 SSH 读取用户可改写的 Bash 启动文件，必要时会将 deploy 的登录 shell 更改为 `/bin/sh`。应用过程中失败会尝试恢复原文件及 shell。更新服务端入口、轮换公钥或刷新可信根时，用审核过的文件再次执行安装命令。普通工作流没有更新这些文件的权限。
@@ -183,6 +184,7 @@ install -o root -g deploy -m 0640 /root/agent.env /etc/dlut-deploy/agent.env
 - 网关 `dlut-devzone-aio` 使用 nginx 用户，仅发布 `127.0.0.1:3000`。另三个容器名带 `-web`、`-api`、`-worker` 后缀，以非 root 身份运行。仅 API 和 Worker 接收模型及数据库配置。API 和 Worker 共用后端镜像，Next.js 与网关没有数据库或学校会话卷。
 - 受限入口核对全部镜像的来源、角色、SHA 及运行用户，先创建候选组，停止旧入口和写入者，再运行后端镜像中的 `python -m app.cli migrate`。迁移核对旧表结构及版本，保留旧记录，在同一事务中登记 Alembic 基线。不要手动 stamp 未核实的数据库。
 - 按 API、前端、Worker、网关的顺序启动并检查各容器。Worker 先连接数据库、写入心跳，入口的 `/api/health` 和 `/sign-in` 通过后才开始同步和处理队列。启动失败时记录失败容器的状态、退出码和 OOM 标记。迁移或启动失败会清理候选组，恢复所有重命名为 `-previous` 的旧容器。支持从单容器首次升级。回退不会回滚数据库写入，后续数据库迁移需要保持向后兼容。
+- 在启用 cgroup v2、systemd 和 CPU、内存委托的 Rootless Docker 主机上，可由管理员设置 `/etc/dlut-deploy/worker-limits`，所有者为 `root:deploy`，权限为 `0640`。文件格式为单行 CPU 核数和内存 MiB，例如 `0.50 320`。限制仅应用于新创建的 Worker 容器，并关闭该容器的 swap 额度。[Rootless Docker 资源限制说明](https://docs.docker.com/engine/security/rootless/tips/#limiting-resources)
 - 命名卷 `dlut-devzone-aio-data` 挂载到 `/home/node/.local/share/DLUT-DevZone-AIO`。首次使用需要在服务器版工具箱里登录学校账号。切换版本不会删除数据卷，也不会回滚卷内数据。不要同时启动两个使用这一数据卷的实例。
 
 在服务器本机执行 `curl -fsS http://127.0.0.1:3000/api/health`，应返回 `{"ok":true}`。该接口只检查 API 内部运行进程、数据库、Alembic 基线和向量扩展。单独请求它不会检查前端或 Worker，也不会访问学校或读取会话。如果预检失败，先检查 deploy 的用户级 systemd 服务、权限、主机记录和端口占用。如果验签失败，核对仓库、分支和可信根，禁止跳过验签。若自动回滚失败，用管理员账号核对各组容器的运行状态及端口占用，再恢复已知可用的版本。
