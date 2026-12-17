@@ -4,7 +4,7 @@ export type Reference = { version?: number; key: string; number: number; title: 
 export type ChatInput = { question: string; history: { question: string; references: Reference[]; publicAnswer?: string }[]; pinned?: Reference; channel?: "web" | "qq" };
 export const toolLabels = {
   list_notices: "浏览最新通知", search_notices: "检索通知", read_notice: "阅读通知原文",
-  search_wiki: "查询规则库", get_student_profile: "核对教务档案", get_timetable: "查询课表",
+  get_student_profile: "核对教务档案", get_timetable: "查询课表",
   manage_follow: "管理关注", get_previous_answer: "读取上条公开回答",
 } as const;
 export type AgentTool = keyof typeof toolLabels;

@@ -188,6 +188,9 @@ def test_partial_upgrade_and_drift(database):
         migrate(legacy.render_as_string(hide_password=False))
         with db.connect() as c:
             assert c.scalar(text("SELECT max(version) FROM schema_migrations")) == 5
+            assert c.scalar(text("SELECT version_num FROM alembic_version")) == "remove_wiki"
+            assert c.scalar(text("SELECT to_regclass(current_schema()||'.wiki_rules')")) is None
+            assert c.scalar(text("SELECT to_regclass(current_schema()||'.wiki_sources')")) is None
     finally:
         db.dispose()
         with engine.begin() as c:

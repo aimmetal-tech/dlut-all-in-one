@@ -51,13 +51,13 @@ test("三种口语浏览由模型选择列表，日期稳定、10 条可点，�
   const {index}=await fixture(t);
   for(const question of ["最近有啥通知","学校有啥动静","这几天发了什么"]) {
     let calls=0;
-    const {done,text,events}=await run(question,{index,wiki:async()=>assert.fail("未选择 Wiki"),
+    const {done,text,events}=await run(question,{index,
       student:async()=>assert.fail("不读教务"),follow:async()=>assert.fail("不写关注"),
       vectors:{encode:async()=>assert.fail("不编码列表")},
       model:async ({tools,choice,onText})=>{
         assert.equal(choice,undefined);
         assert.equal(++calls,1);
-        assert.deepEqual(tools.map(t=>t.name),["list_notices","search_notices","read_notice","search_wiki","get_student_profile","get_timetable","manage_follow"]);
+        assert.deepEqual(tools.map(t=>t.name),["list_notices","search_notices","read_notice","get_student_profile","get_timetable","manage_follow"]);
         onText("过渡内容");
         return [reply("过渡内容"),call("list_notices")];
       }});
@@ -91,15 +91,12 @@ test("问候与澄清不检查通知库，错误参数只作为观察，模型�
   assert.equal(corrected.done.sources.length,2);
 });
 
-test("规则、搜索、读文和个人工具在同一循环内组合，私有信息不进入公开向量或步骤",async t=>{
+test("搜索、读文和个人工具在同一循环内组合，私有信息不进入公开向量或步骤",async t=>{
   const {index}=await fixture(t);
-  const article=(await index.read("campus/1"))!;
-  const rule="预选不分先后";
-  const fake=script([call("search_wiki",{query:"选课规则"})],[call("get_student_profile"),call("get_timetable",{from:"2026-12-15",to:"2026-12-15"})],
-    [call("search_notices",{terms:["选课公告"]})],[call("read_notice",{keys:["campus/12"]})],"按规则预选不分先后[1]，见当期选课通知[2]。");
+  const fake=script([call("get_student_profile"),call("get_timetable",{from:"2026-12-15",to:"2026-12-15"})],
+    [call("search_notices",{terms:["选课公告"]})],[call("read_notice",{keys:["campus/12"]})],"见当期选课通知[1]。");
   const {done}=await run("我的课表和选课有没有冲突？",{
-    index,wiki:async()=>[{topic:"选课",subject:"预选",rule,scope:"",article,
-      evidence:{key:article.key,version:article.version!,location:"正文",period:"2026",formal:true,quote:rule}}],
+    index,
     student:async req=>req.profile?{profile:{name:"模拟隐私",studentNumber:"2024123456"}}:
       {timetable:{semester:"1",currentSemester:"1",semesters:[{value:"1",label:"秋季"}],startDate:"2026-09-01",endDate:"2027-01-10",
         weeks:[1],currentWeek:1,periods:[],courses:[],sessions:[]}},
@@ -107,13 +104,13 @@ test("规则、搜索、读文和个人工具在同一循环内组合，私有�
     model:async args=>{
       const content=JSON.stringify(args.messages);
       assert.doesNotMatch(content,/模拟隐私|2024123456/);
-      if(args.messages.length>=5)assert.match(content,/2024/);
+      if(args.messages.length>=3)assert.match(content,/2024/);
       return fake(args);
     }});
-  assert.deepEqual(done.steps?.map(s=>s.tool),["search_wiki","get_student_profile","get_timetable","search_notices","read_notice"]);
+  assert.deepEqual(done.steps?.map(s=>s.tool),["get_student_profile","get_timetable","search_notices","read_notice"]);
   assert.equal(done.reusable,undefined);
   assert.doesNotMatch(JSON.stringify(done.steps),/2024|2026|选课|校区/);
-  assert.deepEqual(done.sources.map(s=>s.number),[1,2]);
+  assert.deepEqual(done.sources.map(s=>s.number),[1]);
 });
 
 test("网页只在显式改写时读取上次公开回答，旧版本和个人回复不可再用",async t=>{
@@ -238,24 +235,32 @@ test("QQ 只允许改写最近已送达的公开回答，下一条私有回复�
   assert.equal((await db.get("SELECT count(*) n FROM messages"))?.n,0);
 });
 
-test("具体学期不能只引用通用规则，补读当期原文后才交付，超时可换工具",async t=>{
+test("具体学期不能只引用无关通知，补读当期原文后才交付，超时可换工具",async t=>{
   const {index}=await fixture(t);
-  const general=(await index.read("campus/1"))!;
   const title="2025-2026学年第三学期（夏季）本科生选课工作安排";
   await index.merge([{source:"campus",status:"ok",notices:[{
     title,source:"campus",date:"2026-06-11",url:noticeRef("campus","81")!.url}]}],false);
   await index.save("campus/81","夏季补退选截止到7月3日",[]);
-  const rule="选课规则";
   const {text}=await run("2026年开发区校区夏季小学期的补退选时间",{
-    index,wiki:async()=>[{topic:"选课",subject:"预选",rule,scope:"",article:general,
-      evidence:{key:general.key,version:general.version!,location:"正文",period:"2023",formal:true,quote:rule}}],
-    model:script([call("search_wiki",{query:"选课规则"})],"按照旧办法，没有补退选[1]。",
-      [call("search_notices",{terms:["本科生选课工作安排"]})],[call("read_notice",{keys:["campus/81"]})],
-      "7月3日截止[2]。")
+    index,
+    model:script([call("search_notices",{terms:["本科生选课工作安排","校区选课公告"]})],[call("read_notice",{keys:["campus/1"]})],
+      "按照旧办法，没有补退选[1]。",[call("read_notice",{keys:["campus/81"]})],"7月3日截止[2]。")
   });
   assert.equal(text,"7月3日截止[2]。");
-  const fallback=await run("帮我查选课",{index,wiki:async()=>{throw new DOMException("hidden","TimeoutError")},
-    model:script([call("search_wiki",{query:"选课规则"})],[call("search_notices",{terms:["校区选课"]})],
+  let timedOut=false;
+  const flaky={
+    status:()=>index.status(),
+    read:(key:string)=>index.read(key),
+    hasContent:()=>index.hasContent(),
+    list:index.list.bind(index),
+    current:index.current.bind(index),
+    search:async (input:Parameters<typeof index.search>[0],signal?:AbortSignal)=>{
+      if(!timedOut){timedOut=true;throw new DOMException("hidden","TimeoutError");}
+      return index.search(input,signal);
+    },
+  };
+  const fallback=await run("帮我查选课",{index:flaky,
+    model:script([call("search_notices",{terms:["选课"]})],[call("search_notices",{terms:["校区选课"]})],
       [call("read_notice",{keys:["campus/12"]})],"预选不分先后[1]。")});
   assert.ok(fallback.done.steps?.[0].failed);
   assert.doesNotMatch(JSON.stringify(fallback.events),/hidden/);

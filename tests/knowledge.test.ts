@@ -8,59 +8,11 @@ import { NoticeIndex } from "../backend/runtime/lib/notices/index.ts";
 import { noticeRef, type Notice } from "../frontend/src/lib/notices/feed.ts";
 import { archiveFiles, archivedFile, publicDocument, extractPublic } from "../backend/runtime/lib/notices/archive.ts";
 import { drain, type Job } from "../backend/runtime/lib/notices/jobs.ts";
-import { compileWiki, lookupWiki } from "../backend/runtime/lib/agent/wiki.ts";
 import { answerNotices } from "../backend/runtime/lib/agent/assistant.ts";
-import type { Model } from "../backend/runtime/lib/agent/model.ts";
-
-const topic="本科生选课";
-const quote="预选阶段选课不分时间先后，超过容量会进行抽签。";
-const model=(text=quote):Model=>async()=>[{type:"tool_use",name:"wiki_rules",id:"r",input:{
-  rules:[{topic,subject:"预选要抢吗",scope:"",quote:text,part:"body",start:"",end:""}],
-}}];
 
 function item(id:number,title:string):Notice {
   return {title,source:"campus",date:"2026-06-01",url:noticeRef("campus",String(id))!.url};
 }
-
-test("独立学期才形成规则，沿用原文引用；改稿、撤稿和迟到分析会失效",async t=>{
-  const index=new NoticeIndex(await testDatabase(t));
-  const docs=[item(1,"2025年秋季选课"),item(2,"2025年秋季选课"),item(3,"2026年春季选课")];
-  await index.merge([{source:"campus",status:"ok",notices:docs}],true);
-  const find=(question="预选要抢吗")=>lookupWiki(index,question);
-  for(let i=1;i<=3;i++){
-    const key="campus/"+i;
-    await index.save(key,quote,[]);
-    await compileWiki(index,{key,version:(await index.version(key))!.id},model());
-    assert.equal((await find()).length,i===3?1:0);
-  }
-  const events:string[]=[];
-  await answerNotices({question:"预选要抢吗",history:[]},{index,wiki:find,model:async()=>assert.fail("规则直答不应调用模型")},
-    new AbortController().signal,e=>{if(e.type==="done")events.push(e.sources[0].title);else if(e.type==="delta")events.push(e.text);},"rag");
-  assert.match(events[0],/抽签.*\[1\]/);
-  assert.equal(events[1],"2026年春季选课");
-  const key="campus/3", version=(await index.version(key))!.id;
-  await index.save(key,"新文件未给出具体规则。",[]);
-  await compileWiki(index,{key,version},model());
-  assert.equal((await find()).length,0);
-  await index.merge([{source:"campus",status:"ok",notices:[docs[0]]}],true);
-  assert.equal(await index.read(key),undefined);
-});
-
-test("正式制度可独立生效，不接受伪造引文，存在冲突则回查原文",async t=>{
-  const index=new NoticeIndex(await testDatabase(t));
-  await index.merge([{source:"campus",status:"ok",notices:[item(4,"选课管理办法"),item(5,"选课管理办法修订")]}],true);
-  const key="campus/4";
-  await index.save(key,quote,[]);
-  const job={key,version:(await index.version(key))!.id};
-  await compileWiki(index,job,model("任何情况都可以随时选课。"));
-  assert.deepEqual(await lookupWiki(index,"预选要抢吗"),[]);
-  await compileWiki(index,job,model());
-  assert.equal((await lookupWiki(index,"预选要抢吗")).length,1);
-  const changed="预选阶段必须按照先后次序选课。";
-  await index.save("campus/5",changed,[]);
-  await compileWiki(index,{key:"campus/5",version:(await index.version("campus/5"))!.id},model(changed));
-  assert.equal((await lookupWiki(index,"预选要抢吗")).length,0);
-});
 
 test("并发归档不重复领取，拦截验证页、公开附件去重，删除引用立即不可下载",async t=>{
   const db=await testDatabase(t),index=new NoticeIndex(db);

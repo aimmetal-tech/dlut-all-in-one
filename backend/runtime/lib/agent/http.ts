@@ -1,4 +1,3 @@
-import { lookupWiki } from "./wiki.ts";
 import { AuthError, isWhistleExpired, whistleExpired } from "../auth/errors.ts";
 import { schoolAccount } from "../auth/school.ts";
 import { accountVersion } from "../auth/session.ts";
@@ -76,7 +75,7 @@ export function service() {
   if (!config) return null;
   const index = noticeIndex();
   const client=bgeM3();
-  return { model:createModel(config), index, wiki:(question:string)=>lookupWiki(index,question), vectors:client && noticeVectors(index,client), sync:startNoticeSync };
+  return { model:createModel(config), index, vectors:client && noticeVectors(index,client), sync:startNoticeSync };
 }
 
 export async function answerForUser(user: string, active: () => boolean | Promise<boolean>, input: ChatInput, assistant: Assistant,
@@ -146,12 +145,12 @@ export async function handleChat(req: Request, store?: SiteStore, connect: () =>
   const signal = AbortSignal.any([req.signal, stop.signal, timeout]);
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
-      const observation=observeChat("web",[userId,id,firstPosition],retry);
+      const observation=observeChat("web",[userId,id,firstPosition],retry,{question,history,retry});
       let delivery: Delivery="error";
+      let answer = "";
       const encoder = new TextEncoder();
       const send = (event: ChatEvent) => controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
       try {
-        let answer = "";
         const emit = async (event: AnswerEvent) => {
           if (event.type === "delta") {
             observation?.visible();
@@ -189,7 +188,7 @@ export async function handleChat(req: Request, store?: SiteStore, connect: () =>
           else send({ type: "error", text });
         }
       } finally {
-        observation?.finish(stop.signal.aborted || req.signal.aborted ? "cancelled" : delivery);
+        observation?.finish(stop.signal.aborted || req.signal.aborted ? "cancelled" : delivery, answer || undefined);
         if (!stop.signal.aborted) controller.close();
       }
     },

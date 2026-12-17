@@ -3,7 +3,6 @@ import { isSoftware, noticeRef } from "./feed.ts";
 import { noticeIndex, pollInterval, type NoticeIndex } from "./index.ts";
 import { getFeeds, getNoticeArchive } from "./server.ts";
 import { bgeM3 } from "./embedding.ts";
-import { compileWiki } from "../agent/wiki.ts";
 import { archiveFiles } from "./archive.ts";
 import { drain, type Job } from "./jobs.ts";
 import { syncVectors } from "./vectors.ts";
@@ -120,7 +119,6 @@ export function runQueues(index:NoticeIndex) {
   if(config) start("events",async job=>{
     await processEvents(pushStore(),index,createModel(config),Date.now(),job);
   });
-  if(config) start("wiki",job=>compileWiki(index,job,createModel(config)));
   if(client) start("vectors",async job=>{await syncVectors(index.db,client,undefined,job.key);});
 }
 

@@ -1,7 +1,7 @@
 import type { Database } from "../database.ts";
 import { extractor, FactError } from "../agent/proactive/facts.ts";
 
-type Task = "events" | "archive" | "vectors" | "wiki";
+type Task = "events" | "archive" | "vectors";
 export type Job = { id:number; task:Task; key:string; version:number; attempts:number; lease:string; failure:string|null };
 const maxFactAttempts = 3;
 

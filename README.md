@@ -47,11 +47,12 @@ FastAPI 和 Worker 仍各自用 Node.js 24 子进程运行校方连接、通知�
 | `EMBEDDING_API_KEY` | 硅基流动的独立密钥，用于 BGE-M3 语义检索。未配置时仍可使用关键词检索 |
 | `DLUT_QQ_TOKEN` | 与同机 nl_robot 共享的独立随机密钥，用于 QQ 私聊和主动通知。需配置对话模型并启用机器人插件 `dlut_assistant` |
 | `COZELOOP_TRACING`、`COZELOOP_WORKSPACE_ID`、`COZELOOP_API_TOKEN` | [在线问答追踪](#cozeloop-在线问答追踪)默认关闭。开启需设为 `true` 并填写数字空间 ID 和独立访问令牌 |
+| `COZELOOP_CAPTURE_CONTENT` | 默认 `false`（仅报结构化元数据）；设为 `true` 时在 Web/QQ 在线问答中额外上报 `input`/提示词/回答正文与工具入参出参（仍过滤密钥、Cookie 与浮点向量） |
 | `COZELOOP_PROJECT`、`COZELOOP_ENVIRONMENT` | 追踪的项目和环境标签，默认项目 `dlut-devzone-aio`，环境取 `NODE_ENV`，缺省为 `development`，生产镜像为 `production` |
 | `COZELOOP_API_BASE_URL` | 默认使用扣子罗盘 API 根地址 `https://api.coze.cn` |
 | `COZELOOP_TRACING_SAMPLING_RATE` | 按整次问答抽样，默认 `1` 全量，`0.1` 约为 10%，`0` 不采集 |
 
-服务每 5 分钟检查公开栏目，优先分析新通知。普通规则问答可以直接引用经核实的 Wiki 条目，具体时间、资格及变更查询当期原文。Wiki 仅用于问答。配置独立向量密钥后，pgvector 按当前版本检索。没有可用向量时仍能查关键词。
+服务每 5 分钟检查公开栏目，优先分析新通知。配置独立向量密钥后，pgvector 按当前版本检索。没有可用向量时仍能查关键词。
 
 站内下载和后台归档遇到校方图形验证码时，自动在本次校方会话中取图、本地识别并提交，错误后换图重试；自动验证未通过时仍保留学校原站入口。归档默认在数据目录下的 `attachments/`，可用 `ATTACHMENT_DIR` 指定独立挂载点。相同内容只存一份，失效原件退出下载与检索。公开规则和安排的 PDF、Word、Excel 在本地提取，符合范围的片段可发给模型服务。名单、成绩和含个人标识的附件只归档。
 
@@ -59,7 +60,7 @@ FastAPI 和 Worker 仍各自用 Node.js 24 子进程运行校方连接、通知�
 
 ## 智能助手
 
-网页和 QQ 共用 ReAct Agent。模型根据提问选择浏览列表、搜索通知、读原文、查规则、查个人资料或管理关注。网页可展开执行步骤，QQ 只显示最终结果。查询“最近有啥通知”默认按日期列出最新 10 篇，可以继续问“第二条具体怎么报名”。明确要求改写上一条公开回答时会复核引用，涉及个人资料的回答不能作为改写材料。
+网页和 QQ 共用 ReAct Agent。模型根据提问选择浏览列表、搜索通知、读原文、查个人资料或管理关注。网页可展开执行步骤，QQ 只显示最终结果。查询“最近有啥通知”默认按日期列出最新 10 篇，可以继续问“第二条具体怎么报名”。明确要求改写上一条公开回答时会复核引用，涉及个人资料的回答不能作为改写材料。
 
 网页回答支持 Markdown 标题、强调、表格、列表和代码块，点击引用编号可查看原文。「新对话」会保留旧记录，首轮成功后会话自动以首问命名。桌面使用左侧会话列表，小屏点击「会话列表」。删除会话前会提示确认。
 
@@ -68,7 +69,7 @@ FastAPI 和 Worker 仍各自用 Node.js 24 子进程运行校方连接、通知�
 ### CozeLoop 在线问答追踪
 
 1. 按 [CozeLoop 授权说明](https://loop.coze.cn/open/docs/cozeloop/authentication-for-sdk) 获取目标空间 ID 和具有 Trace 上报权限的个人访问令牌（PAT）。单独签发令牌，不要复用模型、向量或 QQ 密钥。
-2. 在本机 `.env.local` 填写 `COZELOOP_WORKSPACE_ID`、`COZELOOP_API_TOKEN`（只填令牌，不加 `Bearer`），设置 `COZELOOP_TRACING=true` 并重启服务。
+2. 在本机 `.env.local` 填写 `COZELOOP_WORKSPACE_ID`、`COZELOOP_API_TOKEN`（只填令牌，不加 `Bearer`），设置 `COZELOOP_TRACING=true` 并重启服务。如需同时在 CozeLoop 中查看 `input`、提示词、回答正文与工具入参/出参，可额外设置 `COZELOOP_CAPTURE_CONTENT=true`（仍会自动过滤密钥、Cookie 与浮点向量）。
 3. 默认全量采样。在同一网页会话提问后追问一次，在目标空间的 [Trace 列表](https://loop.coze.cn/open/docs/cozeloop/trace_integrate) 中查看两条 `agent.chat`。两轮的 `trace_id` 不同，`thread_id` 相同。
 
 同一工作空间可按项目和环境筛选。服务端给每个 Span 设置 `service_name` 和 `tags_string.project` 为项目名，`tags_string.environment` 为环境名。保留 `channel=web` 或 `channel=qq`。项目和环境名以英文字母或数字开头，只使用英文字母、数字、点、下划线和连字符，最长 64 位。请勿填入凭据或个人资料。

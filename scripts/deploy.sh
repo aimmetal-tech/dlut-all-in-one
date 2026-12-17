@@ -35,7 +35,7 @@ check_agent_env() {
   # 不执行文件内容，也不允许覆盖容器启动参数或从宿主环境继承变量。
   awk -F= '
     /^$/ || /^#/ { next }
-    /^(LLM_(API_KEY|BASE_URL|MODEL)|EMBEDDING_API_KEY|DLUT_QQ_TOKEN|COZELOOP_(TRACING|API_TOKEN|WORKSPACE_ID|API_BASE_URL|TRACING_SAMPLING_RATE|PROJECT|ENVIRONMENT))=[^[:space:]]+$/ && !seen[$1]++ {
+    /^(LLM_(API_KEY|BASE_URL|MODEL)|EMBEDDING_API_KEY|DLUT_QQ_TOKEN|COZELOOP_(TRACING|CAPTURE_CONTENT|API_TOKEN|WORKSPACE_ID|API_BASE_URL|TRACING_SAMPLING_RATE|PROJECT|ENVIRONMENT))=[^[:space:]]+$/ && !seen[$1]++ {
       keys[$1] = substr($0, length($1) + 2)
       next
     }
@@ -49,6 +49,7 @@ check_agent_env() {
     }
     END { exit (invalid_label("COZELOOP_PROJECT") || invalid_label("COZELOOP_ENVIRONMENT") || invalid || !seen["LLM_API_KEY"] || !seen["LLM_BASE_URL"] ||
                 (seen["COZELOOP_TRACING"] && keys["COZELOOP_TRACING"] !~ /^(true|false)$/) ||
+                (seen["COZELOOP_CAPTURE_CONTENT"] && keys["COZELOOP_CAPTURE_CONTENT"] !~ /^(true|false)$/) ||
                 (keys["COZELOOP_TRACING"] == "true" && (!seen["COZELOOP_API_TOKEN"] || !seen["COZELOOP_WORKSPACE_ID"])) ||
                 (seen["COZELOOP_WORKSPACE_ID"] && (keys["COZELOOP_WORKSPACE_ID"] !~ /^[1-9][0-9]*$/ || length(keys["COZELOOP_WORKSPACE_ID"]) > 19)) ||
                 (seen["COZELOOP_TRACING_SAMPLING_RATE"] && keys["COZELOOP_TRACING_SAMPLING_RATE"] !~ /^(0([.][0-9]+)?|1([.]0+)?)$/) ||

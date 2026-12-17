@@ -2,7 +2,6 @@
 import { createHash } from "node:crypto";
 import { answerNotices } from "../backend/runtime/lib/agent/assistant.ts";
 import { createModel, modelConfig } from "../backend/runtime/lib/agent/model.ts";
-import { lookupWiki } from "../backend/runtime/lib/agent/wiki.ts";
 import { noticeVectors } from "../backend/runtime/lib/agent/semantic.ts";
 import { bgeM3 } from "../backend/runtime/lib/notices/embedding.ts";
 import { NoticeIndex } from "../backend/runtime/lib/notices/index.ts";
@@ -45,7 +44,7 @@ async function run(sample, mode) {
   const start = performance.now();
   try {
     await answerNotices({ question, history: parent && history.has(parent) ? [history.get(parent)] : [] }, {
-      index, vectors, wiki:question=>lookupWiki(index,question), model: args => {
+      index, vectors, model: args => {
         calls++;
         inputs.push(fingerprint([args.system, args.messages]));
         return model(args);

@@ -82,7 +82,7 @@ function Answer({ turn, selected, open }: {
             <ol>
               {turn.steps.map((step, i) => (
                 <li key={i}>
-                  <span>{toolLabels[step.tool]}{step.failed ? " · 未完成" :
+                  <span>{toolLabels[step.tool] ?? "历史工具"}{step.failed ? " · 未完成" :
                     step.count !== undefined ? ` · ${step.count} ${step.tool === "read_notice" ? "篇" : "条"}` : ""}</span>
                 </li>
               ))}

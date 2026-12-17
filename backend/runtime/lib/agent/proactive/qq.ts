@@ -94,7 +94,7 @@ async function privateChat(store: PushStore, bot: string, qq: string, message: s
   if (!assistant) return respond("智能助手尚未配置。");
   const pinned=target ? references.find(r=>r.number===target) : reply && references.length===1 ? references[0] : undefined;
   if(target && !pinned)return respond("未找到该编号，请核对上一条消息。");
-  const observation=observeChat("qq",[binding.version,binding.chat_epoch]);
+  const observation=observeChat("qq",[binding.version,binding.chat_epoch],false,{question,history,pinned});
   const timeout=AbortSignal.any([signal,AbortSignal.timeout(90_000)]);
   const follow:Assistant["follow"]=async params=>{
     const result=await manageFollow(store,user,"qq",question,params,"qq:"+binding.version+":"+message,
@@ -132,11 +132,12 @@ async function privateChat(store: PushStore, bot: string, qq: string, message: s
     publicAnswer=undefined;
   }
   let delivery: Delivery="error";
+  const finalText = failure ? text : [text,...lines].join("\n");
   try {
-    const reply=failure ? await respond(text) : await respond([text,...lines].join("\n"),refs);
+    const reply=failure ? await respond(text) : await respond(finalText,refs);
     delivery=reply ? failure ?? "queued" : "inactive";
     return reply;
   } finally {
-    observation?.finish(signal.aborted ? "cancelled" : delivery);
+    observation?.finish(signal.aborted ? "cancelled" : delivery, finalText || undefined);
   }
 }

@@ -27,7 +27,6 @@ const list = tool("list_notices","浏览任意来源或指定栏目的最新公�
   limit:{type:"integer",minimum:1,maximum:10,description:"默认 10 条"},
   purpose:{type:"string",enum:["display","inspect"]},
 });
-const wiki = tool("search_wiki","查询经原文验证的常规规则和办事流程。返回带引用编号的条款。具体学期、当前资格、时间和例外还须查询当期通知。",{query:string},["query"]);
 const profile = tool("get_student_profile","获取当前用户的入学年份，回答个人身份问题或核对年级。姓名和学号由服务端直接显示。");
 const timetable = tool("get_timetable","按北京时间查询本人当前学期的真实排课和空闲时段。判断撞课时先核对活动日期。可按日期范围筛选，省略则根据问题筛选。",dates);
 const previous = tool("get_previous_answer","仅当用户明确要求缩写、改写或整理上条公开回答时使用，沿用返回的编号。不能作为新问题的事实依据。");
@@ -39,7 +38,7 @@ const follow = tool("manage_follow","处理本人明确提出的关注、订阅�
   digests:strings,hours:{type:"array",items:{type:"integer"}},
 },["op"]);
 
-export const agentTools = [list,search,read,wiki,profile,timetable,follow,previous];
+export const agentTools = [list,search,read,profile,timetable,follow,previous];
 const invalid = (data:string):Observation => ({data,error:true});
 
 export function createAgentTools(input:ChatInput,harness:Harness,assistant:Assistant,signal:AbortSignal,now:Date) {
@@ -52,7 +51,6 @@ export function createAgentTools(input:ChatInput,harness:Harness,assistant:Assis
   const definitions=agentTools.filter(t=>{
     if(t===list)return !!index.list;
     if(t===profile || t===timetable)return !!assistant.student;
-    if(t===wiki)return !!assistant.wiki;
     if(t===follow)return !!assistant.follow;
     if(t===previous)return !!last?.publicAnswer;
     return true;
@@ -156,19 +154,6 @@ export function createAgentTools(input:ChatInput,harness:Harness,assistant:Assis
       }
       return {data,count:lines.length,answer:lines.length ? lines.join("\n") : undefined};
     }
-    if(name===wiki.name) {
-      const query=params.query;
-      if(typeof query!=="string" || !query.trim() || query.length>300)return invalid("请给出简短的规则问题。");
-      const rules=await assistant.wiki!(query);
-      const data=[];
-      for(const r of rules){
-        if(r.article.version!==r.evidence.version || !await fresh(r.article))continue;
-        const {number}=cite(r.article,r.evidence.location+" · "+r.rule);
-        if(!hits.has(r.article.key))hits.set(r.article.key,{...r.article,snippet:r.rule,matchedTerms:[],bm25:null,matchType:"exact",ranks:{}});
-        data.push({number,key:r.article.key,title:r.article.title,date:r.article.date,scope:r.scope,rule:r.rule,location:r.evidence.location});
-      }
-      return {data,count:data.length};
-    }
     if(name===search.name && Array.isArray(params.terms) && !params.terms.length)return invalid("浏览最新列表请用 list_notices。");
     if(name===read.name && Array.isArray(params.keys) && params.keys.length<=3) {
       const refs=harness.reference?[harness.reference]:harness.data.references;
@@ -199,6 +184,7 @@ export function createAgentTools(input:ChatInput,harness:Harness,assistant:Assis
       });
       signal.throwIfAborted();
       if(Object.hasOwn(toolLabels,call.name)) {
+        assistant.observation?.toolOutput(result.data,result.answer);
         const step:ToolStep={tool:call.name as AgentTool,ms:Math.round(performance.now()-start),
           ...(result.count!==undefined?{count:result.count}:{}),...(result.error?{failed:true}:{})};
         steps.push(step);

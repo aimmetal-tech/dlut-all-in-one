@@ -119,8 +119,6 @@ export class NoticeIndex {
       SELECT key,$2,$3,$4,CASE WHEN live OR $5 THEN 0 ELSE 1 END,$6,coalesce(listed,$3) FROM notices WHERE key=$1 RETURNING id,silent`,
       key,hash,Date.now(),kind,!!previousId,snapshot);
     const version:number=row!.id;
-    await this.db.run(`UPDATE wiki_rules SET state='stale' WHERE state IN ('active','candidate')
-      AND id IN (SELECT rule_id FROM wiki_sources WHERE key=$1)`,key);
     await this.db.run("DELETE FROM jobs WHERE key=$1",key);
     await enqueue(this.db,'events',key,version,!row!.silent?10:0);
     if(removed) return;
@@ -130,7 +128,6 @@ export class NoticeIndex {
     await this.rememberFiles(key,version,files,row!.silent?0:10);
     await writePassages(this.db,key,version,"body",chunks(snapshot).map(c=>({body:c.text,location:"正文",hash:c.hash})));
     await enqueue(this.db,"vectors",key,version,row!.silent?0:10);
-    if(!key.startsWith("wechat/")) await enqueue(this.db,"wiki",key,version,row!.silent?0:10);
   }
 
   async merge(feeds:Feed[],archive:boolean) {

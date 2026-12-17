@@ -14,6 +14,7 @@ import { processEvents } from "../backend/runtime/lib/agent/proactive/delivery.t
 import { handleQQ } from "../backend/runtime/lib/agent/proactive/qq.ts";
 
 process.env.COZELOOP_TRACING = "false";
+process.env.COZELOOP_CAPTURE_CONTENT = "false";
 delete process.env.COZELOOP_API_TOKEN;
 const root = resolve(process.argv[2]);
 const python = join(root, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");

@@ -359,12 +359,12 @@ invoke ok check
 for bad in COZELOOP_PROJECT=bad/label COZELOOP_PROJECT=mock-secret COZELOOP_ENVIRONMENT=mock-trace-key \
   COZELOOP_PROJECT=mock-qq-token COZELOOP_ENVIRONMENT=mock-vector-key COZELOOP_ENVIRONMENT=.hidden \
   COZELOOP_TRACING_SAMPLING_RATE=1.1 COZELOOP_TRACING_SAMPLING_RATE=invalid COZELOOP_TRACING=false \
-  COZELOOP_API_BASE_URL=http://api.coze.cn COZELOOP_API_BASE_URL=https://api.coze.cn/v1 COZELOOP_UNEXPECTED=yes; do
+  COZELOOP_CAPTURE_CONTENT=yes COZELOOP_API_BASE_URL=http://api.coze.cn COZELOOP_API_BASE_URL=https://api.coze.cn/v1 COZELOOP_UNEXPECTED=yes; do
   printf '%s\n' "$bad" >> "$fixture/agent.env"
   invoke reject check
   sed -i '$d' "$fixture/agent.env"
 done
-printf 'COZELOOP_PROJECT=dlut-devzone-aio\nCOZELOOP_ENVIRONMENT=production\nCOZELOOP_API_BASE_URL=https://api.coze.cn\nCOZELOOP_TRACING_SAMPLING_RATE=0.25\n' >> "$fixture/agent.env"
+printf 'COZELOOP_PROJECT=dlut-devzone-aio\nCOZELOOP_ENVIRONMENT=production\nCOZELOOP_API_BASE_URL=https://api.coze.cn\nCOZELOOP_TRACING_SAMPLING_RATE=0.25\nCOZELOOP_CAPTURE_CONTENT=false\n' >> "$fixture/agent.env"
 invoke ok "release $second"
 limits=$(grep -F -- ' --cpus 0.50 --memory 320m --memory-swap 320m ' "$fixture/log")
 [[ $limits == docker\ create*' python -m app.workers.runner' && $limits != *$'\n'* ]] ||

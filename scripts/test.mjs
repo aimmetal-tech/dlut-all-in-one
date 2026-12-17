@@ -32,7 +32,7 @@ try {
       await admin.run("CREATE SCHEMA "+schema);
       const r=spawnSync(process.execPath,["scripts/backend.mjs","test",...args.slice(1)],
         {stdio:"inherit",env:{...process.env,TEST_DATABASE_URL:scoped.href,DLUT_TEST_SCHEMA:schema,DATABASE_URL:"",
-          LLM_API_KEY:"",LLM_BASE_URL:"",EMBEDDING_API_KEY:"",DLUT_QQ_TOKEN:"",COZELOOP_TRACING:"false"}});
+          LLM_API_KEY:"",LLM_BASE_URL:"",EMBEDDING_API_KEY:"",DLUT_QQ_TOKEN:"",COZELOOP_TRACING:"false",COZELOOP_CAPTURE_CONTENT:"false"}});
       if(r.error)throw r.error;
       if(r.status!==0)process.exitCode=r.status??1;
     } finally {
@@ -43,7 +43,7 @@ try {
   if (args[0]!=="--backend") {
   const result=spawnSync(process.execPath,["--test","--test-concurrency=4",...(args.length?args:["tests/*.test.ts"])],
     {stdio:"inherit",env:{...process.env,TEST_DATABASE_URL:url,DATABASE_URL:"",LLM_API_KEY:"",LLM_BASE_URL:"",EMBEDDING_API_KEY:"",DLUT_QQ_TOKEN:"",
-      COZELOOP_TRACING:"false",COZELOOP_API_TOKEN:"",COZELOOP_API_BASE_URL:"",COZELOOP_WORKSPACE_ID:"",COZELOOP_TRACING_SAMPLING_RATE:""}});
+      COZELOOP_TRACING:"false",COZELOOP_CAPTURE_CONTENT:"false",COZELOOP_API_TOKEN:"",COZELOOP_API_BASE_URL:"",COZELOOP_WORKSPACE_ID:"",COZELOOP_TRACING_SAMPLING_RATE:""}});
   if(result.error)throw result.error;
   if(result.status!==0)process.exitCode=result.status??1;
   }

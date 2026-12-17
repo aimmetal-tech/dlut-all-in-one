@@ -17,7 +17,6 @@ test("跳过启动钩子时，直接提问也会补启动一次同步，等正�
     assert.ok(!url.startsWith("https://api.siliconflow.cn/"));
     if (url.startsWith("https://model.invalid/")) {
       const body = JSON.parse(String(init?.body));
-      if(body.tools?.[0]?.name==="wiki_rules")return Response.json({content:[{type:"tool_use",name:"wiki_rules",id:"wiki",input:{rules:[]}}],stop_reason:"tool_use"});
       requests++;
       assert.equal(body.tool_choice,undefined);
       if(requests<=2) return Response.json({content:[{type:"tool_use",id:"t"+requests,name:requests===1?"search_notices":"read_notice",input:requests===1?{terms:["退课"]}:{keys:["courses/8943"]}}],stop_reason:"tool_use"});

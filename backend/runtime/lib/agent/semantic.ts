@@ -163,7 +163,10 @@ export function createHybridSearch(
   const latest = /最近|最新|近期|刚发布|考试周/.test(harness.question);
   const topic = data.topic && normalize(harness.question).includes(normalize(data.topic)) ? normalize(data.topic) : undefined;
   let unavailable: string | undefined;
-  const keyword = (query: Search) => measure("bm25", () => index.search(query, signal));
+  const keyword = (query: Search) => measure("bm25", () => index.search(query, signal), {
+    terms: query.terms, source: query.source, from: query.from, to: query.to, key: query.key,
+    ...(query.scope ? { scope: harness.scope?.name, strictScope: query.scope.strict } : {}),
+  });
   return async function search(input: Search, gaps: string[]) {
     signal.throwIfAborted();
     const filtered = articleRules ? { ...input, accepts, articleRules } : input;
@@ -179,7 +182,7 @@ export function createHybridSearch(
     const reused = !!pending;
     if (!pending) {
       if (cache.size >= 2) return skip("budget");
-      pending = measure("bge-m3", () => backend.encode(query, AbortSignal.any([signal, AbortSignal.timeout(3000)])));
+      pending = measure("bge-m3", () => backend.encode(query, AbortSignal.any([signal, AbortSignal.timeout(3000)])), { query });
       cache.set(query, pending);
     }
     // 查询向量只在本轮复用。等待云端编码时先完成本地关键词检索。
@@ -199,6 +202,9 @@ export function createHybridSearch(
         if (backend.rank) return backend.rank(digest, vector, filtered, signal);
         const passages = backend.snapshot?.(digest);
         if (passages?.length) return nearest(passages, vector, filtered);
+      }, {
+        digest, terms: filtered.terms, source: filtered.source, from: filtered.from, to: filtered.to,
+        ...(filtered.scope ? { scope: harness.scope?.name, strictScope: filtered.scope.strict } : {}),
       });
       signal.throwIfAborted();
       if (beforeRank !== await backend.revision?.()) throw new EmbeddingError("catalog-changed");
@@ -206,7 +212,9 @@ export function createHybridSearch(
       // 云端编码期间可能发生改稿或撤稿，不把旧候选与新快照合并。
       if (revision !== await backend.revision?.()) lexical = await keyword(filtered);
       if (beforeRank !== await backend.revision?.()) return skip("catalog-changed");
-      return { results: await measure("rrf", () => fuse(lexical, semantic, latest, input.scope, input.terms.length > 1 ? topic : undefined)),
+      return { results: await measure("rrf", () => fuse(lexical, semantic, latest, input.scope, input.terms.length > 1 ? topic : undefined),
+        { lexicalCount: lexical.length, semanticCount: semantic.length, latest, topic: input.terms.length > 1 ? topic : undefined,
+          ...(input.scope ? { scope: harness.scope?.name, strictScope: input.scope.strict } : {}) }),
         semantic: { status: semantic.length ? "ok" : "below-threshold", reused, ms: elapsed() } };
     } catch (error) {
       signal.throwIfAborted();

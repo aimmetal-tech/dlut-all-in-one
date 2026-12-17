@@ -139,8 +139,7 @@ export async function archiveFiles(db:Database,job:Job,request=fetch,folder=root
     await db.run("UPDATE notices SET version=$1 WHERE key=$2",next!.id,key);
     await db.run("UPDATE attachments SET version=$1 WHERE key=$2 AND version=$3",next!.id,key,version);
     await db.run("UPDATE passages SET version=$1 WHERE key=$2 AND version=$3",next!.id,key,version);
-    await db.run("UPDATE wiki_rules SET state='stale' WHERE id IN (SELECT rule_id FROM wiki_sources WHERE key=$1)",key);
-    for(const task of ["events","wiki","vectors"] as const)await enqueue(db,task,key,next!.id,next!.silent?0:10);
+    for(const task of ["events","vectors"] as const)await enqueue(db,task,key,next!.id,next!.silent?0:10);
   });
 }
 

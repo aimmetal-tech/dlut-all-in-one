@@ -69,7 +69,7 @@ class Database:
                 await conn.scalar(
                     text(
                         "SELECT to_regtype('vector') IS NOT NULL AND EXISTS "
-                        "(SELECT 1 FROM alembic_version WHERE version_num='legacy_5')"
+                        "(SELECT 1 FROM alembic_version WHERE version_num='remove_wiki')"
                     )
                 )
             )
@@ -115,6 +115,4 @@ TABLES = {
     "files",
     "attachments",
     "passages",
-    "wiki_rules",
-    "wiki_sources",
 }

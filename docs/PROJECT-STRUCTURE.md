@@ -17,7 +17,7 @@
 
 [FastAPI 入口](../backend/app/main.py) 装配业务路由。账号、邀请、会话查询和清空、个人设置、收件箱、关注、处置、管理员规则和投递统计使用 Python 业务模块。[公共访问依赖](../backend/app/api/access.py)核验同源请求、工具箱用户和管理员身份。路由和传输格式见[接口文档](API.md)。
 
-[数据层](../backend/app/db) 使用 SQLAlchemy 2 与 asyncpg。启动时从迁移校验过的 37 张业务表映射 35 个 ORM 实体，缺少主键的 `changes` 和 `outcomes` 使用 Core。迁移使用 psycopg 及 Alembic，原 SQL 在 [legacy](../backend/migrations/legacy) 中冻结。新迁移添加到 [versions](../backend/migrations/versions)。当前[健康检查](../backend/app/db/database.py)会核对 `legacy_5`，增加版本时同步更新就绪判定和迁移测试。初始迁移兼容既有用户、工具箱会话、历史对话及向量和任务数据。
+[数据层](../backend/app/db) 使用 SQLAlchemy 2 与 asyncpg。启动时从迁移校验过的 35 张业务表映射 33 个 ORM 实体，缺少主键的 `changes` 和 `outcomes` 使用 Core。迁移使用 psycopg 及 Alembic，原 SQL 在 [legacy](../backend/migrations/legacy) 中冻结。新迁移添加到 [versions](../backend/migrations/versions)。当前[健康检查](../backend/app/db/database.py)会核对 `remove_wiki`，增加版本时同步更新就绪判定和迁移测试。初始迁移兼容既有用户、工具箱会话、历史对话及向量和任务数据。
 
 [Worker](../backend/app/workers/runner.py) 使用 PostgreSQL 咨询锁（advisory lock）保证只有一套调度器。每分钟处理待执行队列，每五分钟检查源站，监听 `dlut_recheck` 触发偏好和关注变更后的复查。数据库仍是任务状态的依据。服务端不再通过打开页面启动定时器。
 

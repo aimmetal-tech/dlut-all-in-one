@@ -1,9 +1,8 @@
 import { runAgent } from "./react.ts";
-import { generalRule, type WikiRule } from "./wiki.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { noticePath } from "../notices/feed.ts";
 import type { NoticeIndex } from "../notices/index.ts";
-import type { AnswerEvent, ChatInput, Citation } from "./chat.ts";
+import type { AnswerEvent, ChatInput } from "./chat.ts";
 import { academicCalendar } from "./calendar.ts";
 import { buildHarness } from "./harness.ts";
 import type { Model } from "./model.ts";
@@ -17,7 +16,6 @@ type Index = Pick<NoticeIndex, "read" | "status" | "hasContent"> & SearchIndex &
 export type Assistant = {
   index: Index;
   model: Model;
-  wiki?: (question:string)=>Promise<WikiRule[]>;
   vectors?: SemanticBackend;
   follow?: (input: Record<string,unknown>) => Promise<string | undefined>;
   student?: (request: StudentRequest) => Promise<StudentData>;
@@ -79,25 +77,6 @@ ${calendar.prompt}${prompt}`,
       }
       personalPrompt = prompt;
     }
-    const wiki = assistant.wiki && !harness.reference && !harness.data.followUp
-      && !/最新|近期|最近|名单|公示|截止时间|第.{1,6}周|附件下载/.test(question) ? await assistant.wiki(question) : [];
-    signal.throwIfAborted();
-    if (wiki.length && generalRule(question) && !harness.student && !harness.attendance && !harness.data.identifiers.length) {
-      const sources:Citation[]=[];
-      const lines:string[]=[];
-      for(const rule of wiki) {
-        if(index.current && !await index.current(rule.evidence.key,rule.evidence.version)) continue;
-        const number=sources.length+1;
-        sources.push(citation(rule.article,rule.evidence.location+" · "+rule.rule,number));
-        lines.push((rule.scope?rule.scope+"，":"")+rule.rule+" ["+number+"]");
-      }
-      if(lines.length) {
-        emit({type:"delta",text:lines.join("\n")});
-        emit({type:"done",sources});
-        end="answered";
-        return;
-      }
-    }
     let preparing = false;
     if (sync && !await index.hasContent() && (await index.status()).partial) {
       emit({ type: "status", text: "正在同步通知…" });
@@ -122,7 +101,7 @@ ${calendar.prompt}${prompt}`,
     signal.throwIfAborted();
     if (hits.size) {
       round = 1;
-      answer = await generateRag(harness, time, tools, assistant, signal, emit, wiki);
+      answer = await generateRag(harness, time, tools, assistant, signal, emit);
     }
 
     const { partial, stale } = await index.status();

@@ -70,6 +70,7 @@ async function receiver(t: TestContext, status = 200, code = 0) {
     DLUT_QQ_TOKEN: "fake-robot-key", EMBEDDING_API_KEY: "fake-vector-key" });
   delete process.env.COZELOOP_PROJECT;
   delete process.env.COZELOOP_ENVIRONMENT;
+  delete process.env.COZELOOP_CAPTURE_CONTENT;
   delete process.env.NODE_ENV;
   return {
     batches,
@@ -315,6 +316,7 @@ test("关闭、未采样、无效配置和离线评测都不投递", async t => 
     COZELOOP_API_TOKEN: ["", config.apiKey, "fake-vector-key", "fake-robot-key"],
     COZELOOP_WORKSPACE_ID: ["", "0", "test-chat"],
     COZELOOP_TRACING_SAMPLING_RATE: ["1.1", "invalid"],
+    COZELOOP_CAPTURE_CONTENT: ["yes", "1"],
     COZELOOP_API_BASE_URL: ["http://example.com", "https://user@example.com", "https://example.com/?secret", "https://example.com/v1"],
   })) {
     const saved = process.env[key];
@@ -359,4 +361,92 @@ test("超出单批上限时分批发送，同一轮只抽样一次，跨批保�
   assert.deepEqual(batches.map(b => b.length), [100, 1]);
   assert.equal(batches[1][0].trace_id, batches[0][0].trace_id);
   assert.equal(batches[1][0].parent_id, batches[0][1].span_id);
+});
+
+test("开启 COZELOOP_CAPTURE_CONTENT=true 时上报问答、提示词、工具与检索明细，但仍过滤密钥、Cookie 与浮点向量", async t => {
+  const collector = await receiver(t);
+  process.env.COZELOOP_CAPTURE_CONTENT = "true";
+  const { index, post, db, user } = await web(t);
+  const doc = { source: "campus" as const, title: "选课通知标题", date: "2026-12-13", url: noticeRef("campus", "28")!.url };
+  await index.merge([{ source: "campus", status: "ok", notices: [doc] }], true);
+  await index.save("campus/28", "选课正文详情", []);
+  const call = (name: string, input: unknown) => ({ type: "tool_use", id: crypto.randomUUID(), name, input });
+  const search = call("search_notices", { terms: ["选课"] });
+  const steps = [
+    [search],
+    [search, call("read_notice", { keys: ["campus/28"] })],
+    [call("get_student_profile", {})],
+    [{ type: "text", text: "最终回答包含密钥fake-model-key[1]" }],
+  ];
+  const model = createModel(config, async () => {
+    const content = steps.shift()!;
+    return Response.json({
+      content, stop_reason: content[0].type === "tool_use" ? "tool_use" : "end_turn",
+      usage: { input_tokens: 5, output_tokens: 3 },
+    });
+  });
+  await post(0, {
+    model,
+    student: async () => ({ profile: { name: "张三", studentNumber: "202488123456" } }),
+    vectors: {
+      encode: async () => ({ digest: "bge-m3-v1", vector: new Float32Array([0.123456, 0.654321]) }),
+      rank: async () => (await index.search({ terms: ["选课"] })).map(hit => ({ ...hit, similarity: 0.91 })),
+    },
+  });
+  const spans = await collector.received(1);
+  const root = spans[0];
+  assert.equal(root.tags_bool.capture_content, true);
+  assert.equal(JSON.parse(root.input).question, "问题隐私样本");
+  assert.equal(output(root).answer, "最终回答包含密钥[REDACTED][1]");
+
+  const models = spans.filter(s => s.span_type === "model");
+  assert.equal(models.length, 4);
+  const firstModelIn = JSON.parse(models[0].input);
+  assert.equal(typeof firstModelIn.system, "string");
+  assert.equal(firstModelIn.messages[0].content[0].text, "问题隐私样本");
+  assert.ok(Array.isArray(firstModelIn.tools) && firstModelIn.tools.length > 0);
+  assert.equal(output(models[0]).content[0].name, "search_notices");
+
+  const searchSpans = spans.filter(s => s.span_name === "search_notices");
+  assert.deepEqual(JSON.parse(searchSpans[0].input), { terms: ["选课"] });
+  assert.ok(Array.isArray(output(searchSpans[0]).data));
+  assert.equal(searchSpans[1].tags_bool.reused, true);
+  assert.deepEqual(JSON.parse(searchSpans[1].input), { terms: ["选课"] });
+  assert.ok(Array.isArray(output(searchSpans[1]).data));
+
+  const profileSpan = spans.find(s => s.span_name === "get_student_profile")!;
+  assert.deepEqual(output(profileSpan).data, { enrollmentYear: "2024" });
+
+  const embedSpan = spans.find(s => s.span_name === "bge-m3")!;
+  assert.match(JSON.parse(embedSpan.input).query, /问题隐私样本/);
+  assert.deepEqual(output(embedSpan), { digest: "bge-m3-v1", dimensions: 2 });
+
+  const serialized = JSON.stringify(spans);
+  assert.doesNotMatch(serialized, /0\.123456|0\.654321|fake-model-key|fake-trace-key|fake-vector-key|fake-robot-key/);
+
+  // 同时验证 QQ 渠道开启 COZELOOP_CAPTURE_CONTENT 时上报 input/answer，且敏感字段名被脱敏
+  const store = new PushStore(db);
+  await db.run("INSERT INTO robots VALUES($1,$2)", "10001", Date.now());
+  await store.bind(user, "20002", Date.now());
+  await handleQQ(new Request("http://localhost/api/internal/qq/chat", {
+    method: "POST",
+    headers: { authorization: "Bearer fake-robot-key", "content-type": "application/json" },
+    body: JSON.stringify({ bot: "10001", qq: "20002", message: "1", text: "QQ 提问内容" }),
+  }), "chat", () => store, () => index, () => ({ index, model: simple }));
+  const qqSpans = await collector.received(2);
+  assert.equal(JSON.parse(qqSpans[0].input).question, "QQ 提问内容");
+  assert.equal(output(qqSpans[0]).answer, "回答隐私样本");
+
+  // 直接验证 sanitizer 对 cookie/authorization/password 字段和长数字向量的过滤
+  const trace = observeChat("web", ["sanitize-check"], false, {
+    question: "ok", cookie: "secret-cookie", authorization: "Bearer xyz", password: "pw",
+    rawVec: Array.from({ length: 64 }, (_, i) => i * 0.01),
+  })!;
+  trace.finish("saved", "done");
+  const checkSpans = await collector.received(3);
+  const checkIn = JSON.parse(checkSpans[0].input);
+  assert.equal(checkIn.cookie, "[REDACTED]");
+  assert.equal(checkIn.authorization, "[REDACTED]");
+  assert.equal(checkIn.password, "[REDACTED]");
+  assert.deepEqual(checkIn.rawVec, { type: "vector", length: 64 });
 });
