@@ -68,6 +68,8 @@ class Code(Enum):
     MODEL_DISABLED = Spec(160002, 503, "智能助手尚未配置。")
     CHAT_TIMEOUT = Spec(160003, 504, "回答超时，请重试。")
     CHAT_FAILED = Spec(160004, 502, "暂时无法完成回答，请重试。")
+    AGENT_INTERRUPTED = Spec(160005, 409, "当前对话有待确认的操作，请先处理。", "reload")
+    INTERRUPT_EXPIRED = Spec(160006, 409, "待确认的操作已过期或已变化，请重新发起。", "reload")
     MATTER_CHANGED = Spec(170001, 409, "事项已变化，请刷新后重试。", "reload")
     FOLLOW_CHANGED = Spec(170002, 409, "关注列表已变化，请刷新。", "reload")
     QQ_OCCUPIED = Spec(170003, 409, "该 QQ 号已被其他账号绑定。")

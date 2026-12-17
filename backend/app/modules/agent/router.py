@@ -8,11 +8,13 @@ from fastapi import APIRouter, Path, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select, text
 from sqlalchemy.dialects.postgresql import insert
+from starlette.responses import StreamingResponse
 
 from app.api.access import CurrentUser
 from app.api.adapters import Input, Payload
 from app.core.errors import ApiResponse, BusinessError, Code, ok
 from app.integrations.runtime import invoke
+from app.modules.agent import service
 
 router = APIRouter(prefix="/agent", tags=["智能助手"])
 ConversationId = Annotated[str, Path(pattern=r"^(default|[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12})$")]
@@ -28,6 +30,13 @@ class Question(Revision):
     retry: bool = False
 
 
+class Resume(Revision):
+    interrupt_id: str = Field(min_length=1, max_length=64, alias="interruptId")
+    kind: Literal["auth", "approval"]
+    action: Literal["approve", "edit", "reject", "retry", "cancel"]
+    data: dict = Field(default_factory=dict)
+
+
 class Summary(BaseModel):
     id: str
     title: str
@@ -40,7 +49,7 @@ class Capabilities(BaseModel):
 
 
 class Event(BaseModel, extra="allow"):
-    type: Literal["status", "step", "delta", "done", "error", "conflict"]
+    type: Literal["status", "step", "delta", "done", "error", "conflict", "interrupt"]
 
 
 def links(turn):
@@ -96,12 +105,13 @@ async def history(request: Request, user: CurrentUser, conversation_id: Conversa
                 {"uid": user.id, "id": conversation_id},
             )
         ).all()
-        return ok(
-            {
-                "revision": rows[0].revision if rows else 0,
-                "turns": [links(r.content) for r in rows if r.content],
-            }
-        )
+        revision = rows[0].revision if rows else 0
+        data = {"revision": revision, "turns": [links(r.content) for r in rows if r.content]}
+    if pending := await service.pending_interrupt(
+        request.app.state.db, user.id, conversation_id, revision
+    ):
+        data["pendingInterrupt"] = pending
+    return ok(data)
 
 
 @router.delete("/conversations/{conversation_id}")
@@ -121,6 +131,10 @@ async def clear(
         if not row or row.revision != body.revision:
             raise BusinessError(Code.CONVERSATION_CONFLICT)
         await tx.execute(delete(t).where(t.user_id == user.id, t.conversation_id == conversation_id))
+        await tx.execute(
+            text("DELETE FROM agent_checkpoints WHERE user_id=:u AND conversation_id=:c"),
+            {"u": user.id, "c": conversation_id},
+        )
         for table in ("proposals", "commands"):
             m = db.models[table]
             condition = (
@@ -187,6 +201,32 @@ async def ndjson(raw):
 async def ask(request: Request, user: CurrentUser, conversation_id: ConversationId, body: Question):
     if not body.question.strip():
         raise BusinessError(Code.INVALID)
+    db = request.app.state.db
+    if await service.pending_interrupt(db, user.id, conversation_id):
+        raise BusinessError(Code.AGENT_INTERRUPTED)
+    model = service.provider(request)
+    turns = service.Turns(db)
+    if model and service.wants_daily(
+        body.question, await turns.last_is_daily(user.id, conversation_id)
+    ):
+        history = await turns.prepare(user.id, conversation_id, body.revision, body.retry)
+        if history is None:
+            raise BusinessError(Code.CONVERSATION_CONFLICT)
+        runtime = service.build_runtime(request, model)
+        events = runtime.run(
+            service.session_of(user.id, conversation_id, body.revision),
+            body.question.strip(),
+            history,
+            retry=body.retry,
+            system=service.system_prompt(),
+        )
+        return StreamingResponse(
+            service.stream_turn(
+                request, user.id, conversation_id, body.revision, events, body.question, body.retry
+            ),
+            media_type="application/x-ndjson",
+            headers={"X-Accel-Buffering": "no"},
+        )
     return await invoke(
         request,
         "chat",
@@ -194,4 +234,38 @@ async def ask(request: Request, user: CurrentUser, conversation_id: Conversation
         query=urlencode({"conversationId": conversation_id}),
         body=body.model_dump(),
         stream=ndjson,
+    )
+
+
+@router.post(
+    "/conversations/{conversation_id}/resume",
+    response_model=None,
+    response_class=Response,
+    responses={
+        200: {
+            "content": {
+                "application/x-ndjson": {
+                    "schema": {"type": "string"},
+                    "x-item-schema": ApiResponse[Event].model_json_schema(),
+                }
+            },
+            "description": "处理待确认操作后继续本轮回答，格式同 turns。",
+        }
+    },
+)
+async def resume(request: Request, user: CurrentUser, conversation_id: ConversationId, body: Resume):
+    model = service.provider(request)
+    if not model:
+        raise BusinessError(Code.MODEL_DISABLED)
+    if not await service.pending_interrupt(
+        request.app.state.db, user.id, conversation_id, body.revision
+    ):
+        raise BusinessError(Code.INTERRUPT_EXPIRED)
+    runtime = service.build_runtime(request, model)
+    session = service.session_of(user.id, conversation_id, body.revision)
+    events = runtime.resume(session, service.human(body), system=service.system_prompt())
+    return StreamingResponse(
+        service.stream_turn(request, user.id, conversation_id, body.revision, events, "", False),
+        media_type="application/x-ndjson",
+        headers={"X-Accel-Buffering": "no"},
     )

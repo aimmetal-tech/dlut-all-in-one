@@ -12,6 +12,7 @@ import { questionLimit, toolLabels, type Citation, type ConversationSummary } fr
 import { remarkCitations } from "@/lib/agent/markdown";
 import { useChat, type Turn } from "./use-chat";
 import CitationPreview from "./citation-preview";
+import InterruptCard from "./interrupt-card";
 import styles from "./chat.module.css";
 
 function Mark() {
@@ -131,7 +132,7 @@ function Answer({ turn, selected, open }: {
 }
 
 export default function Chat({ available }: { available: boolean }) {
-  const { turns, text, setText, busy, notice, load, list, activeId, select, remove, submit, stop } = useChat(available);
+  const { turns, text, setText, busy, notice, load, list, activeId, select, remove, submit, resume, pending, stop } = useChat(available);
   const [selection, setSelected] = useState<Citation>();
   const sources = selection && turns?.find(turn => turn.sources.includes(selection))?.sources;
   const selected = sources && selection;
@@ -168,7 +169,7 @@ export default function Chat({ available }: { available: boolean }) {
   }
 
   function ask(question: string, repeat = false) {
-    if (busy || !available || !question) return;
+    if (busy || pending || !available || !question) return;
     if (repeat && selected && turns?.at(-1)?.sources.includes(selected)) setSelected(undefined);
     follow.current = true;
     void submit(question, repeat);
@@ -259,7 +260,10 @@ export default function Chat({ available }: { available: boolean }) {
                 <div key={i} className={styles.turn}>
                   <p className={styles.question}>{turn.question}</p>
                   <Answer turn={turn} selected={selected} open={preview} />
-                  {available && !busy && i === turns.length - 1 && (
+                  {pending && i === turns.length - 1 && (
+                    <InterruptCard interrupt={pending} busy={!!busy} resume={response => void resume(response)} />
+                  )}
+                  {available && !busy && !pending && i === turns.length - 1 && (
                     <button type="button" className={styles.retry} onClick={() => ask(turn.question, true)}>
                       <RefreshIcon aria-hidden size={15} />{turn.error ? "重试" : "重新回答"}
                     </button>
@@ -272,7 +276,7 @@ export default function Chat({ available }: { available: boolean }) {
         {notice && <p className="text-center text-sm text-secondary" role="alert">{notice}</p>}
         <form className={styles.composer} onSubmit={e => { e.preventDefault(); ask(text.trim()); }}>
           <textarea aria-label="向智能助手提问" rows={empty ? 2 : 1} ref={input} value={text} maxLength={questionLimit}
-            disabled={!available || busy === "clearing"} placeholder={!available ? "智能助手尚未配置" : empty ? "例如，明天有什么课？这学期补退选什么时候结束？" : "继续提问…"}
+            disabled={!available || busy === "clearing" || !!pending} placeholder={pending ? "请先处理上方的待确认操作" : !available ? "智能助手尚未配置" : empty ? "例如，明天有什么课？这学期补退选什么时候结束？" : "继续提问…"}
             onChange={e => setText(e.target.value)}
             onKeyDown={e => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -285,7 +289,7 @@ export default function Chat({ available }: { available: boolean }) {
               <StopIcon aria-hidden size={20} />
             </button>
           ) : (
-            <button key="send" type="submit" aria-label="发送" title="发送" disabled={!text.trim() || !available || !!busy}>
+            <button key="send" type="submit" aria-label="发送" title="发送" disabled={!text.trim() || !available || !!busy || !!pending}>
               <ArrowUpIcon aria-hidden size={21} />
             </button>
           )}

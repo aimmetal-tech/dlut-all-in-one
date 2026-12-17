@@ -37,7 +37,12 @@ export class SchoolConnection {
     this.webvpn = webvpn;
   }
 
-  private async visit(url: URL, json: boolean, post?: { headers: Record<string, string>; body: URLSearchParams | string }) {
+  private async visit(
+    url: URL,
+    json: boolean,
+    post?: { headers: Record<string, string>; body: URLSearchParams | string },
+    extraHeaders?: Record<string, string>,
+  ) {
     const cas = url.origin === signIn.origin;
     const gateway = this.webvpn && url.origin === webVpnOrigin && url.pathname === "/login";
     if (url.username || url.password || (cas ? url.pathname !== signIn.pathname : !gateway && url.origin !== this.origin)) {
@@ -52,6 +57,11 @@ export class SchoolConnection {
       "Accept-Language": "zh-CN,zh;q=0.9",
     });
     if (json) headers.set("X-Requested-With", "XMLHttpRequest");
+    if (extraHeaders) {
+      for (const [key, value] of Object.entries(extraHeaders)) headers.set(key, value);
+      const referer = headers.get("Referer");
+      if (referer) headers.set("Referer", this.webvpn ? webVpnUrl(referer) : referer);
+    }
     if (post) {
       for (const [key, value] of Object.entries(post.headers)) headers.set(key, value);
       headers.set("Origin", target.origin);
@@ -77,16 +87,17 @@ export class SchoolConnection {
   }
 
   async postAffairs(action:
-    | { role: string }
+    | { role: string; prefix?: "" | "/rcgl" | "/xglckz" }
     | { path: "appManagement/getAllAppInfo" | "CollectAppManagement/insert" | "CollectAppManagement/delete"; body: object },
   ) {
     if (this.origin !== affairs) throw new CampusError("学工应用仅支持智慧学工连接。");
     await this.connect();
+    const prefix = "role" in action ? (action.prefix ?? "") : "";
     const response = "role" in action
-      ? await this.postForm("/tryLoginUserInfo?priority=token", new URLSearchParams(), {
+      ? await this.postForm(`${prefix}/tryLoginUserInfo?priority=token`, new URLSearchParams(), {
           // 学工公共客户端按业务和角色返回当前用户的应用权限。
-          "Content-Type": "application/x-www-form-urlencoded", Referer: affairs + "/",
-          gatewayAppId: "ly-sm", loginUserRoleIds: action.role,
+          "Content-Type": "application/x-www-form-urlencoded", Referer: `${affairs}${prefix}/`,
+          gatewayAppId: "ly-sm", logAppId: "ly-sm", loginUserRoleIds: action.role,
         })
       : await this.visit(new URL("/api/zhxg-fwgl/" + action.path, affairs), true, {
           headers: { "Content-Type": "application/json;charset=UTF-8", Referer: affairs + "/" },
@@ -102,6 +113,49 @@ export class SchoolConnection {
       throw new CampusError("智慧学工未能完成请求，请刷新应用。");
     }
     return result.data;
+  }
+
+  // 日常服务代理：仅放行同源 /api/、/rcgl/api/、/xglckz/api/、/xglckz/bpm/，校内外自动复用 CAS 与 WebVPN 会话。
+  async requestAffairs(
+    method: "GET" | "POST",
+    path: string,
+    body?: unknown,
+    extraHeaders?: Record<string, string>,
+  ) {
+    if (this.origin !== affairs) throw new CampusError("学工应用仅支持智慧学工连接。");
+    const url = URL.parse(path, affairs);
+    const allowed = ["/api/", "/rcgl/api/", "/xglckz/api/", "/xglckz/bpm/"];
+    if (!url || url.origin !== affairs || !allowed.some(p => url.pathname.startsWith(p)) || url.username || url.password) {
+      throw new CampusError("学工请求地址无效。", 400);
+    }
+    await this.connect();
+    const subPrefix = url.pathname.startsWith("/rcgl/") ? "/rcgl/"
+      : url.pathname.startsWith("/xglckz/") ? "/xglckz/" : "/";
+    const baseHeaders: Record<string, string> = {
+      Referer: affairs + subPrefix,
+      gatewayAppId: "ly-sm",
+      ...(extraHeaders ?? {}),
+    };
+    const response = method === "GET"
+      ? await this.visit(url, true, undefined, baseHeaders)
+      : await this.visit(url, true, {
+          headers: { "Content-Type": "application/json;charset=UTF-8", ...baseHeaders },
+          body: body === undefined ? "" : JSON.stringify(body),
+        });
+    if ([302, 401, 403].includes(response.status)) throw new CampusError("智慧学工会话失效，请重新加载。", 401);
+    if (!response.ok) throw new CampusError(`智慧学工返回 HTTP ${response.status}，请稍后再试。`);
+    const result = await response.json();
+    const code = result?.code ?? result?.meta?.statusCode;
+    if (code === 401 || code === 403) throw new CampusError("智慧学工会话失效，请重新加载。", 401);
+    if (result?.meta && result.meta.success === false) {
+      const msg = typeof result.meta.message === "string" && result.meta.message ? result.meta.message : "智慧学工未能完成请求。";
+      throw new CampusError(msg);
+    }
+    if (result?.code !== undefined && Number(result.code) !== 200) {
+      const msg = [result.msg, result.message].find(v => typeof v === "string" && v.trim()) ?? "智慧学工未能完成请求。";
+      throw new CampusError(msg);
+    }
+    return Object.hasOwn(result, "data") ? result.data : result;
   }
 
   async querySchedule(resource: "timetable-layout" | "datum", body: object) {

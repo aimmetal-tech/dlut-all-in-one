@@ -24,7 +24,7 @@ def client(tmp_path_factory):
 
 def test_health(client):
     assert client.get("/api/health").text == '{"ok":true}'
-    assert len(client.app.state.db.models) == 33
+    assert len(client.app.state.db.models) == 34
     for url, code in [("/api/v1/site/session", 110001), ("/api/v1/unknown", 100003)]:
         response = client.get(url)
         assert response.json()["errcode"] == code

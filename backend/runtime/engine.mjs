@@ -18,6 +18,7 @@ import { noticeIndex } from "./lib/notices/index.ts";
 import { analyzeNotices, createNoticeSync, externalScheduler, runQueues } from "./lib/notices/sync.ts";
 import { handleChat } from "./lib/agent/http.ts";
 import { handleQQ } from "./lib/agent/proactive/qq.ts";
+import { affairsDaily } from "./lib/campus/daily.ts";
 
 const worker = process.argv[2] === "worker";
 const send = data => process.stdout.write(JSON.stringify(data) + "\n");
@@ -59,6 +60,7 @@ async function invoke(input, signal) {
   const access=await siteAccess(req);
   if (access instanceof Response) return access;
   const user=access.user.id;
+  if (op==="affairs") return Response.json(await affairsDaily(user,body??{},access.active));
   if (op==="school") return schoolAccount(user).auth(req,!!args.image,
     async()=>await access.active()?undefined:siteUnauthorized());
   if (op==="doors") {

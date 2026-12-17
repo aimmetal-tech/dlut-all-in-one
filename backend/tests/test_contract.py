@@ -13,7 +13,11 @@ from app.core.errors import Code
 from app.db.database import database_url
 from app.db.migrate import apply_legacy, migrate
 from app.main import create_app
+from app.modules.affairs_daily.client import MockTransport
 from app.modules.agent.router import ndjson
+from app.modules.agent.runtime import MockModel
+from app.modules.agent.runtime.model import text as say
+from app.modules.agent.runtime.model import use
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -134,6 +138,98 @@ def test_conversations(web):
     assert web.request("DELETE", base + "/default", json={"revision": 1}).json()["errcode"] == 160001
 
 
+def test_daily_service_hitl_over_http(web):
+    base = "/api/v1/agent/conversations/" + str(uuid4())
+    leave = {
+        "leave_type": "事假",
+        "scope": "市内",
+        "start": "2026-12-20 08:00",
+        "end": "2026-12-21 18:00",
+        "detail_address": "开发区某医院",
+        "emergency_contact": "张三",
+        "emergency_phone": "13900139000",
+        "reason": "家中有事",
+    }
+    web.app.state.agent_model = MockModel(
+        [[use("a", "affairs_leave_apply_submit", **leave)], [say("已取消，未办理。")]]
+    )
+
+    def lines(response):
+        assert response.is_success
+        return [json.loads(line) for line in response.text.splitlines()]
+
+    try:
+        # 未登录大工：真实 Node 桥返回需要登录，对话挂起。
+        first = lines(web.post(base + "/turns", json={"question": "帮我请假", "revision": 0}))
+        assert first[-1]["errcode"] == 0 and first[-1]["data"]["type"] == "interrupt"
+        assert first[-1]["data"]["interrupt"]["kind"] == "auth"
+        pending = data(web.get(base))["pendingInterrupt"]
+        assert pending["question"] == "帮我请假" and pending["kind"] == "auth"
+        assert (
+            web.post(base + "/turns", json={"question": "请假", "revision": 0}).json()["errcode"]
+            == 160005
+        )
+        stale = {"revision": 0, "interruptId": "x", "kind": "auth", "action": "retry"}
+        assert lines(web.post(base + "/resume", json=stale))[-1]["errcode"] == 160006
+        cancel = {**stale, "interruptId": pending["id"], "action": "cancel"}
+        done = lines(web.post(base + "/resume", json=cancel))[-1]
+        assert done["data"]["type"] == "done" and done["data"]["revision"] == 1
+        history = data(web.get(base))
+        assert "pendingInterrupt" not in history and history["turns"][0]["answer"] == "已取消，未办理。"
+        assert [s["tool"] for s in history["turns"][0]["steps"]] == ["affairs_leave_apply_submit"]
+        assert web.post(base + "/resume", json=cancel).json()["errcode"] == 160006
+
+        # 已登录大工：多轮追问续接 -> 审批卡片 -> 修改后确认（演练模式）-> 清空对话同时清理检查点。
+        web.app.state.affairs_transport = MockTransport(signed_in=True)
+        report_args = {
+            "fbxxid": "fb-1",
+            "mode": "离校",
+            "start_date": "2026-12-20",
+            "end_date": "2026-12-22",
+            "destination_category": "返乡",
+            "region_code": "110101",
+            "detail_address": "北京市某地",
+            "emergency_contact": "张三",
+            "emergency_phone": "13900139000",
+        }
+        web.app.state.agent_model = MockModel(
+            [
+                [say("请提供离返校日期和目的地。")],
+                [use("b", "affairs_leave_report_submit", **report_args)],
+                [say("演练完成，未真实提交。")],
+                [use("c", "affairs_leave_report_back_school", djid="dj-1")],
+            ]
+        )
+        ask1 = lines(web.post(base + "/turns", json={"question": "我要离校报备", "revision": 1}))[-1]
+        assert ask1["data"]["type"] == "done" and ask1["data"]["revision"] == 2
+        # 第二轮不含关键词，仍由上轮日常服务上下文续接。
+        ask2 = lines(
+            web.post(base + "/turns", json={"question": "12月20日去北京，回家", "revision": 2})
+        )[-1]
+        assert ask2["data"]["type"] == "interrupt" and ask2["data"]["interrupt"]["kind"] == "approval"
+        appr = ask2["data"]["interrupt"]
+        assert appr["payload"]["dryRun"] is True
+        edited = {
+            "revision": 2,
+            "interruptId": appr["id"],
+            "kind": "approval",
+            "action": "edit",
+            "data": {"arguments": {**report_args, "detail_address": "上海市某地"}},
+        }
+        done2 = lines(web.post(base + "/resume", json=edited))[-1]
+        assert done2["data"]["type"] == "done" and done2["data"]["revision"] == 3
+        # 触发新中断后直接清空对话，验证检查点也被清理。
+        ask3 = lines(web.post(base + "/turns", json={"question": "帮我确认返校", "revision": 3}))[-1]
+        assert ask3["data"]["type"] == "interrupt"
+        assert data(web.request("DELETE", base, json={"revision": 3})) == {"revision": 4, "turns": []}
+        assert "pendingInterrupt" not in data(web.get(base))
+    finally:
+        if hasattr(web.app.state, "agent_model"):
+            del web.app.state.agent_model
+        if hasattr(web.app.state, "affairs_transport"):
+            del web.app.state.affairs_transport
+
+
 def test_proactive(web):
     base = "/api/v1/proactive"
     assert data(web.get(base + "/unread")) == {"unread": 0}
@@ -188,7 +284,7 @@ def test_partial_upgrade_and_drift(database):
         migrate(legacy.render_as_string(hide_password=False))
         with db.connect() as c:
             assert c.scalar(text("SELECT max(version) FROM schema_migrations")) == 5
-            assert c.scalar(text("SELECT version_num FROM alembic_version")) == "remove_wiki"
+            assert c.scalar(text("SELECT version_num FROM alembic_version")) == "add_agent_checkpoints"
             assert c.scalar(text("SELECT to_regclass(current_schema()||'.wiki_rules')")) is None
             assert c.scalar(text("SELECT to_regclass(current_schema()||'.wiki_sources')")) is None
     finally:

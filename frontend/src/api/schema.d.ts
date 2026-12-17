@@ -572,6 +572,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent/conversations/{conversation_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resume */
+        post: operations["resume_api_v1_agent_conversations__conversation_id__resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/proactive/unread": {
         parameters: {
             query?: never;
@@ -1939,6 +1956,27 @@ export interface components {
         Restore: {
             /** Version */
             version: string;
+        };
+        /** Resume */
+        Resume: {
+            /** Revision */
+            revision: number;
+            /** Interruptid */
+            interruptId: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "auth" | "approval";
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "approve" | "edit" | "reject" | "retry" | "cancel";
+            /** Data */
+            data?: {
+                [key: string]: unknown;
+            };
         };
         /** Review */
         Review: {
@@ -7575,6 +7613,149 @@ export interface operations {
         };
         responses: {
             /** @description 每行一个 ApiResponse，data.type 表示进度、步骤、正文或终止事件。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-ndjson": string;
+                };
+            };
+            /** @description 请求格式错误。 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_Any_"];
+                };
+            };
+            /** @description 请先登录工具箱。 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_Any_"];
+                };
+            };
+            /** @description 无权执行此操作。 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_Any_"];
+                };
+            };
+            /** @description 请求的资源不存在。 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_Any_"];
+                };
+            };
+            /** @description 该资源不支持此操作。 */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_Any_"];
+                };
+            };
+            /** @description 数据已变化，请刷新后重试。 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_Any_"];
+                };
+            };
+            /** @description 请使用 JSON 请求。 */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_Any_"];
+                };
+            };
+            /** @description 请检查输入内容。 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_Any_"];
+                };
+            };
+            /** @description 请求过于频繁，请稍后重试。 */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_Any_"];
+                };
+            };
+            /** @description 服务端内部错误 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_Any_"];
+                };
+            };
+            /** @description 暂时无法连接上游服务。 */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_Any_"];
+                };
+            };
+            /** @description 服务暂不可用，请稍后重试。 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_Any_"];
+                };
+            };
+            /** @description 请求超时，请稍后重试。 */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_Any_"];
+                };
+            };
+        };
+    };
+    resume_api_v1_agent_conversations__conversation_id__resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Resume"];
+            };
+        };
+        responses: {
+            /** @description 处理待确认操作后继续本轮回答，格式同 turns。 */
             200: {
                 headers: {
                     [name: string]: unknown;

@@ -109,3 +109,57 @@ test("网关认证拒绝非预期 service，停止后续跳转", async () => {
   await assert.rejects(client.connect(), CampusError);
   assert.equal(requests, 1);
 });
+
+test("WebVPN 日常服务代理放行 /rcgl/api、/xglckz/api 与 /xglckz/bpm，重写 Referer 并保留内层结果", async () => {
+  const session = new CookieJar();
+  session.setCookieSync("CASTGC=demo; Secure; Path=/cas", login);
+  const seen: { path: string; method: string; referer: string | null; gw: string | null; jsbh: string | null; uid: string | null }[] = [];
+  const client = new SchoolConnection(session, affairs, affairsLogin, async (input, init) => {
+    const url = new URL(String(input));
+    const headers = new Headers(init?.headers);
+    if (url.origin + url.pathname === login) {
+      const service = url.searchParams.get("service")!;
+      return Response.redirect(service === entry ? entry + "&ticket=ST-vpn" : callback + "?ticket=ST-app");
+    }
+    if (url.href === entry) return Response.redirect(webVpnUrl(cas(entry)));
+    if (url.href === entry + "&ticket=ST-vpn") {
+      return new Response(null, { status: 302, headers: { location: "/wengine-vpn-token-login", "set-cookie": "VPN_ID=s; Path=/; Secure" } });
+    }
+    const business = originalUrl(url);
+    if (business.href === affairs + affairsLogin) return Response.redirect(webVpnUrl(cas(callback)));
+    if (business.href === callback + "?ticket=ST-app") return Response.redirect(webVpnUrl(affairs + "/"));
+    if (business.pathname === "/") return new Response("ok");
+    seen.push({
+      path: business.pathname + business.search,
+      method: init?.method ?? "GET",
+      referer: headers.get("referer"),
+      gw: headers.get("gatewayappid"),
+      jsbh: headers.get("jsbh"),
+      uid: headers.get("loginuserid"),
+    });
+    if (business.pathname === "/rcgl/api/sm-daily-mgr/dllgdx/jjrdjxx/saveDjxx") {
+      return Response.json({ code: 200, data: 1, message: "ok" });
+    }
+    if (business.pathname === "/xglckz/bpm/rest/processes/tasks/form/json") {
+      return Response.json({ data: { currentNodeId: "T10001" }, meta: { statusCode: 200, success: true, message: "" } });
+    }
+    return Response.json({ code: 200, data: { list: [] } });
+  }, true);
+
+  assert.equal(
+    await client.requestAffairs("POST", "/rcgl/api/sm-daily-mgr/dllgdx/jjrdjxx/saveDjxx?csrfTimestamp=1&csrfToken=abc", { fbxxid: "1" }, { jsbh: "student" }),
+    1,
+  );
+  assert.deepEqual(
+    await client.requestAffairs("GET", "/xglckz/bpm/rest/processes/tasks/form/json?processId=p1", undefined, { loginUserId: "20240001", loginUserOrgId: "-1" }),
+    { currentNodeId: "T10001" },
+  );
+  await assert.rejects(client.requestAffairs("GET", "/other/secret"), CampusError);
+  await assert.rejects(client.requestAffairs("GET", "https://evil.example/api/x"), CampusError);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].referer, webVpnUrl(affairs + "/rcgl/"));
+  assert.equal(seen[0].gw, "ly-sm");
+  assert.equal(seen[0].jsbh, "student");
+  assert.equal(seen[1].referer, webVpnUrl(affairs + "/xglckz/"));
+  assert.equal(seen[1].uid, "20240001");
+});

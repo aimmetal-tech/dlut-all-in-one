@@ -6190,7 +6190,228 @@
                             "delta",
                             "done",
                             "error",
-                            "conflict"
+                            "conflict",
+                            "interrupt"
+                          ],
+                          "title": "Type",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "title": "Event",
+                      "type": "object"
+                    }
+                  },
+                  "properties": {
+                    "errcode": {
+                      "title": "Errcode",
+                      "type": "integer"
+                    },
+                    "errmsg": {
+                      "title": "Errmsg",
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/$defs/Event"
+                    }
+                  },
+                  "required": [
+                    "errcode",
+                    "errmsg",
+                    "data"
+                  ],
+                  "title": "ApiResponse[Event]",
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求格式错误。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Any_"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "请先登录工具箱。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Any_"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "无权执行此操作。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Any_"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "请求的资源不存在。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Any_"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "该资源不支持此操作。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Any_"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "数据已变化，请刷新后重试。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Any_"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "请使用 JSON 请求。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Any_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "请检查输入内容。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Any_"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "请求过于频繁，请稍后重试。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Any_"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "服务端内部错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Any_"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "暂时无法连接上游服务。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Any_"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "服务暂不可用，请稍后重试。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Any_"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "请求超时，请稍后重试。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Any_"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/conversations/{conversation_id}/resume": {
+      "post": {
+        "tags": [
+          "智能助手"
+        ],
+        "summary": "Resume",
+        "operationId": "resume_api_v1_agent_conversations__conversation_id__resume_post",
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^(default|[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12})$",
+              "title": "Conversation Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Resume"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "处理待确认操作后继续本轮回答，格式同 turns。",
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string"
+                },
+                "x-item-schema": {
+                  "$defs": {
+                    "Event": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "status",
+                            "step",
+                            "delta",
+                            "done",
+                            "error",
+                            "conflict",
+                            "interrupt"
                           ],
                           "title": "Type",
                           "type": "string"
@@ -13392,6 +13613,55 @@
         ],
         "title": "Restore"
       },
+      "Resume": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "interruptId": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Interruptid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "auth",
+              "approval"
+            ],
+            "title": "Kind"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "edit",
+              "reject",
+              "retry",
+              "cancel"
+            ],
+            "title": "Action"
+          },
+          "data": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Data"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "interruptId",
+          "kind",
+          "action"
+        ],
+        "title": "Resume"
+      },
       "Review": {
         "properties": {
           "review": {
@@ -14127,6 +14397,18 @@
       "status": 502,
       "message": "暂时无法完成回答，请重试。",
       "action": "display"
+    },
+    "AGENT_INTERRUPTED": {
+      "number": 160005,
+      "status": 409,
+      "message": "当前对话有待确认的操作，请先处理。",
+      "action": "reload"
+    },
+    "INTERRUPT_EXPIRED": {
+      "number": 160006,
+      "status": 409,
+      "message": "待确认的操作已过期或已变化，请重新发起。",
+      "action": "reload"
     },
     "MATTER_CHANGED": {
       "number": 170001,

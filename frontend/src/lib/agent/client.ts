@@ -1,7 +1,7 @@
 import { decode, parseEnvelope } from "../../api/response.ts";
 import { Code } from "../../api/codes.ts";
 import { siteFetch } from "../site/navigation.ts";
-import { conflictMessage, type ChatEvent, type Conversation, type ConversationSummary } from "./chat.ts";
+import { conflictMessage, type ChatEvent, type Conversation, type ConversationSummary, type ResumeInput } from "./chat.ts";
 
 const endpoint = "/api/v1/agent/conversations";
 
@@ -34,11 +34,22 @@ export async function clearConversation(id:string, revision: number, signal: Abo
   return result.data;
 }
 
-export async function* sendQuestion(
+export function sendQuestion(
   { conversationId, ...input }: { question: string; revision: number; retry: boolean; conversationId?:string },
   signal: AbortSignal, request = siteFetch,
 ): AsyncGenerator<ChatEvent> {
-  const response = await request(address(conversationId)+'/turns', {
+  return events(address(conversationId)+'/turns', input, signal, request);
+}
+
+export function resumeConversation(
+  { conversationId, revision, ...input }: ResumeInput & { revision: number; conversationId: string },
+  signal: AbortSignal, request = siteFetch,
+): AsyncGenerator<ChatEvent> {
+  return events(address(conversationId)+'/resume', { revision, ...input }, signal, request);
+}
+
+async function* events(path: string, input: object, signal: AbortSignal, request = siteFetch): AsyncGenerator<ChatEvent> {
+  const response = await request(path, {
     method: "POST", signal, headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
   });
@@ -63,7 +74,7 @@ export async function* sendQuestion(
         const event: ChatEvent = result.errcode===Code.SUCCESS ? result.data :
           {type: result.errcode===Code.CONVERSATION_CONFLICT?"conflict":"error",text:result.errmsg};
         yield event;
-        if (event.type === "done" || event.type === "error" || event.type === "conflict") return;
+        if (event.type === "done" || event.type === "error" || event.type === "conflict" || event.type === "interrupt") return;
       }
     }
   } finally {
