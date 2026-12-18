@@ -8,7 +8,7 @@ from alembic.config import Config
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection
 
-from .database import database_url
+from .database import QQ_REMOVED_REVISION, ROLLBACK_REVISION, database_url
 
 ROOT = Path(__file__).resolve().parents[2] / "migrations"
 BASE = "legacy_5"
@@ -60,16 +60,25 @@ def validate_legacy(conn: Connection, version: int):
         raise RuntimeError("现有数据表与记录的迁移版本不符，已停止迁移。")
 
 
-def migrate(url: str | None = None):
+def migrate(url: str | None = None, *, preserve_rollback: bool = False):
     config = Config()
     config.set_main_option("script_location", str(ROOT))
     engine = create_engine(database_url(url), hide_parameters=True)
     try:
         with engine.begin() as conn:
             conn.execute(text("SELECT pg_advisory_xact_lock(12092158)"))
+            current = conn.scalar(text("SELECT to_regclass(current_schema()||'.alembic_version')"))
+            if preserve_rollback:
+                revision = (
+                    conn.scalar(text("SELECT version_num FROM alembic_version")) if current else None
+                )
+                if revision not in (ROLLBACK_REVISION, QQ_REMOVED_REVISION):
+                    raise RuntimeError(
+                        "数据库尚不支持本次发布回退，请先升级至 add_agent_checkpoints 版本。"
+                    )
+                return
             conn.exec_driver_sql("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public")
             config.attributes["connection"] = conn
-            current = conn.scalar(text("SELECT to_regclass(current_schema()||'.alembic_version')"))
             legacy = conn.scalar(text("SELECT to_regclass(current_schema()||'.schema_migrations')"))
             if not current and legacy:
                 versions = conn.scalars(

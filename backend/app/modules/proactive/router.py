@@ -7,7 +7,7 @@ from sqlalchemy import delete, text
 from sqlalchemy.dialects.postgresql import insert
 
 from app.api.access import CurrentUser, now_ms
-from app.api.adapters import Input
+from app.api.models import Input
 from app.core.errors import ApiResponse, BusinessError, Code, ok
 
 from . import actions, schemas
@@ -20,10 +20,6 @@ router = APIRouter(prefix="/proactive", tags=["主动助手"])
 
 class Toggle(Input):
     enabled: bool
-
-
-class Binding(Input):
-    qq: str = Field(pattern=r"^[1-9][0-9]{4,11}$")
 
 
 class Preferences(Input):
@@ -39,7 +35,6 @@ class Policy(Input):
     digests: list[str] = Field(default=["09:00", "18:00"], min_length=1, max_length=6)
     hours: list[int] = Field(default=[24], max_length=8)
     urgent: bool = False
-    qq: bool = True
     instant: bool = False
     eligibleOnly: bool = False
 
@@ -114,35 +109,6 @@ async def inbox(request: Request, user: CurrentUser) -> ApiResponse[schemas.Inbo
 @router.get("/history")
 async def history(request: Request, user: CurrentUser) -> ApiResponse[list[schemas.History]]:
     return ok(await mailbox.history(request.app.state.db, user.id))
-
-
-@router.get("/bindings/qq")
-async def binding(request: Request, user: CurrentUser) -> ApiResponse[schemas.BindingSettings]:
-    return ok(await svc.binding(request.app.state.db, user.id))
-
-
-@router.post("/bindings/qq", status_code=201)
-async def bind(
-    request: Request, user: CurrentUser, body: Binding
-) -> ApiResponse[schemas.BindingSettings]:
-    await svc.bind(request.app.state.db, user.id, body.qq)
-    request.app.state.wake()
-    return await binding(request, user)
-
-
-@router.patch("/bindings/qq")
-async def toggle(
-    request: Request, user: CurrentUser, body: Toggle
-) -> ApiResponse[schemas.BindingSettings]:
-    await svc.update_binding(request.app.state.db, user.id, body.enabled)
-    request.app.state.wake()
-    return await binding(request, user)
-
-
-@router.delete("/bindings/qq")
-async def unlink(request: Request, user: CurrentUser) -> ApiResponse[schemas.BindingSettings]:
-    await svc.update_binding(request.app.state.db, user.id, None)
-    return await binding(request, user)
 
 
 @router.get("/preferences")

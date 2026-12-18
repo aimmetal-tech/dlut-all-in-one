@@ -1,10 +1,10 @@
 from typing import Literal, TypedDict
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Request
 
-from app.api.access import authenticated
-from app.api.adapters import Input, result
-from app.core.errors import ApiResponse
+from app.api.access import CurrentUser, site_active
+from app.api.models import Input
+from app.core.errors import ApiResponse, ok
 
 
 class DoorDevice(TypedDict):
@@ -24,7 +24,7 @@ class Acceptance(TypedDict):
     message: str
 
 
-router = APIRouter(prefix="/doors/devices", tags=["门禁"], dependencies=[Depends(authenticated)])
+router = APIRouter(prefix="/doors/devices", tags=["门禁"])
 
 
 class Pin(Input):
@@ -36,21 +36,23 @@ class Confirmation(Input):
 
 
 @router.get("")
-async def devices(request: Request, response: Response) -> ApiResponse[Devices]:
-    return await result(request, response, "doors")
+async def devices(request: Request, user: CurrentUser) -> ApiResponse[Devices]:
+    return await _request(request, user)
 
 
 @router.patch("/{device_id}")
-async def pin(request: Request, response: Response, device_id: str, body: Pin) -> ApiResponse[Devices]:
-    return await result(
-        request, response, "doors", method="PATCH", body={"id": device_id, "pinned": body.pinned}
-    )
+async def pin(request: Request, user: CurrentUser, device_id: str, body: Pin) -> ApiResponse[Devices]:
+    return await _request(request, user, device_id, operation="pin", pinned=body.pinned)
 
 
 @router.post("/{device_id}/open")
 async def open_device(
-    request: Request, response: Response, device_id: str, body: Confirmation
+    request: Request, user: CurrentUser, device_id: str, body: Confirmation
 ) -> ApiResponse[Acceptance]:
-    return await result(
-        request, response, "doors", method="POST", body={"id": device_id, "confirm": body.confirm}
-    )
+    return await _request(request, user, device_id, operation="open")
+
+
+async def _request(request, user, *args, **kwargs):
+    session = request.app.state.school_accounts.account(user.id)
+    data = await request.app.state.doors.request(session, lambda: site_active(request, user.id), *args, **kwargs)
+    return ok(data)

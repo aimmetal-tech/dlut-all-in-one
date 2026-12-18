@@ -5,14 +5,6 @@ class QueueCount(TypedDict):
     unread: int
 
 
-class BindingSettings(TypedDict):
-    configured: bool
-    bot: str | None
-    qq: str | None
-    enabled: bool
-    today: str
-
-
 class Term(TypedDict):
     start: str
     end: str
@@ -49,7 +41,6 @@ class Follow(TypedDict):
     digests: list[str]
     hours: list[int]
     urgent: bool
-    qq: bool
     instant: bool
     eligibleOnly: bool
 
@@ -126,7 +117,8 @@ class SuggestionItem(TypedDict):
     days: int
 
 
-class Inbox(BindingSettings, Profile):
+class Inbox(Profile):
+    today: str
     suggestions: list[SuggestionItem]
     follows: list[Follow]
     cards: list[Card]

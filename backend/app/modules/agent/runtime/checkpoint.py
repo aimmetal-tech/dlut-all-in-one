@@ -16,6 +16,8 @@ class CheckpointStore(Protocol):
 
     async def save(self, checkpoint: Checkpoint) -> None: ...
 
+    async def claim(self, checkpoint: Checkpoint) -> bool: ...
+
     async def delete(self, user_id: str, conversation_id: str) -> None: ...
 
 
@@ -36,6 +38,17 @@ class InMemoryCheckpointStore:
             json.loads(json.dumps(cp.to_dict())),
             datetime.now(UTC) + TTL,
         )
+
+    async def claim(self, cp):
+        row = self.rows.get((cp.user_id, cp.conversation_id))
+        pending = cp.pending
+        if (
+            row is None or pending is None or row[0] != cp.revision or row[2] <= datetime.now(UTC)
+            or row[1].get("claimed") or row[1]["pending"]["interrupt"]["id"] != pending.interrupt.id
+        ):
+            return False
+        row[1]["claimed"] = True
+        return True
 
     async def delete(self, user_id, conversation_id):
         self.rows.pop((user_id, conversation_id), None)
@@ -81,6 +94,18 @@ class PostgresCheckpointStore:
                     "s": json.dumps(cp.to_dict(), ensure_ascii=False),
                 },
             )
+
+    async def claim(self, cp):
+        if cp.pending is None:
+            return False
+        async with self.db.transaction() as tx:
+            return bool(await tx.scalar(text("""
+                UPDATE agent_checkpoints p SET state=jsonb_set(state,'{claimed}','true'),updated_at=clock_timestamp()
+                WHERE p.user_id=:u AND p.conversation_id=:c AND p.interrupt_id=:i AND p.revision=:r
+                AND p.expires_at>clock_timestamp() AND NOT(p.state ? 'claimed')
+                AND p.revision=coalesce((SELECT revision FROM conversations WHERE user_id=:u AND id=:c),0)
+                RETURNING true
+            """), {"u": cp.user_id, "c": cp.conversation_id, "i": cp.pending.interrupt.id, "r": cp.revision}))
 
     async def delete(self, user_id, conversation_id):
         async with self.db.transaction() as tx:

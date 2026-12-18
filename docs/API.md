@@ -1,6 +1,6 @@
 # Web API 与业务码
 
-浏览器从同源的 `/api/v1` 访问 FastAPI。生产环境禁止对外转发内部 QQ 入口。接口清单、请求体和响应类型见 [OpenAPI](../backend/openapi.json)，业务码表由 [Code](../backend/app/core/errors.py) 注册，前端读取 [生成的常量](../frontend/src/api/codes.ts)。
+浏览器从同源的 `/api/v1` 访问 FastAPI。接口清单、请求体和响应类型见 [OpenAPI](../backend/openapi.json)，业务码表由 [Code](../backend/app/core/errors.py) 注册，前端读取 [生成的常量](../frontend/src/api/codes.ts)。
 
 ## 统一格式
 
@@ -104,7 +104,6 @@
 | GET | `/proactive/unread` | 读取本人未读数 |
 | GET | `/proactive/inbox` | 读取收件箱和相关设置 |
 | GET | `/proactive/history` | 读取提醒与处置历史 |
-| GET、POST、DELETE、PATCH | `/proactive/bindings/qq` | 查询、绑定、解绑或切换推送 |
 | GET、PUT | `/proactive/preferences` | 读取偏好或更新个人设置 |
 | PUT | `/proactive/preferences/learning` | 切换行为学习 |
 | PUT | `/proactive/preferences/school` | 切换课表同步授权 |
@@ -140,6 +139,5 @@
 ## 兼容入口与契约更新
 
 - `GET /api/health` 供部署探活。就绪返回 HTTP 200 和 `{"ok":true}`，不可用时返回 HTTP 503 和 `{"ok":false}`。
-- `/api/internal/qq/` 下保留机器人使用的 POST 操作 `outbox`、`receipts`、`chat`、`bind`，使用独立鉴权和原响应格式。旧绑定码操作只返回失败。网页绑定使用上表的 `/proactive/bindings/qq`。
 - 旧 Web 接口不再提供服务。读取历史回答时，后端将已有附件链接转为新路径，原始记录保持不变。
 - 修改后端路由、响应模型或业务码后，从仓库根目录运行 `pnpm api:generate`。同时提交 OpenAPI、[前端类型](../frontend/src/api/schema.d.ts)与[业务码](../frontend/src/api/codes.ts)。测试镜像构建时会重新生成并比对这三个文件。

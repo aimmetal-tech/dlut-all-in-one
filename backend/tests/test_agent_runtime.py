@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -176,6 +177,21 @@ async def test_reject_returns_rejected_observation_and_never_executes():
     assert events[-1]["type"] == "done" and not write.calls
     result = json.loads(model.calls[-1]["messages"][-1]["content"][0]["content"])
     assert result["rejected"] is True
+
+
+async def test_concurrent_resume_executes_approved_tool_once():
+    write = Write()
+    runtime, _, _, _ = build(
+        [write],
+        [[use("t1", "write_things", place="北京", day="2026-12-20")], [text("已提交")]],
+        signed_in=True,
+    )
+    events = await collect(runtime.run(S, "报备", []))
+    approval = events[-1]["interrupt"]
+    response = HumanResponse(approval["id"], InterruptKind.APPROVAL, "approve")
+    replies = await asyncio.gather(*(collect(runtime.resume(S, response)) for _ in range(2)))
+    assert {reply[-1]["type"] for reply in replies} == {"done", "error"}
+    assert len(write.calls) == 1
 
 
 async def test_invalid_edit_keeps_interrupt_and_bad_arguments_are_rejected():

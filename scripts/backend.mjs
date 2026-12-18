@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
 const task = process.argv[2];
-if (["migrate","invite"].includes(task) && existsSync(".env.local")) process.loadEnvFile(".env.local");
+if (["migrate","invite","retrieval","replay","proactive"].includes(task) && existsSync(".env.local")) process.loadEnvFile(".env.local");
 const python = resolve("backend/.venv",process.platform==="win32" ? "Scripts/python.exe" : "bin/python");
 
 function run(...args) {
@@ -13,7 +13,8 @@ function run(...args) {
 }
 
 if (task==="check") {
-  run("ruff","check","app","tests","migrations");
+  run("ruff","check","app","tests","migrations","scripts");
   run("mypy","app");
 } else if(task==="test") run("pytest","-q",...process.argv.slice(3));
+else if (["retrieval","replay","proactive"].includes(task)) run("scripts." + task,...process.argv.slice(3));
 else run("app.cli",task);

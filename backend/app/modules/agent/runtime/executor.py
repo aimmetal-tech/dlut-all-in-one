@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from .approval import DefaultWriteApprovalPolicy
 from .auth import AuthChallenge, AuthExpiredError, AuthGrant, AuthRegistry
-from .tool import ToolContext, ToolRegistry, validate_arguments
+from .tool import ToolContext, ToolOutput, ToolRegistry, validate_arguments
 from .types import Interrupt, InterruptKind, Session, ToolCall, ToolResult
 
 
@@ -48,7 +48,8 @@ class ToolExecutor:
         return Outcome(result=ToolResult(call.id, call.name, False, error=error, **extra))
 
     async def execute(
-        self, call: ToolCall, session: Session, *, approved: bool = False, grant: AuthGrant | None = None
+        self, call: ToolCall, session: Session, *, approved: bool = False, grant: AuthGrant | None = None,
+        only: bool = False,
     ) -> Outcome:
         tool = self.registry.get(call.name)
         if tool is None:
@@ -79,16 +80,21 @@ class ToolExecutor:
                     self.policy.build(tool, call.arguments, dry_run=self.dry_run),
                 )
             )
-        return await self._invoke(tool, call, session, grant, provider)
+        return await self._invoke(tool, call, session, grant, provider, only)
 
-    async def _invoke(self, tool, call: ToolCall, session: Session, grant, provider) -> Outcome:
+    async def _invoke(self, tool, call: ToolCall, session: Session, grant, provider, only) -> Outcome:
         started = time.perf_counter()
 
         async def run(g):
-            return await tool.execute(call.arguments, ToolContext(session, g, self.dry_run))
+            return await tool.execute(call.arguments, ToolContext(session, g, self.dry_run, {"only": only}))
 
         def done(output):
             ms = round((time.perf_counter() - started) * 1000)
+            if isinstance(output, ToolOutput):
+                return Outcome(result=ToolResult(
+                    call.id, call.name, True, output.data, ms=ms, count=output.count,
+                    direct_answer=output.direct_answer if only else None,
+                ))
             return Outcome(result=ToolResult(call.id, call.name, True, output, ms=ms))
 
         try:

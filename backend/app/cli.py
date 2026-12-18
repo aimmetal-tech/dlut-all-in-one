@@ -44,12 +44,18 @@ def main():
     match sys.argv[1:]:
         case ["migrate"]:
             migrate()
+        case ["migrate", "--preserve-rollback"]:
+            migrate(preserve_rollback=True)
         case ["invite"]:
             asyncio.run(invite())
         case ["export"]:
             export()
+        case ["import-sqlite"]:
+            from app.db.import_sqlite import import_command
+
+            asyncio.run(import_command())
         case _:
-            raise SystemExit("migrate | invite | export")
+            raise SystemExit("migrate [--preserve-rollback] | invite | export | import-sqlite")
 
 
 if __name__ == "__main__":

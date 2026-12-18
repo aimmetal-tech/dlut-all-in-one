@@ -1,8 +1,4 @@
-"""Transport, ToolAuth and BPM workflow execution helpers for 智慧学工「日常服务」.
-
-The Node subprocess owns the school session (CAS/WebVPN cookies). Python only asks it, per request,
-to check the session or to relay one request to dutxg.dlut.edu.cn. No cookie or password crosses over.
-"""
+"""Transport, ToolAuth and BPM workflow execution helpers for 智慧学工「日常服务」."""
 
 from __future__ import annotations
 
@@ -28,26 +24,6 @@ REQUIREMENT = AuthRequirement(PROVIDER, "daily_services")
 
 class Transport(Protocol):
     async def call(self, action: str, **payload: Any) -> dict[str, Any]: ...
-
-
-class NodeTransport:
-    """Relays to the Node runtime with the caller's own site cookie headers."""
-
-    def __init__(self, runtime, headers: dict[str, str]):
-        self.runtime, self.headers = runtime, headers
-
-    async def call(self, action, **payload):
-        data = await self.runtime.call(
-            "affairs",
-            headers=self.headers,
-            args={},
-            query="",
-            method="POST",
-            body={"action": action, **payload},
-        )
-        if not isinstance(data, dict):
-            raise ToolError("智慧学工暂时不可用，请稍后重试。")
-        return data
 
 
 class MockTransport:

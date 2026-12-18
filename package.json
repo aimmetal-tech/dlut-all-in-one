@@ -8,7 +8,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "lint": "pnpm --dir frontend lint && tsc -p backend/runtime && node scripts/backend.mjs check",
+    "lint": "pnpm --dir frontend lint && node scripts/backend.mjs check",
     "invite": "node scripts/backend.mjs invite",
     "start": "node scripts/stack.mjs start",
     "build": "pnpm --dir frontend build",
@@ -18,19 +18,9 @@
     "db:migrate": "node scripts/backend.mjs migrate",
     "api:generate": "node scripts/backend.mjs export && pnpm --dir frontend types"
   },
-  "dependencies": {
-    "@xberg-io/xberg": "1.5.5",
-    "cheerio": "^1.1.2",
-    "json5": "^2.2.3",
-    "jsqr": "1.4.0",
-    "mdast-util-from-markdown": "^2.1.0",
-    "pg": "8.23.1",
-    "sharp": "0.35.6",
-    "tough-cookie": "^6.1.0"
-  },
   "devDependencies": {
+    "mdast-util-from-markdown": "^2.1.0",
     "@types/node": "^24.0.0",
-    "@types/pg": "^8",
     "@types/mdast": "^4.0.4",
     "typescript": "^5.9.3"
   }

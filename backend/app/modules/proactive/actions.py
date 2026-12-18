@@ -6,6 +6,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.api.access import now_ms
 from app.core.errors import BusinessError, Code
+from app.modules.agent.student import enrollment_year
 
 from . import learning
 from .service import DEFAULTS
@@ -127,12 +128,6 @@ async def suggestion(db, user, topic, accept):
 async def clear(db, user):
     async with db.transaction() as tx:
         await lock(tx, user)
-        await tx.execute(
-            text("""DELETE FROM messages WHERE "user"=:uid AND id IN
-          (SELECT batch FROM deliveries WHERE "user"=:uid UNION SELECT batch FROM agenda_queue WHERE "user"=:uid)
-          """),
-            {"uid": user},
-        )
         for key in (
             "profiles",
             "follows",
@@ -142,7 +137,6 @@ async def clear(db, user):
             "outcomes",
             "muted",
             "agenda_queue",
-            "deliveries",
             "commands",
             "signals",
             "learning",
@@ -151,32 +145,80 @@ async def clear(db, user):
         ):
             table = db.metadata.tables[key]
             await tx.execute(delete(table).where(table.c.user == user))
-        b = db.models["bindings"]
-        await tx.execute(update(b).where(b.user == user).values(enabled=0))
 
 
 async def consent(db, user, enabled):
     async with db.transaction() as tx:
         await lock(tx, user)
         profile = db.models["profiles"]
-        updates = {"synced": int(enabled), "revision": profile.revision + 1}
+        updated = {"synced": int(enabled), "revision": profile.revision + 1}
         if not enabled:
-            updates.update(term=None, updated=0)
+            updated.update(term=None, updated=0)
         await tx.execute(
             insert(profile)
             .values(user=user, synced=int(enabled))
-            .on_conflict_do_update(index_elements=[profile.user], set_=updates)
+            .on_conflict_do_update(index_elements=[profile.user], set_=updated)
         )
         if not enabled:
-            await tx.execute(
-                text("""WITH invalid AS (
-              UPDATE impacts SET detail=(detail::jsonb ||
-              '{"level": "不确定","reason": "需要刷新教务资料","priority": 0,"codes": ["资料失效"]}'::jsonb)::text
-              WHERE "user"=:uid AND detail::jsonb->>'school'='true' RETURNING matter)
-              UPDATE agenda_queue SET state='cancelled',reason='画像变化'
-              WHERE "user"=:uid AND state='ready' AND matter IN (SELECT matter FROM invalid)"""),
-                {"uid": user},
-            )
+            await _clear_school(tx, user, keep_year=True)
+
+
+async def _clear_school(tx, user, *, keep_year):
+    params = {"uid": user, "keep": keep_year, "now": now_ms(), "detail": json.dumps({
+        "level": "不确定", "reason": "需要刷新教务资料", "priority": 0,
+        "codes": ["资料失效"], "advice": "请重新核实教务资料。",
+    }, ensure_ascii=False)}
+    await tx.execute(text("""
+        UPDATE profiles SET year=CASE WHEN :keep THEN year END,term=NULL,updated=0,revision=revision+1
+        WHERE "user"=:uid AND (term IS NOT NULL OR updated<>0 OR (NOT :keep AND year IS NOT NULL))
+    """), params)
+    await tx.execute(text("""WITH invalid AS (
+        UPDATE impacts SET detail=(detail::jsonb || CAST(:detail AS jsonb))::text WHERE "user"=:uid
+        AND (detail::jsonb->>'school'='true' OR (NOT :keep AND detail::jsonb->>'codes' LIKE '%入学年份%'))
+        RETURNING matter)
+        UPDATE agenda_queue SET state='cancelled',reason='画像变化',stamp=:now
+        WHERE "user"=:uid AND state='ready' AND matter IN (SELECT matter FROM invalid)
+    """), params)
+
+
+async def clear_school(db, user, keep_year=False):
+    async with db.transaction() as tx:
+        await lock(tx, user)
+        await _clear_school(tx, user, keep_year=keep_year)
+
+
+async def remember_year(db, user, student_number):
+    year = enrollment_year(student_number)
+    if not year:
+        return False
+    async with db.transaction() as tx:
+        await lock(tx, user)
+        return bool(await tx.scalar(text("""
+            INSERT INTO profiles("user",year) VALUES(:uid,:year)
+            ON CONFLICT("user") DO UPDATE SET year=excluded.year,revision=profiles.revision+1
+            WHERE profiles.year IS DISTINCT FROM excluded.year RETURNING year
+        """), {"uid": user, "year": year}))
+
+
+async def snapshot(db, user, student_number, timetable, *, revision=None):
+    term = None
+    if timetable and timetable["semester"] == timetable["currentSemester"]:
+        fields = ("name", "code", "classCode", "teachers", "published", "exempt", "needsSchedule")
+        term = json.dumps({
+            "start": timetable["startDate"][:10], "end": timetable["endDate"][:10],
+            "semester": timetable["semester"], "courses": [
+                {key: course[key] for key in fields} for course in timetable["courses"]
+            ],
+            "sessions": timetable["sessions"], "periods": timetable["periods"],
+        }, ensure_ascii=False, separators=(",", ":"))
+    async with db.transaction() as tx:
+        await lock(tx, user)
+        return bool(await tx.scalar(text("""
+            UPDATE profiles SET year=:year,term=:term,updated=:now,revision=revision+1
+            WHERE "user"=:uid AND synced=1 AND (CAST(:revision AS bigint) IS NULL OR revision=:revision)
+            RETURNING revision
+        """), {"uid": user, "year": enrollment_year(student_number), "term": term,
+               "now": now_ms(), "revision": revision}))
 
 
 async def outcome(db, user, matter, version, operation, target):
@@ -236,8 +278,7 @@ async def outcome(db, user, matter, version, operation, target):
             if planned:
                 planned.available = timestamp
                 planned.reason = "稍后提醒"
-            else:
-                impact.snooze = timestamp
+            impact.snooze = timestamp
         elif operation == "不相关":
             matches = json.loads(impact.detail)["matches"]
             if (target and not any(entry["id"] == target for entry in matches)) or (

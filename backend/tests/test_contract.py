@@ -1,25 +1,34 @@
+import hashlib
 import json
 import os
 import secrets
-import subprocess
-from pathlib import Path
 from uuid import uuid4
 
+import httpx
 import pytest
+from alembic import command
+from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
+from app.api.access import digest, now_ms
 from app.core.errors import Code
-from app.db.database import database_url
-from app.db.migrate import apply_legacy, migrate
+from app.db.database import Database, database_url
+from app.db.migrate import ROOT, apply_legacy, migrate
 from app.main import create_app
 from app.modules.affairs_daily.client import MockTransport
 from app.modules.agent.router import ndjson
 from app.modules.agent.runtime import MockModel
 from app.modules.agent.runtime.model import text as say
 from app.modules.agent.runtime.model import use
-
-ROOT = Path(__file__).resolve().parents[2]
+from app.modules.notices.bm25 import Query, terms_for
+from app.modules.notices.embedding import DIMENSIONS, MODEL, VERSION, Embedder
+from app.modules.notices.index import NoticeIndex
+from app.modules.notices.jobs import Job, drain, enqueue
+from app.modules.notices.vectors import chunks, sync_vectors, write_passages
+from app.modules.proactive.delivery import Proactive
+from app.modules.proactive.facts import EXTRACTOR
+from app.modules.proactive.follow import manage_follow
 
 
 @pytest.fixture(scope="module")
@@ -51,26 +60,29 @@ def database(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def web(database):
-    # Exercise the actual old writer, including scrypt, Cookies, JSONB and notification versions.
-    seed = """
-    import {siteStore} from "./backend/runtime/lib/site/store.ts";
-    import {ConversationStore} from "./backend/runtime/lib/agent/conversation.ts";
-    import {migrate} from "./scripts/migrate.mjs";
-    const old=siteStore();
-    await migrate(old.db);
-    const cookie=await old.register("compat",process.env.TEST_PWD,await old.issue(null));
-    const user=await old.user(cookie);
-    await new ConversationStore(old.db).save(user.id,0,{question:"模拟提问",answer:"模拟回答",sources:[{
-       href:"/notices/campus/123",files:[{name:"文件",href:"/api/notices/campus/123?file=012"}]}]},false);
-    process.stdout.write(cookie);
-    await old.db.close();
-    """
-    pwd = secrets.token_urlsafe(20)
-    cookie = subprocess.check_output(
-        ["node", "--input-type=module", "-e", seed],
-        cwd=ROOT,
-        env={**os.environ, "DATABASE_URL": database, "TEST_PWD": pwd},
-    ).decode()
+    # Install the original SQL ledger and a scrypt vector produced by the old Node writer.
+    pwd = "fixture-legacy-password"
+    cookie, uid = secrets.token_urlsafe(32), str(uuid4())
+    salt = "123ab456cd789ef00011223344556677"
+    hashed = ("8945838ccfab46d9b605e57326b4777d061fbd7d7838cb95893a720237585975859"
+              "86affcb8667fabde6148751574555da2bc229494a1a16e08280572bb0836e")
+    engine = create_engine(database_url(database))
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE schema_migrations(version int primary key)")
+            for version in range(1, 6):
+                apply_legacy(conn, version)
+            conn.execute(text("INSERT INTO users VALUES(:u,'compat',:salt,:hash,1)"), {"u": uid, "salt": salt, "hash": hashed})
+            conn.execute(text("INSERT INTO sessions VALUES(:digest,:u,:expires)"),
+                         {"digest": digest(cookie), "u": uid, "expires": now_ms() + 3_600_000})
+            conn.execute(text("INSERT INTO conversations(user_id,id,revision) VALUES(:u,'default',1)"), {"u": uid})
+            turn = {"question": "模拟提问", "answer": "模拟回答", "sources": [{
+                "href": "/notices/campus/123", "files": [{"name": "文件", "href": "/api/notices/campus/123?file=012"}],
+            }]}
+            conn.execute(text("INSERT INTO turns(user_id,conversation_id,position,content) VALUES(:u,'default',1,CAST(:content AS jsonb))"),
+                         {"u": uid, "content": json.dumps(turn, ensure_ascii=False)})
+    finally:
+        engine.dispose()
     migrate(database)
     with TestClient(
         create_app(database),
@@ -103,7 +115,7 @@ def test_schema_and_errors(web):
     assert web.get("/api/auth").status_code == 404
     assert web.patch("/api/v1/site/session").status_code == 405
     assert web.post("/api/v1/site/session", content="invalid").status_code == 415
-    assert web.post("/api/internal/qq/outbox", json={}).status_code == 401
+    assert web.post("/api/internal/qq/outbox", json={}).status_code == 404
     assert web.get("/api/v1/agent/capabilities").json()["data"] == {"available": False}
     assert web.get("/api/v1/agent/conversations/invalid").status_code == 422
     assert web.get("/api/v1/notices/invalid/0").json()["errcode"] == 150001
@@ -181,6 +193,11 @@ def test_daily_service_hitl_over_http(web):
 
         # 已登录大工：多轮追问续接 -> 审批卡片 -> 修改后确认（演练模式）-> 清空对话同时清理检查点。
         web.app.state.affairs_transport = MockTransport(signed_in=True)
+        async def school_reader(profile=False):
+            assert profile
+            return {"profile": {"name": "模拟姓名", "studentNumber": "2024888877"}}
+
+        web.app.state.agent_student_reader = school_reader
         report_args = {
             "fbxxid": "fb-1",
             "mode": "离校",
@@ -195,16 +212,16 @@ def test_daily_service_hitl_over_http(web):
         web.app.state.agent_model = MockModel(
             [
                 [say("请提供离返校日期和目的地。")],
-                [use("b", "affairs_leave_report_submit", **report_args)],
+                [use("profile", "get_student_profile"), use("b", "affairs_leave_report_submit", **report_args)],
                 [say("演练完成，未真实提交。")],
                 [use("c", "affairs_leave_report_back_school", djid="dj-1")],
             ]
         )
         ask1 = lines(web.post(base + "/turns", json={"question": "我要离校报备", "revision": 1}))[-1]
         assert ask1["data"]["type"] == "done" and ask1["data"]["revision"] == 2
-        # 第二轮不含关键词，仍由上轮日常服务上下文续接。
+        # 追问同时核对教务档案与日常服务，两个工具由同一模型轮次选择。
         ask2 = lines(
-            web.post(base + "/turns", json={"question": "12月20日去北京，回家", "revision": 2})
+            web.post(base + "/turns", json={"question": "查一下我哪年入学，12月20日去北京回家", "revision": 2})
         )[-1]
         assert ask2["data"]["type"] == "interrupt" and ask2["data"]["interrupt"]["kind"] == "approval"
         appr = ask2["data"]["interrupt"]
@@ -218,6 +235,11 @@ def test_daily_service_hitl_over_http(web):
         }
         done2 = lines(web.post(base + "/resume", json=edited))[-1]
         assert done2["data"]["type"] == "done" and done2["data"]["revision"] == 3
+        assert [step["tool"] for step in done2["data"]["steps"]] == ["get_student_profile", "affairs_leave_report_submit"]
+        history = web.app.state.agent_model.calls
+        assert len(history[1]["tools"]) == 19
+        payload = json.dumps(history[2], ensure_ascii=False)
+        assert "2024" in payload and "2024888877" not in payload and "模拟姓名" not in payload
         # 触发新中断后直接清空对话，验证检查点也被清理。
         ask3 = lines(web.post(base + "/turns", json={"question": "帮我确认返校", "revision": 3}))[-1]
         assert ask3["data"]["type"] == "interrupt"
@@ -228,6 +250,8 @@ def test_daily_service_hitl_over_http(web):
             del web.app.state.agent_model
         if hasattr(web.app.state, "affairs_transport"):
             del web.app.state.affairs_transport
+        if hasattr(web.app.state, "agent_student_reader"):
+            del web.app.state.agent_student_reader
 
 
 def test_proactive(web):
@@ -247,7 +271,7 @@ def test_proactive(web):
     assert data(web.get(base + "/follows"))[0]["status"] == "paused"
     data(web.delete(url))
     assert web.delete(url).json()["errcode"] == 170002
-    assert web.post(base + "/bindings/qq", json={"qq": "123456"}).json()["errcode"] == 170004
+    assert web.post(base + "/bindings/qq", json={"qq": "123456"}).status_code == 404
 
 
 async def test_ndjson():
@@ -264,7 +288,7 @@ async def test_ndjson():
     assert rows[0]["data"]["text"] == "中文"
 
 
-def test_partial_upgrade_and_drift(database):
+async def test_partial_upgrade_and_drift(database):
     engine = create_engine(database_url(database))
     schema = "old_" + uuid4().hex
     legacy = database_url(database).set(query={"options": "-csearch_path=" + schema + ",public"})
@@ -279,14 +303,47 @@ def test_partial_upgrade_and_drift(database):
             c.exec_driver_sql("ALTER TABLE users ADD COLUMN drift int")
         with pytest.raises(RuntimeError, match="不符"):
             migrate(legacy.render_as_string(hide_password=False))
+        dsn = legacy.render_as_string(hide_password=False)
+        with pytest.raises(RuntimeError, match="发布回退"):
+            migrate(dsn, preserve_rollback=True)
         with db.begin() as c:
             c.exec_driver_sql("ALTER TABLE users DROP COLUMN drift")
-        migrate(legacy.render_as_string(hide_password=False))
+            c.exec_driver_sql("""INSERT INTO proposals VALUES
+                ('fixture','qq','{}',100), ('fixture','web','{}',100)""")
+            c.exec_driver_sql("""INSERT INTO commands VALUES
+                ('fixture','qq:operation','reply'), ('fixture','web:operation','reply')""")
+            c.exec_driver_sql("""INSERT INTO follows
+                (id,"user",text,once_only,until_day,created,policy)
+                VALUES ('sample','fixture','CSP',0,'',0,'{"qq":false,"instant":true}')""")
+        migrate(dsn)
+        migrate(dsn, preserve_rollback=True)
         with db.connect() as c:
             assert c.scalar(text("SELECT max(version) FROM schema_migrations")) == 5
-            assert c.scalar(text("SELECT version_num FROM alembic_version")) == "add_agent_checkpoints"
+            assert c.scalar(text("SELECT version_num FROM alembic_version")) == "remove_qq"
             assert c.scalar(text("SELECT to_regclass(current_schema()||'.wiki_rules')")) is None
             assert c.scalar(text("SELECT to_regclass(current_schema()||'.wiki_sources')")) is None
+            removed = ("deliveries", "messages", "incoming", "bindings", "robots")
+            for table in removed:
+                assert c.scalar(text("SELECT to_regclass(current_schema()||'.'||:name)"), {"name": table}) is None
+            assert c.scalar(text("SELECT channel FROM proposals")) == "web:default"
+            assert c.scalar(text("SELECT token FROM commands")) == "web:default:operation"
+            assert c.scalar(text("SELECT policy::jsonb FROM follows")) == {"instant": True}
+        with db.begin() as c:
+            config = Config()
+            config.set_main_option("script_location", str(ROOT))
+            config.attributes["connection"] = c
+            command.downgrade(config, "add_agent_checkpoints")
+            c.exec_driver_sql("INSERT INTO robots VALUES ('fixture', 1)")
+        migrate(dsn, preserve_rollback=True)
+        candidate = Database(dsn)
+        try:
+            await candidate.open()
+            assert await candidate.ready()
+            with db.connect() as c:
+                assert c.scalar(text("SELECT version_num FROM alembic_version")) == "add_agent_checkpoints"
+                assert c.scalar(text("SELECT bot FROM robots")) == "fixture"
+        finally:
+            await candidate.close()
     finally:
         db.dispose()
         with engine.begin() as c:
@@ -392,7 +449,7 @@ def test_stream_through_fastapi(web, database, monkeypatch):
                 assert response.status_code == 200
                 assert response.headers["content-type"].startswith("application/x-ndjson")
                 events = [json.loads(line) for line in response.iter_lines()]
-                assert events[-1]["data"]["type"] == "done" and events[-1]["data"]["revision"] == 1
+                assert events[-1]["data"]["type"] == "done" and events[-1]["data"]["revision"] == 1, events
                 assert all(e["errcode"] == 0 for e in events)
                 assert data(c.get(endpoint))["turns"][0]["answer"]
         finally:
@@ -415,28 +472,240 @@ def test_campus_conclusions():
     ]
 
 
-def test_robot_compatibility(web, database, monkeypatch):
-    token = secrets.token_urlsafe(32)
-    monkeypatch.setenv("DLUT_QQ_TOKEN", token)
-    with TestClient(create_app(database), base_url="http://localhost:3000") as app:
-        app.cookies.update(web.cookies)
-        internal = "/api/internal/qq/"
-        auth = {"authorization": "Bearer " + token}
-        site = {"origin": "http://localhost:3000"}
-        robot = {"bot": "12345678"}
-        assert app.post(internal + "outbox", json=robot, headers={**auth, **site}).status_code == 400
-        assert app.post(internal + "outbox", json=robot, headers=auth).json() is None
-        address = "/api/v1/proactive/bindings/qq"
-        binding = data(app.post(address, json={"qq": "23456789"}, headers=site))
-        assert binding["bot"] == robot["bot"] and binding["enabled"]
-        msg = {**robot, "qq": "23456789", "message": "1", "text": "/clear"}
-        response = app.post(internal + "chat", json=msg, headers=auth).json()
-        assert "已清空" in response["text"] and "errcode" not in response
-        assert app.post(internal + "chat", json=msg, headers=auth).json() is None
-        ack = {**robot, "id": response["id"], "message": "45", "status": "sent"}
-        assert app.post(internal + "receipts", json=ack, headers=auth).json() is None
-        assert not data(app.patch(address, json={"enabled": False}, headers=site))["enabled"]
-        assert not data(app.delete(address, headers=site))["qq"]
+async def test_native_search_and_vector_queue(web, database):
+    db = Database(database)
+    index = NoticeIndex(db)
+    key = "campus/978002"
+    title, body = "CCF CSP 认证报名", "报名条件和缴费说明"
+    url = "https://jxyxbzzx.dlut.edu.cn/info/1389/978002.htm"
+    calls = []
+
+    def embed(request):
+        values = json.loads(request.content)["input"]
+        calls.extend(values)
+        return httpx.Response(200, json={
+            "model": MODEL, "data": [
+                {"index": i, "embedding": [2] + [0] * (DIMENSIONS - 1)}
+                for i in reversed(range(len(values)))
+            ],
+        })
+
+    client = Embedder("mock-vector-key", httpx.MockTransport(embed))
+
+    async def encode(job: Job):
+        await sync_vectors(db, client, job)
+
+    try:
+        async with db.transaction() as tx:
+            version = await tx.scalar(text("""
+                INSERT INTO notice_versions(key,hash,observed,kind,silent,snapshot)
+                VALUES(:key,'fixture',1,'new',1,'{}') RETURNING id
+            """), {"key": key})
+            await tx.execute(text("""
+                INSERT INTO notices(key,source,title,date,url,text,terms,size,version)
+                VALUES(:key,'campus',:title,'2026-12-17',:url,:body,:terms,:size,:version)
+            """), {"key": key, "title": title, "url": url, "body": body, "terms": terms_for(title + body),
+                   "size": len(title + body), "version": version})
+            assert version is not None
+            await write_passages(tx, key, version, "body", chunks({
+                "key": key, "source": "campus", "title": title, "text": body, "attachments": [],
+            }))
+            await enqueue(tx, "vectors", key, version, 10)
+        hits = await index.search(Query(["CSP"], source="campus"))
+        assert [(hit["key"], hit["ranks"]) for hit in hits] == [(key, {"relevance": 1, "latest": 1})]
+        assert (await index.list_recent(source="campus", start="2026-12-17"))[0]["key"] == key
+        assert await index.current(key, version)
+        await drain(db, "vectors", encode, only=(key, version))
+        assert calls == ["校区通知 · " + title + "\n" + body]
+        async with db.sessions() as tx:
+            row = (await tx.execute(text("""
+                SELECT model,embedding <=> CAST(:unit AS vector) distance FROM passages WHERE key=:key
+            """), {"key": key, "unit": json.dumps([1] + [0] * (DIMENSIONS - 1))})).one()
+            assert row == (VERSION, 0.0)
+            assert not await tx.scalar(text("SELECT count(*) FROM jobs WHERE key=:key"), {"key": key})
+        web.app.state.agent_model = MockModel([
+            [say("这是工具阶段的过渡文本"), use("search", "search_notices", terms=["CSP"])],
+            [use("read", "read_notice", keys=[key])],
+            [say("已公布 CSP 认证报名和缴费说明 [1]。")],
+            [use("rewrite", "get_previous_answer")],
+            [say("CSP 报名已公布 [1]。")],
+        ])
+        endpoint = "/api/v1/agent/conversations/" + str(uuid4())
+        response = web.post(endpoint + "/turns", json={"question": "CSP 认证报名有什么通知", "revision": 0})
+        events = [json.loads(line) for line in response.iter_lines()]
+        assert events[-1]["data"]["sources"][0]["href"] == "/notices/" + key
+        assert "过渡文本" not in response.text
+        assert events[-1]["data"]["reusable"]
+        rewrite = web.post(endpoint + "/turns", json={"question": "把上条回答改短些，简要一点", "revision": 1})
+        events = [json.loads(line) for line in rewrite.iter_lines()]
+        assert events[-1]["data"]["sources"][0]["href"] == "/notices/" + key
+    finally:
+        if hasattr(web.app.state, "agent_model"):
+            del web.app.state.agent_model
+        async with db.transaction() as tx:
+            for table in ("jobs", "passages", "notices", "notice_versions"):
+                await tx.execute(text(f"DELETE FROM {table} WHERE key=:key"), {"key": key})
+        await db.close()
+
+
+async def test_native_follow_idempotency_and_session_isolation(web, database):
+    db = Database(database)
+    await db.open()
+    user = "follow-fixture"
+
+    async def active():
+        return True
+
+    async def ask(question, op, token, conversation="a", revision=0, **args):
+        return await manage_follow(db, user, conversation, revision, question, {"op": op, **args}, token, active)
+
+    try:
+        assert await ask("如何关注 CSP？", "add", "hypothetical", topic="CSP") is None
+        first = await ask("下次提醒我 CSP", "add", "add", topic="CSP")
+        assert first.startswith("已关注")
+        assert await ask("下次提醒我 CSP", "add", "add", topic="CSP") == first
+        assert "没有" in await ask("撤销", "undo", "wrong", conversation="b")
+        assert "已撤销" in await ask("撤销", "undo", "undo")
+        assert "暂无" in await ask("我的关注", "query", "query")
+        pending = await ask("下次提醒我", "add", "pending", topic="CSP")
+        assert "确认或取消" in pending
+        assert "没有" in await ask("确认", "confirm", "wrong_confirm", conversation="b")
+        assert "已关注" in await ask("确认", "confirm", "confirmed")
+        async with db.transaction() as tx:
+            await tx.execute(text("UPDATE conversations SET revision=1 WHERE user_id=:user AND id='a'"), {"user": user})
+        assert await ask("下次提醒我 四级", "add", "stale", topic="四级") is None
+        assert "四级" not in await ask("我的关注", "query", "current", revision=1)
+    finally:
+        async with db.transaction() as tx:
+            for table in ("proposals", "commands", "changes", "follows"):
+                await tx.execute(text(f'DELETE FROM {table} WHERE "user"=:user'), {"user": user})
+            await tx.execute(text("DELETE FROM conversations WHERE user_id=:user"), {"user": user})
+        await db.close()
+
+
+async def test_native_worker_reminders(web, database, monkeypatch):
+    from datetime import UTC, datetime
+
+    from app.modules.notices import jobs
+
+    db = Database(database)
+    index = NoticeIndex(db)
+    key = "courses/978003"
+    base = "https://jxyxbzzx.dlut.edu.cn/info/1156/"
+    now = int(datetime(2026, 12, 17, 2, tzinfo=UTC).timestamp() * 1000)
+    monkeypatch.setattr("app.modules.proactive.delivery.now_ms", lambda: now)
+
+    class ExtractionModel:
+        failed = False
+
+        async def complete(self, system, messages, tools, *, tool_choice):
+            name = tool_choice["name"]
+            assert tools[0]["name"] == name
+            if name == "notice_facts":
+                if self.failed:
+                    return []
+                return [use("facts", name, matters=[{
+                    "topic": "CSP 报名", "category": "报名", "audience": [], "courses": [],
+                    "evidence": ["CSP 报名"], "actions": [
+                        {"text": "即日起报名", "times": [{"kind": "截止", "raw": "12月18日 16:00"}]},
+                    ],
+                }])]
+            assert name == "matches"
+            return [use("match", name, match=True, hit=["CSP"], excluded=[], evidence=["CSP 报名"])]
+
+    model = ExtractionModel()
+    proactive = Proactive(index, model)
+
+    async def reminders():
+        async with db.sessions() as tx:
+            row = (await tx.execute(text("""
+                SELECT count(*) FILTER (WHERE state='ready'),count(*) FILTER (WHERE state='published')
+                FROM agenda_queue WHERE "user"='worker-fixture'
+            """))).one()
+        return tuple(row)
+
+    keys = [key, "courses/978004"]
+    try:
+        async with db.transaction() as tx:
+            await tx.execute(text("""
+                INSERT INTO follows(id,"user",text,once_only,until_day,created)
+                VALUES('worker-follow','worker-fixture','CSP',1,'',0)
+            """))
+        async def article(number):
+            return {"source": "courses", "status": "ok", "notices": [{
+                "title": "CSP 报名", "date": "2026-12-17", "source": "courses", "url": base + number + ".htm",
+            }]}
+        await index.merge([await article("978003")], archive=False)
+        await index.save(key, "即日起报名，12月18日 16:00截止", [])
+        first = await index.read(key)
+        await drain(db, "events", proactive.event, extractor=EXTRACTOR, only=(key, first["version"]))
+        assert await reminders() == (2, 0)
+        async with db.transaction() as tx:
+            await tx.execute(text("""UPDATE agenda_queue SET state='skipped', reason='QQ 未启用'
+                                   WHERE "user"='worker-fixture'"""))
+        await proactive.recheck()
+        assert await reminders() == (2, 0)
+        published = await proactive.publish(now)
+        assert len(published["worker-fixture"]) == 1
+        assert await reminders() == (1, 1)
+        assert await proactive.publish(now) == {}
+
+        model.failed = True
+        key2 = keys[1]
+        await index.merge([await article("978004")], archive=False)
+        await index.save(key2, "即日起报名，12月18日 16:00截止", [])
+        second = await index.read(key2)
+        for _ in range(3):
+            await jobs.drain(db, "events", proactive.event, extractor=EXTRACTOR, only=(key2, second["version"]))
+            async with db.transaction() as tx:
+                await tx.execute(text("UPDATE jobs SET available=0 WHERE key=:k AND task='events' AND available IS NOT NULL"),
+                                 {"k": key2})
+        async with db.sessions() as tx:
+            result = (await tx.execute(text("""
+                SELECT attempts,available,failure FROM jobs WHERE key=:k AND task='events'
+            """), {"k": key2})).one()
+            assert result == (3, None, "工具调用格式无效")
+    finally:
+        async with db.transaction() as tx:
+            for table in ("agenda_queue", "reviews", "evaluations", "impacts", "follows"):
+                await tx.execute(text(f'DELETE FROM {table} WHERE "user"=\'worker-fixture\''))
+            await tx.execute(text("DELETE FROM matters WHERE key=ANY(CAST(:keys AS text[]))"), {"keys": keys})
+            for table in ("matter_sources", "consumed", "notice_facts", "jobs", "passages", "notices", "notice_versions"):
+                await tx.execute(text(f"DELETE FROM {table} WHERE key=ANY(CAST(:keys AS text[]))"), {"keys": keys})
+            await tx.execute(text("DELETE FROM feeds WHERE source='courses'"))
+        await db.close()
+
+
+async def test_learning_requires_opt_in_and_three_different_days(web, database, monkeypatch):
+    from app.modules.proactive import learning
+
+    db = Database(database)
+    await db.open()
+    user = "learning-fixture"
+    today = "2026-12-14"
+    monkeypatch.setattr(learning, "today", lambda: today)
+    try:
+        async with db.transaction() as tx:
+            await learning.record(tx, user, "转专业条件", "提问")
+        assert await learning.suggestions(db, user) == []
+        await learning.toggle(db, user, True)
+        for day in ("2026-12-14", "2026-12-14", "2026-12-15"):
+            today = day
+            async with db.transaction() as tx:
+                await learning.record(tx, user, "转专业条件", "提问")
+        assert await learning.suggestions(db, user) == []
+        today = "2026-12-16"
+        async with db.transaction() as tx:
+            await learning.record(tx, user, "转专业报名", "搜索")
+        assert await learning.suggestions(db, user) == [{"topic": "转专业", "days": 3}]
+        async with db.sessions() as tx:
+            assert not await tx.scalar(text('SELECT 1 FROM follows WHERE "user"=:u'), {"u": user})
+        await learning.toggle(db, user, False)
+        assert await learning.suggestions(db, user) == []
+        async with db.sessions() as tx:
+            assert not await tx.scalar(text('SELECT 1 FROM signals WHERE "user"=:u'), {"u": user})
+    finally:
+        await db.close()
 
 
 def test_permissions_and_rollback_writer(web, database):
@@ -457,25 +726,16 @@ def test_permissions_and_rollback_writer(web, database):
         assert c.get("/api/v1/admin/invites").json()["errcode"] == 100002
         assert c.get("/api/v1/admin/proactive/metrics").status_code == 403
         assert data(c.get("/api/v1/agent/conversations")) == []
-        # The previous app can verify a newly created account and read its unexpired session.
-        check = """
-        import {siteStore} from "./backend/runtime/lib/site/store.ts";
-        import assert from "node:assert/strict";
-        const store=siteStore();
-        const user=await store.user(process.env.TEST_COOKIE);
-        assert.equal(user.username,"regular-user");
-        const login=await store.login(user.username,process.env.TEST_PWD);
-        assert.equal((await store.user(login)).id,user.id);
-        await store.db.close();
-        """
-        subprocess.run(
-            ["node", "--input-type=module", "-e", check],
-            check=True,
-            cwd=ROOT,
-            env={
-                **os.environ,
-                "DATABASE_URL": database,
-                "TEST_COOKIE": c.cookies["dlut-site-3000"],
-                "TEST_PWD": password,
-            },
-        )
+        # Check the storage format consumed by previous releases.
+        engine = create_engine(database_url(database))
+        try:
+            with engine.connect() as conn:
+                row = conn.execute(text("""
+                    SELECT u.username,u.salt,u.password_hash,s.expires FROM users u JOIN sessions s ON u.id=s.user_id
+                    WHERE s.digest=:digest
+                """), {"digest": digest(c.cookies["dlut-site-3000"])}).one()
+                assert row.username == username and row.expires > now_ms()
+                assert row.password_hash == hashlib.scrypt(password.encode(), salt=row.salt.encode(), n=32768, r=8, p=3,
+                                                           dklen=64, maxmem=64 * 1024 * 1024).hex()
+        finally:
+            engine.dispose()

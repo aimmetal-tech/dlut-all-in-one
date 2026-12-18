@@ -1,0 +1,83 @@
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.modules.agent.calendar import academic_calendar, relative_week
+from app.modules.agent.harness import build_harness
+from app.modules.agent.markdown import citation_numbers, remap_citations
+from app.modules.agent.runtime import Session, ToolError
+from app.modules.agent.runtime.types import Checkpoint
+from app.modules.agent.semantic import article_filter
+from app.modules.agent.tools import ChatTurn
+
+
+def test_calendar_and_followup_scope():
+    now = datetime(2026, 12, 13, 16, tzinfo=UTC)
+    calendar = academic_calendar(now)
+    assert relative_week("本周通知", now).number == 16
+    assert relative_week("上周和下周", now) is None
+    assert relative_week("下周", datetime(2027, 1, 8, tzinfo=UTC)).number is None
+    reference = {"number": 2, "title": "2026年秋季辅修选课", "key": "courses/77", "files": []}
+    history = [{"question": "本学期辅修选课怎么报名？", "references": [reference]}]
+    harness = build_harness("第二条的截止时间呢", history, calendar, now)
+    assert harness.reference == reference
+    assert harness.scope and not harness.scope.strict
+    assert "辅修选课" in harness.query(["报名"], [])
+    assert harness.data["intent"] == "查询截止时间"
+    explicit = build_harness("2027年开发区校区夏季小学期选课", history, calendar, now)
+    assert explicit.scope and explicit.scope.strict
+    assert explicit.scope.matches("2026-2027学年第三学期选课")
+    assert not explicit.scope.matches("2026-2027学年第二学期选课")
+
+
+def test_article_filters_activity_date_and_identifier_boundaries():
+    now = datetime(2026, 12, 20, 16, tzinfo=UTC)
+    harness = build_harness("下周的本科考试安排 CS101", [], academic_calendar(now), now)
+    assert harness.weekly_exam
+    accept = article_filter([["CS101"]], "本科生", harness.weekly_exam)
+    article = {"title": "本科考试安排", "date": "2026-12-01"}
+    activity = "考试日期为1月1日"
+    assert accept(article, "本科考试安排 cs101 " + activity, "本科考试安排 cs101 " + activity)
+    assert not accept(article, "本科考试安排 cs1010 " + activity, "本科考试安排 cs1010 " + activity)
+    assert not accept(article, "准考证12月30日考试日期为1月10日 cs101", "考试日期为1月10日 cs101")
+
+
+def test_remapping_preserves_markdown_and_skips_links_and_code():
+    markdown = """# 概览 [1]
+
+> **[2]** 和 `[3]`
+> [课表 [4]](https://example.invalid)
+
+[7]: https://example.invalid
+
+引用式链接 [7]
+
+```
+[5]
+```"""
+    assert citation_numbers(markdown) == {1, 2}
+    assert remap_citations(markdown, {1: 6, 2: 8, 4: 1, 7: 2}) == markdown.replace("[1]", "[6]").replace(
+        "[2]", "[8]"
+    )
+
+
+async def test_empty_notice_index_waits_once_even_after_resuming():
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db=object())))
+    session = Session("user", "default", 0)
+    question = "查一下通知"
+    turn = ChatTurn(request, session, question, [], False)
+    wait = turn.index.wait_for_content = AsyncMock(return_value=False)
+    for _ in range(2):
+        with pytest.raises(ToolError, match="暂无可用内容"):
+            await turn.search({"terms": ["考试"]}, True)
+    wait.assert_awaited_once()
+
+    checkpoint = Checkpoint(session.user_id, session.conversation_id, 0, question, False, [])
+    turn.save_state(checkpoint)
+    resumed = ChatTurn(request, session, question, [], False, checkpoint)
+    resumed.index.wait_for_content = AsyncMock()
+    with pytest.raises(ToolError, match="暂无可用内容"):
+        await resumed.read({"keys": ["campus/1"]}, True)
+    resumed.index.wait_for_content.assert_not_awaited()

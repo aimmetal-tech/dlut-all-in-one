@@ -26,7 +26,7 @@ pnpm dev
 
 `pnpm dev` 同时启动 Next.js、FastAPI、后台 Worker 和本地转发入口。浏览器使用 3000 端口。3001 和 8000 分别供前端、API 内部通信，均限回环地址。Web 接口使用 `/api/v1`，见[接口与业务码](docs/API.md)。
 
-FastAPI 和 Worker 仍各自用 Node.js 24 子进程运行校方连接、通知检索与助手等 TypeScript 模块。即使只运行后端也需要安装根目录的 Node 依赖。
+FastAPI 和 Worker 均使用 Python。Node.js 用于 Next.js、前端单测和本地命令编排，生产后端镜像只安装 Python 依赖。
 
 打开 [http://127.0.0.1:3000](http://127.0.0.1:3000)，首次安装时选择「邀请注册」，输入终端输出的邀请码，创建第一个工具箱管理员账号。登录后即可浏览公开通知。查看课表等个人信息时，再选择「大工统一登录」。
 
@@ -45,10 +45,9 @@ FastAPI 和 Worker 仍各自用 Node.js 24 子进程运行校方连接、通知�
 | `LLM_API_KEY`、`LLM_BASE_URL` | 同时配置后启用智能助手。模型服务需兼容 Anthropic Messages API |
 | `LLM_MODEL` | 对话模型名称，默认使用 `deepseek-flash` |
 | `EMBEDDING_API_KEY` | 硅基流动的独立密钥，用于 BGE-M3 语义检索。未配置时仍可使用关键词检索 |
-| `DLUT_QQ_TOKEN` | 与同机 nl_robot 共享的独立随机密钥，用于 QQ 私聊和主动通知。需配置对话模型并启用机器人插件 `dlut_assistant` |
 | `COZELOOP_TRACING`、`COZELOOP_WORKSPACE_ID`、`COZELOOP_API_TOKEN` | [在线问答追踪](#cozeloop-在线问答追踪)默认关闭。开启需设为 `true` 并填写数字空间 ID 和独立访问令牌 |
-| `COZELOOP_CAPTURE_CONTENT` | 默认 `false`（仅报结构化元数据）；设为 `true` 时在 Web/QQ 在线问答中额外上报 `input`/提示词/回答正文与工具入参出参（仍过滤密钥、Cookie 与浮点向量） |
-| `COZELOOP_PROJECT`、`COZELOOP_ENVIRONMENT` | 追踪的项目和环境标签，默认项目 `dlut-devzone-aio`，环境取 `NODE_ENV`，缺省为 `development`，生产镜像为 `production` |
+| `COZELOOP_CAPTURE_CONTENT` | 默认 `false`（仅报结构化元数据）；设为 `true` 时在 网页在线问答中额外上报 `input`/提示词/回答正文与工具入参出参（仍过滤密钥、Cookie 与浮点向量） |
+| `COZELOOP_PROJECT`、`COZELOOP_ENVIRONMENT` | 追踪的项目和环境标签，默认项目 `dlut-devzone-aio`，本地默认 `development`，生产镜像默认 `production` |
 | `COZELOOP_API_BASE_URL` | 默认使用扣子罗盘 API 根地址 `https://api.coze.cn` |
 | `COZELOOP_TRACING_SAMPLING_RATE` | 按整次问答抽样，默认 `1` 全量，`0.1` 约为 10%，`0` 不采集 |
 
@@ -60,39 +59,33 @@ FastAPI 和 Worker 仍各自用 Node.js 24 子进程运行校方连接、通知�
 
 ## 智能助手
 
-网页和 QQ 共用 ReAct Agent。模型根据提问选择浏览列表、搜索通知、读原文、查个人资料或管理关注。网页可展开执行步骤，QQ 只显示最终结果。查询“最近有啥通知”默认按日期列出最新 10 篇，可以继续问“第二条具体怎么报名”。明确要求改写上一条公开回答时会复核引用，涉及个人资料的回答不能作为改写材料。
+网页智能助手使用 ReAct Agent。模型根据提问选择浏览列表、搜索通知、读原文、查个人资料或管理关注。网页可展开执行步骤。查询“最近有啥通知”默认按日期列出最新 10 篇，可以继续问“第二条具体怎么报名”。明确要求改写上一条公开回答时会复核引用，涉及个人资料的回答不能作为改写材料。
 
 网页回答支持 Markdown 标题、强调、表格、列表和代码块，点击引用编号可查看原文。「新对话」会保留旧记录，首轮成功后会话自动以首问命名。桌面使用左侧会话列表，小屏点击「会话列表」。删除会话前会提示确认。
 
-验证真实模型工具选择可用 `node --env-file=.env.local scripts/replay-agentic.mjs`，会产生对话及向量调用费用。
+验证真实模型工具选择可用 `node scripts/backend.mjs replay replay agentic`，会产生对话及向量调用费用。
 
 ### CozeLoop 在线问答追踪
 
-1. 按 [CozeLoop 授权说明](https://loop.coze.cn/open/docs/cozeloop/authentication-for-sdk) 获取目标空间 ID 和具有 Trace 上报权限的个人访问令牌（PAT）。单独签发令牌，不要复用模型、向量或 QQ 密钥。
+1. 按 [CozeLoop 授权说明](https://loop.coze.cn/open/docs/cozeloop/authentication-for-sdk) 获取目标空间 ID 和具有 Trace 上报权限的个人访问令牌（PAT）。单独签发令牌，不要复用模型或向量密钥。
 2. 在本机 `.env.local` 填写 `COZELOOP_WORKSPACE_ID`、`COZELOOP_API_TOKEN`（只填令牌，不加 `Bearer`），设置 `COZELOOP_TRACING=true` 并重启服务。如需同时在 CozeLoop 中查看 `input`、提示词、回答正文与工具入参/出参，可额外设置 `COZELOOP_CAPTURE_CONTENT=true`（仍会自动过滤密钥、Cookie 与浮点向量）。
 3. 默认全量采样。在同一网页会话提问后追问一次，在目标空间的 [Trace 列表](https://loop.coze.cn/open/docs/cozeloop/trace_integrate) 中查看两条 `agent.chat`。两轮的 `trace_id` 不同，`thread_id` 相同。
 
-同一工作空间可按项目和环境筛选。服务端给每个 Span 设置 `service_name` 和 `tags_string.project` 为项目名，`tags_string.environment` 为环境名。保留 `channel=web` 或 `channel=qq`。项目和环境名以英文字母或数字开头，只使用英文字母、数字、点、下划线和连字符，最长 64 位。请勿填入凭据或个人资料。
+同一工作空间可按项目和环境筛选。服务端给每个 Span 设置 `service_name` 和 `tags_string.project` 为项目名，`tags_string.environment` 为环境名。使用 `channel=web`。项目和环境名以英文字母或数字开头，只使用英文字母、数字、点、下划线和连字符，最长 64 位。请勿填入凭据或个人资料。
 
 在 Trace 列表用字符串字段 `project` 等于 `dlut-devzone-aio` 且 `environment` 等于 `production` 筛选生产数据，开发环境改选 `development`。其他项目需要按同样的字段名上报。标签用于检索，同一空间的访问权限保持不变。会话摘要包含项目、环境和渠道，切换后新 Trace 使用新分组，历史记录不补写。
 
 服务端在问答结束后异步调用 `POST /v1/loop/traces/ingest`。上报失败不重试，不影响问答。自建服务请将 `COZELOOP_API_BASE_URL` 设为 HTTPS 根地址，不附加接口路径。本机调试也可使用 `http://127.0.0.1:8888`。
 
-- 用 `channel` 区分 `web` 和 `qq`，`reason` 表示 Agent 的结束原因，`delivery` 表示服务端处理结果。网页 `saved` 表示保存成功，`conflict` 表示版本冲突。QQ `queued` 只表示已生成出站记录，送达仍看机器人回执。
-- `agent.model` 记录轮次、决策、上游返回的 Token 用量和流式首个输出时间。根节点的 `first_visible_ms` 从本次问答开始计到服务端向网页发出第一段可展示的文字。QQ 无客户端首屏数据。检索工具下按实际执行情况查看 `bm25`、`bge-m3`、`semantic_search` 和 `rrf`，编码和关键词检索可并行。
-- 仅上传匿名会话分组、工具名、耗时、数量、公开通知编号、排名分数及状态等结构化信息。不会上传问答正文、提示词、原始工具参数与结果、教务资料、QQ 号、查询向量或异常原文。删除网页会话或 QQ 发送 `/clear` 后使用新分组，已上传的追踪按 CozeLoop 空间策略保留。
+- `reason` 表示 Agent 的结束原因，`delivery` 表示服务端处理结果。网页 `saved` 表示保存成功，`conflict` 表示版本冲突。
+- `agent.model` 记录轮次、决策、上游返回的 Token 用量和流式首个输出时间。根节点的 `first_visible_ms` 从本次问答开始计到服务端向网页发出第一段可展示的文字。检索工具下按实际执行情况查看 `bm25`、`bge-m3`、`semantic_search` 和 `rrf`，编码和关键词检索可并行。
+- 仅上传匿名会话分组、工具名、耗时、数量、公开通知编号、排名分数及状态等结构化信息。不会上传问答正文、提示词、原始工具参数与结果、教务资料、查询向量或异常原文。删除网页会话后使用新分组，已上传的追踪按 CozeLoop 空间策略保留。
 
-主动助手后台、离线回放与评测不参与。只想本机验证时运行 `pnpm test tests/agent-cozeloop.test.ts`，使用临时数据库与本地模拟接收端，无需云端令牌。
+主动助手后台、离线回放与评测不参与。只想本机验证时运行 `pnpm test --backend tests/test_agent_trace.py`，使用临时数据库与本地模拟接收端，无需云端令牌。
 
-## QQ 主动助手
+## 主动助手
 
-在「工具箱账号 → 主动助手」输入自己的 QQ 号，核对号码后点击「绑定并开启推送」。保存后立即生效，无需发送绑定码。若还没加好友，请添加页面显示的机器人 QQ，第一条私聊就可以直接提问。
-
-工具箱不验证号码归属。所填 QQ 可以接收通知、管理关注，并在大工登录有效时查询你的姓名、完整学号和课表。每个 QQ 号只能绑定一个工具箱账号，换号前请先解绑。网页和 QQ 各自保留对话上下文，共享关注列表。
-
-QQ 好友私聊保留一条独立会话。向机器人单独发送 `/clear` 可清空这条会话的上下文和待确认操作。绑定、关注、提醒计划、网页历史和 QQ 客户端的聊天记录均不受影响。需要同时使用支持该命令的 nl_robot 插件。
-
-在网页或 QQ 说「下次学院统一代缴 CSP 认证费的时候提醒我，个人缴费的不用提醒」。明确的指令直接生效，回复「撤销」可在 5 分钟内撤销上次操作。要求不明确时助手会追问。「仅下一件」持续跟踪首件匹配事项的后续变化，直至办结、过期或撤回。
+在网页说「下次学院统一代缴 CSP 认证费的时候提醒我，个人缴费的不用提醒」。明确的指令直接生效，回复「撤销」可在 5 分钟内撤销上次操作。要求不明确时助手会追问。「仅下一件」持续跟踪首件匹配事项的后续变化，直至办结、过期或撤回。
 
 收件箱展示相关原因、下一步、时间及原文。本人必办、考试、已确认日程的重大变更、报名开放和 24 小时内截止优先推送。普通关注默认北京时间 09:00 和 18:00 汇总，最多三件一批。可按关注指定「命中即提醒」或「仅确认符合条件时推送」。未确定其他资格时，普通关注会提示核实。默认截止前 24 小时另提醒，22:00 至次日 08:00 安静，夜间紧急例外须本人开启。
 
@@ -106,10 +99,10 @@ QQ 好友私聊保留一条独立会话。向机器人单独发送 `/clear` 可�
 
 事项抽取失败时，服务端写入 `notice_extraction_failed` 单行 JSON，包含通知编号、版本、抽取器版本、尝试次数、固定失败分类、暂停状态和最早重试时间（`retryAt` 为毫秒时间戳，暂停时为 `null`），不含正文、模型返回或异常原文。后台队列和全量补查共用重试计数，前两次失败后至少等待 1、2 分钟，第三次失败暂停该版本。通知换版、抽取器升级时可重新尝试；已成功的版本不重跑。排除故障后，管理员可在「投递管理 → 已暂停的事项抽取」对单条任务点击「重新排队」，重置尝试次数。这可能产生模型调用费用。兴趣建议只在站内展示。
 
-已读只标记查阅，已处理停止当前待办。已报名或会参加单独记入日程。暂停仅停止 QQ 推送。解绑会移除 QQ 对话，保留站内关注。模型只使用关注条件及公开通知复核匹配，偏好关键词只用于站内建议。
+已读只标记查阅，已处理停止当前待办。已报名或会参加单独记入日程。暂停关注会停止对应的站内提醒计划。模型只使用关注条件及公开通知复核匹配，偏好关键词只用于站内建议。
 
 ## 开发与部署
 
 开发时可按[项目结构与 UI 数据流](docs/PROJECT-STRUCTURE.md)定位页面、请求和业务规则。交互与接口联调见 [UI 回归清单](docs/UI-COUPLING.md)。
 
-`pnpm api:generate` 从 FastAPI 导出 OpenAPI 和 TypeScript 接口类型、业务码。更改契约后需同步提交生成文件。`pnpm test` 自动创建一次性 pgvector 容器，也可提供仅用于测试的 `TEST_DATABASE_URL`。测试通过临时 schema 隔离数据，校方、对话模型与 QQ 响应均为模拟。只运行后端测试可用 `pnpm test --backend`。`node --env-file=.env.local scripts/evaluate-proactive.mjs` 回放已标注的时效场景。提交前运行 `pnpm lint`、`pnpm build`，发布与回滚见[部署说明](docs/DEPLOYMENT.md)。
+`pnpm api:generate` 从 FastAPI 导出 OpenAPI 和 TypeScript 接口类型、业务码。更改契约后需同步提交生成文件。`pnpm test` 自动创建一次性 pgvector 容器，也可提供仅用于测试的 `TEST_DATABASE_URL`。测试通过临时 schema 隔离数据，校方和对话模型响应均为模拟。只运行后端测试可用 `pnpm test --backend`。`node scripts/backend.mjs proactive` 回放已标注的时效场景。提交前运行 `pnpm lint`、`pnpm build`，发布与回滚见[部署说明](docs/DEPLOYMENT.md)。

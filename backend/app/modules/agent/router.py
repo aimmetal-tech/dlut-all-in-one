@@ -2,7 +2,6 @@ import json
 import os
 import re
 from typing import Annotated, Literal
-from urllib.parse import urlencode
 
 from fastapi import APIRouter, Path, Request, Response
 from pydantic import BaseModel, Field
@@ -11,10 +10,11 @@ from sqlalchemy.dialects.postgresql import insert
 from starlette.responses import StreamingResponse
 
 from app.api.access import CurrentUser
-from app.api.adapters import Input, Payload
+from app.api.models import Input, Payload
 from app.core.errors import ApiResponse, BusinessError, Code, ok
-from app.integrations.runtime import invoke
 from app.modules.agent import service
+from app.modules.agent.runtime import PostgresCheckpointStore
+from app.modules.agent.tools import ChatTurn
 
 router = APIRouter(prefix="/agent", tags=["智能助手"])
 ConversationId = Annotated[str, Path(pattern=r"^(default|[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12})$")]
@@ -206,34 +206,31 @@ async def ask(request: Request, user: CurrentUser, conversation_id: Conversation
         raise BusinessError(Code.AGENT_INTERRUPTED)
     model = service.provider(request)
     turns = service.Turns(db)
-    if model and service.wants_daily(
-        body.question, await turns.last_is_daily(user.id, conversation_id)
+    prepared = await turns.prepare(user.id, conversation_id, body.revision, body.retry)
+    question = body.question.strip()
+    if prepared is None or body.retry and (not prepared.last or prepared.last["question"] != question):
+        raise BusinessError(Code.CONVERSATION_CONFLICT)
+    if model is None:
+        raise BusinessError(Code.MODEL_DISABLED)
+    session = service.session_of(user.id, conversation_id, body.revision)
+    turn = ChatTurn(request, session, question, prepared.history, body.retry)
+    trace = service.observe(request, session, prepared, question, body.retry)
+    if body.retry and prepared.last and any(
+        step.get("tool") == "manage_follow" and not step.get("failed") for step in prepared.last.get("steps", [])
     ):
-        history = await turns.prepare(user.id, conversation_id, body.revision, body.retry)
-        if history is None:
-            raise BusinessError(Code.CONVERSATION_CONFLICT)
-        runtime = service.build_runtime(request, model)
+        events = service.repeat(prepared.last)
+    else:
+        runtime = service.build_runtime(request, model, turn, trace)
         events = runtime.run(
-            service.session_of(user.id, conversation_id, body.revision),
-            body.question.strip(),
-            history,
+            session,
+            question,
+            [],
             retry=body.retry,
-            system=service.system_prompt(),
         )
-        return StreamingResponse(
-            service.stream_turn(
-                request, user.id, conversation_id, body.revision, events, body.question, body.retry
-            ),
-            media_type="application/x-ndjson",
-            headers={"X-Accel-Buffering": "no"},
-        )
-    return await invoke(
-        request,
-        "chat",
-        method="POST",
-        query=urlencode({"conversationId": conversation_id}),
-        body=body.model_dump(),
-        stream=ndjson,
+    return StreamingResponse(
+        service.stream_turn(request, user.id, conversation_id, body.revision, events, trace),
+        media_type="application/x-ndjson",
+        headers={"X-Accel-Buffering": "no"},
     )
 
 
@@ -257,15 +254,33 @@ async def resume(request: Request, user: CurrentUser, conversation_id: Conversat
     model = service.provider(request)
     if not model:
         raise BusinessError(Code.MODEL_DISABLED)
-    if not await service.pending_interrupt(
-        request.app.state.db, user.id, conversation_id, body.revision
-    ):
+    db = request.app.state.db
+    store = PostgresCheckpointStore(db)
+    saved = await store.load(user.id, conversation_id)
+    if saved is None or saved.pending is None or saved.revision != body.revision:
         raise BusinessError(Code.INTERRUPT_EXPIRED)
-    runtime = service.build_runtime(request, model)
+    prepared = await service.Turns(db).prepare(user.id, conversation_id, body.revision, saved.retry)
+    if prepared is None:
+        raise BusinessError(Code.CONVERSATION_CONFLICT)
     session = service.session_of(user.id, conversation_id, body.revision)
-    events = runtime.resume(session, service.human(body), system=service.system_prompt())
+    turn = ChatTurn(request, session, saved.question, prepared.history, saved.retry, saved)
+    try:
+        await turn.guard(saved)
+    except BusinessError as exc:
+        if exc.code is Code.SCHOOL_EXPIRED and saved.pending.interrupt.id == body.interrupt_id:
+            async with db.transaction() as tx:
+                await tx.execute(text("""
+                    DELETE FROM agent_checkpoints WHERE user_id=:u AND conversation_id=:c
+                      AND revision=:r AND interrupt_id=:i AND NOT(state ? 'claimed')
+                """), {"u": user.id, "c": conversation_id, "r": body.revision, "i": body.interrupt_id})
+        raise
+    trace = service.observe(request, session, prepared, saved.question, saved.retry)
+    if trace:
+        trace.private = True
+    runtime = service.build_runtime(request, model, turn, trace)
+    events = runtime.resume(session, service.human(body))
     return StreamingResponse(
-        service.stream_turn(request, user.id, conversation_id, body.revision, events, "", False),
+        service.stream_turn(request, user.id, conversation_id, body.revision, events, trace),
         media_type="application/x-ndjson",
         headers={"X-Accel-Buffering": "no"},
     )

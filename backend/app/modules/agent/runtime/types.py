@@ -45,6 +45,8 @@ class ToolResult:
     error: str | None = None
     rejected: bool = False
     ms: int = 0
+    count: int | None = None
+    direct_answer: str | None = None
 
     def block(self) -> dict[str, Any]:
         import json
@@ -72,6 +74,7 @@ class ToolResult:
             "error": self.error,
             "rejected": self.rejected,
             "ms": self.ms,
+            "count": self.count,
         }
 
     @classmethod
@@ -84,6 +87,7 @@ class ToolResult:
             data.get("error"),
             bool(data.get("rejected", False)),
             int(data.get("ms", 0)),
+            data.get("count"),
         )
 
 
@@ -168,6 +172,7 @@ class Checkpoint:
     pending: Pending | None = None
     steps: list[dict[str, Any]] = field(default_factory=list)
     round: int = 0
+    metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -177,6 +182,7 @@ class Checkpoint:
             "pending": self.pending.to_dict() if self.pending else None,
             "steps": self.steps,
             "round": self.round,
+            "metadata": self.metadata,
         }
 
     @classmethod
@@ -194,4 +200,5 @@ class Checkpoint:
             Pending.from_dict(pending) if pending else None,
             list(data.get("steps") or []),
             int(data.get("round", 0)),
+            dict(data.get("metadata") or {}),
         )

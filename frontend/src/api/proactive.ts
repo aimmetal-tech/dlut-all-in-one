@@ -19,9 +19,6 @@ function operation(input:Input):Operation {
     case "pause":return ["follows/"+key,"PATCH",body];
     case "remove":return ["follows/"+key,"DELETE"];
     case "follow":return id ? ["follows/"+key,"PUT",body] : ["follows","POST",body];
-    case "enabled":return ["bindings/qq","PATCH",body];
-    case "unlink":return ["bindings/qq","DELETE"];
-    case "bind":return ["bindings/qq","POST",body];
     default:throw new Error("未知操作");
   }
 }
@@ -31,7 +28,7 @@ export async function proactive<T>(input?:Input,signal?:AbortSignal,resource="in
   if (input) {
     const [path,method,body]=operation(input);
     const result=await decode<T>(await siteFetch(base+path,json(method,body,signal)));
-    if (!result.ok || path==="bindings/qq" || path==="signals") return result;
+    if (!result.ok || path==="signals") return result;
   }
   return decode<T>(await siteFetch(base+resource,{signal,cache:"no-store"}));
 }

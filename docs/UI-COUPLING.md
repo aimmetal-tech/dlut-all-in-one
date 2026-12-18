@@ -7,7 +7,7 @@
 | 注册与切换账号 | [表单](../frontend/src/features/site/sign-in/sign-in-form.tsx) · [账号模块](../backend/app/modules/site/service.py) | 两次密码只在表单比对。后端核销一次性邀请码，旧标签页不能以新账号提交。 |
 | 恢复大工登录 | [登录流程](../frontend/src/features/account/login/use-auth-flow.ts) · [账号状态](../frontend/src/lib/auth/account.ts) | 换号清空旧资料。仅 `120002` 带恢复版本时尝试一次只读恢复。`110001` 返回工具箱登录，`120003` 提示本人重登大工。 |
 | 校园查询与刷新 | [查询 Hook](../frontend/src/features/campus/use-campus-data.ts) · [校园客户端](../frontend/src/lib/campus/client.ts) | 翻页保留上一屏数据与参数，手动刷新才带刷新头。迟到响应不能覆盖新查询。 |
-| 开课筛选 | [查询参数](../frontend/src/lib/campus/course-query.ts) · [教务查询](../backend/runtime/lib/campus/courses.ts) | 提交时清理空值与旧页码，服务端独立核验学分范围、关键词及教务提供的选项。 |
+| 开课筛选 | [查询参数](../frontend/src/lib/campus/course-query.ts) · [教务查询](../backend/app/modules/campus/courses.py) | 提交时清理空值与旧页码，服务端独立核验学分范围、关键词及教务提供的选项。 |
 | 培养方案与课表 | [后端计算](../backend/app/modules/campus/service.py) · [本地筛选](../frontend/src/lib/campus/program-progress.ts) · [排课布局](../frontend/src/lib/campus/week.ts) | 合计含归入学分，进度不超过 100%，保留原始审核结论。课程状态依次判断无需排课、排课未发布、免听。切周不重新读取学校。 |
 | 学工应用 | [目录交互](../frontend/src/features/campus/affairs-apps/use-app-catalog.ts) · [应用接口](../backend/app/modules/campus/router.py) | 起止时刻均可访问。收藏以服务端回读为准，失败不重放。 |
 | 门禁 | [设备交互](../frontend/src/features/campus/doors/use-doors.ts) · [门禁路由](../backend/app/modules/doors/router.py) | 切到后台清空列表与选择。明确确认后才提交，结果未知时提示核实，不自动重试。 |

@@ -98,9 +98,9 @@ export default function Administration() {
         </div>)}
       </section>
     </>}
-    <Dialog visible={!!opening} header="启用 QQ 投递" confirmLoading={busy} onClose={()=>setOpening("")}
+    <Dialog visible={!!opening} header="启用站内提醒" confirmLoading={busy} onClose={()=>setOpening("")}
       onConfirm={()=>void update(url,undefined,{action:"mode",rule:opening,enabled:true})}>
-      确认已核对「{opening}」样本，允许向开启推送的用户发送此类提醒？
+      确认已核对「{opening}」样本，允许此类站内提醒进入计划？
     </Dialog>
   </>;
 }

@@ -2,16 +2,16 @@
 
 ## 本机 PostgreSQL 复测
 
-先在本机完成八个公开栏目的通知同步和 BGE-M3 向量构建。样本脚本使用 `DATABASE_URL`，仅导出当前有效通知和文档向量。样本保存在数据目录的 `benchmarks/postgres-v1/public.json`，已有文件不会被覆盖。不要提交样本、原件或向量，禁止在生产服务器回放或压测。
+先在本机完成八个公开栏目的通知同步和 BGE-M3 向量构建。样本脚本使用 `DATABASE_URL`，仅导出当前有效通知和文档向量。样本保存在数据目录的 `benchmarks/postgres-v1/python-public.json`，已有文件不会被覆盖。不要提交样本、原件或向量，禁止在生产服务器回放或压测。
 
 ```sh
-node --env-file=.env.local scripts/benchmark-samples.mjs
-node --env-file=.env.local scripts/benchmark-retrieval.mjs baseline
-node --env-file=.env.local scripts/benchmark-retrieval.mjs compare
-node --env-file=.env.local scripts/benchmark-retrieval.mjs smoke
+node scripts/backend.mjs retrieval snapshot
+node scripts/backend.mjs retrieval benchmark baseline
+node scripts/backend.mjs retrieval benchmark compare
+node scripts/backend.mjs retrieval benchmark smoke
 ```
 
-[回放脚本](../scripts/benchmark-retrieval.mjs)核对快照摘要，优先使用 `TEST_DATABASE_URL`，否则使用本机 `DATABASE_URL`。每次在独立临时 schema 内恢复样本，结束后清理。四种模式都输出样本摘要、查询数、P50 和 P95 耗时。
+[回放脚本](../backend/scripts/retrieval.py)核对快照摘要，优先使用 `TEST_DATABASE_URL`，否则使用本机 `DATABASE_URL`。每次在独立临时 schema 内恢复样本，结束后清理。四种模式都输出样本摘要、查询数、P50 和 P95 耗时。
 
 | 模式 | 测量范围 |
 |---|---|
@@ -20,7 +20,7 @@ node --env-file=.env.local scripts/benchmark-retrieval.mjs smoke
 | `smoke` | 用第一题和模拟模型检查传统 RAG 是否给出一条有效引用 |
 | `rank` | 使用独立的 `EMBEDDING_API_KEY` 对问题实时编码，输出各证据组排名。排名 0 表示未命中，脚本以非零状态结束 |
 
-需要真实查询向量时运行 `node --env-file=.env.local scripts/benchmark-retrieval.mjs rank`。该命令调用硅基流动。评测完整回答见[问答回放](RAG-COMPARISON.md#当前版本回放)。HTTP 接口和镜像验收见[部署说明](DEPLOYMENT.md#本地检查)。
+需要真实查询向量时运行 `node scripts/backend.mjs retrieval benchmark rank`。该命令调用硅基流动。评测完整回答见[问答回放](RAG-COMPARISON.md#当前版本回放)。HTTP 接口和镜像验收见[部署说明](DEPLOYMENT.md#本地检查)。
 
 ## 历史测量
 

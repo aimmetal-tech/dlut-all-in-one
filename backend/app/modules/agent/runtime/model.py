@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import AsyncIterator, Callable
+from time import monotonic
 from typing import Any, Protocol
 
 import httpx
@@ -15,6 +17,106 @@ class ModelError(Exception):
 
 class ModelBillingError(ModelError):
     """Upstream 402. Always surfaced to users as a generic internal error."""
+
+
+class ModelTruncatedError(ModelError):
+    """The upstream ended the message before a complete response was available."""
+
+
+USAGE_FIELDS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+)
+TRUNCATED = ("max_tokens", "model_context_window_exceeded")
+
+
+def _object(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ModelError("模型响应格式错误")
+    return value
+
+
+def _parse(value: str | bytes) -> dict[str, Any]:
+    try:
+        return _object(json.loads(value))
+    except (ValueError, UnicodeError):
+        raise ModelError("模型响应格式错误") from None
+
+
+async def _events(response: httpx.Response) -> AsyncIterator[dict[str, Any]]:
+    data: list[str] = []
+    async for line in response.aiter_lines():
+        if line.startswith("data:"):
+            data.append(line[5:].removeprefix(" "))
+        elif not line and data:
+            yield _parse("\n".join(data))
+            data.clear()
+    if data:
+        yield _parse("\n".join(data))
+
+
+class _Message:
+    def __init__(
+        self,
+        on_text: Callable[[str], None] | None,
+        metrics: dict[str, int | float] | None,
+    ):
+        self.on_text = on_text
+        self.metrics = metrics
+        self.blocks: list[dict[str, Any]] = []
+        self.inputs: list[tuple[dict[str, Any], str]] = []
+
+    def first_token(self):
+        if self.metrics is not None:
+            self.metrics.setdefault("first_token_at", monotonic())
+
+    def usage(self, value: Any):
+        if self.metrics is not None and isinstance(value, dict):
+            for field in USAGE_FIELDS:
+                n = value.get(field)
+                if type(n) is int and n >= 0:
+                    self.metrics[field] = n
+
+    def emit(self, value: Any):
+        if not isinstance(value, str):
+            raise ModelError("模型文本无效")
+        if value:
+            self.first_token()
+            if self.on_text:
+                self.on_text(value)
+
+    def block(self, raw: Any) -> dict[str, Any]:
+        raw = _object(raw)
+        kind = raw.get("type")
+        if kind == "text":
+            self.emit(raw.get("text"))
+            return {"type": kind, "text": raw["text"]}
+        if kind == "tool_use":
+            if any(not isinstance(raw.get(k), str) or not raw[k] for k in ("id", "name")):
+                raise ModelError("工具调用无效")
+            self.first_token()
+            return {"type": kind, "id": raw["id"], "name": raw["name"], "input": raw.get("input")}
+        return {"type": kind}
+
+    def append(self, block: dict[str, Any], partial: str = ""):
+        if block["type"] in ("text", "tool_use"):
+            self.blocks.append(block)
+        if block["type"] == "tool_use":
+            self.inputs.append((block, partial))
+
+    def finish(self, reason: Any) -> list[dict[str, Any]]:
+        if reason in TRUNCATED:
+            raise ModelTruncatedError("模型输出未完成")
+        expected = "tool_use" if self.inputs else "end_turn"
+        ids = {block["id"] for block, _ in self.inputs}
+        if reason != expected or not self.blocks or len(ids) != len(self.inputs):
+            raise ModelError("模型输出未完成")
+        # Validate partial JSON only after checking the upstream stop reason.
+        for block, partial in self.inputs:
+            block["input"] = _parse(partial) if partial else _object(block["input"])
+        return self.blocks
 
 
 class Model(Protocol):
@@ -54,7 +156,12 @@ class AnthropicMessagesProvider:
         config = model_config()
         return cls(*config) if config else None
 
-    async def complete(self, system, messages, tools):
+    async def complete(
+        self, system, messages, tools, *,
+        tool_choice: dict[str, str] | None = None,
+        on_text: Callable[[str], None] | None = None,
+        metrics: dict[str, int | float] | None = None,
+    ):
         body = {
             "model": self.model,
             "max_tokens": 2048,
@@ -65,6 +172,8 @@ class AnthropicMessagesProvider:
         }
         if tools:
             body["tools"] = tools
+            if tool_choice:
+                body["tool_choice"] = tool_choice
         headers = {
             "x-api-key": self.key,
             "anthropic-version": "2023-06-01",
@@ -72,58 +181,83 @@ class AnthropicMessagesProvider:
         }
         try:
             async with (
-                httpx.AsyncClient(transport=self.transport, timeout=60, follow_redirects=False) as c,
+                httpx.AsyncClient(transport=self.transport, timeout=60, follow_redirects=False, trust_env=False) as c,
                 c.stream("POST", self.url, json=body, headers=headers) as response,
             ):
                 if response.status_code == 402:
                     raise ModelBillingError
                 if response.status_code != 200:
                     raise ModelError("模型服务响应异常")
-                return await self._read(response)
+                message = _Message(on_text, metrics)
+                if response.headers.get("content-type", "").split(";", 1)[0] == "application/json":
+                    payload = _parse(await response.aread())
+                    message.usage(payload.get("usage"))
+                    content = payload.get("content")
+                    if not isinstance(content, list):
+                        raise ModelError("模型响应格式错误")
+                    for block in content:
+                        message.append(message.block(block))
+                    return message.finish(payload.get("stop_reason"))
+                return await self._read(response, message)
         except httpx.HTTPError:
             raise ModelError("暂时无法连接模型服务") from None
 
     @staticmethod
-    async def _read(response: httpx.Response) -> list[dict[str, Any]]:
-        blocks: list[dict[str, Any]] = []
-        partial: dict[int, str] = {}
+    async def _read(response: httpx.Response, message: _Message) -> list[dict[str, Any]]:
+        index = 0
+        block: dict[str, Any] | None = None
+        partial = ""
         reason = None
-        finished = False
-        async for line in response.aiter_lines():
-            if not line.startswith("data:"):
-                continue
-            try:
-                event = json.loads(line[5:])
-            except ValueError:
-                raise ModelError("模型响应格式错误") from None
+        started = False
+        async for event in _events(response):
             kind = event.get("type")
             if kind == "error":
                 raise ModelError("模型流异常")
+            if kind == "message_start":
+                if started or index or block is not None:
+                    raise ModelError("模型消息顺序无效")
+                started = True
+                message.usage(_object(event.get("message")).get("usage"))
+            if kind in ("content_block_start", "content_block_delta", "content_block_stop") and (
+                type(event.get("index")) is not int or event["index"] != index or reason is not None
+            ):
+                raise ModelError("模型内容顺序无效")
             if kind == "content_block_start":
-                block = dict(event["content_block"])
-                if block["type"] == "text":
-                    block.setdefault("text", "")
-                if block["type"] == "tool_use":
-                    block["input"] = {}
-                blocks.append(block)
+                if block is not None:
+                    raise ModelError("模型内容顺序无效")
+                block = message.block(event.get("content_block"))
+                partial = ""
             elif kind == "content_block_delta":
-                index, delta = event["index"], event["delta"]
+                if block is None:
+                    raise ModelError("模型增量顺序无效")
+                delta = _object(event.get("delta"))
                 if delta.get("type") == "text_delta":
-                    blocks[index]["text"] += delta.get("text", "")
+                    if block["type"] != "text":
+                        raise ModelError("模型文本增量无效")
+                    piece = delta.get("text")
+                    message.emit(piece)
+                    block["text"] += piece
                 elif delta.get("type") == "input_json_delta":
-                    partial[index] = partial.get(index, "") + delta.get("partial_json", "")
+                    piece = delta.get("partial_json")
+                    if block["type"] != "tool_use" or not isinstance(piece, str):
+                        raise ModelError("工具参数无效")
+                    partial += piece
+            elif kind == "content_block_stop":
+                if block is None:
+                    raise ModelError("模型内容顺序无效")
+                message.append(block, partial)
+                block = None
+                index += 1
             elif kind == "message_delta":
-                reason = event.get("delta", {}).get("stop_reason") or reason
+                message.usage(event.get("usage"))
+                stop = _object(event.get("delta")).get("stop_reason")
+                if stop:
+                    reason = stop
             elif kind == "message_stop":
-                finished = True
-        if not finished or reason in {"max_tokens", "model_context_window_exceeded"} or not blocks:
-            raise ModelError("模型输出未完成")
-        for index, raw in partial.items():
-            try:
-                blocks[index]["input"] = json.loads(raw) if raw else {}
-            except ValueError:
-                raise ModelError("工具参数无效") from None
-        return [b for b in blocks if b["type"] in {"text", "tool_use"}]
+                if block is not None:
+                    raise ModelTruncatedError("模型输出未完成")
+                return message.finish(reason)
+        raise ModelTruncatedError("模型输出未完成")
 
 
 class MockModel:

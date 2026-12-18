@@ -111,11 +111,19 @@ ssh -T -o StrictHostKeyChecking=yes -i <部署私钥路径> -p <SSH端口> deplo
 已有 SQLite 实例时，先备份旧卷并启动独立的空 PostgreSQL。保留名为 `dlut-devzone-aio` 的旧容器供受限发布脚本识别。不要在新库提前注册账号或生成首码。首次切换时需短暂停服，旧容器停止后才复制数据。
 
 1. 发布脚本在一次性容器内完成 Alembic 迁移。仅单容器升级才只读挂载旧数据卷，在本机新建 `dlut-devzone-aio-pre-pg-*` 快照卷。快照含私有数据，按生产备份管理。
-2. [导入脚本](../backend/runtime/import-sqlite.mjs)检查五个 SQLite 库，将账号、邀请码、有效登录摘要、对话、偏好、关注和 QQ 数据写入 PostgreSQL。旧对话归入 `default`。保留学校会话卷，原课表快照、旧绑定码和待确认操作不导入，课表同步需要重新授权。
+2. [导入入口](../backend/app/db/import_sqlite.py) `python -m app.cli import-sqlite` 检查五个 SQLite 库，将账号、邀请码、有效登录摘要、对话、偏好和关注写入 PostgreSQL。旧对话归入 `default`。保留学校会话卷，原课表快照和待确认操作不导入，课表同步需要重新授权。
 3. 通知以静默版本写入，匹配当前模型、内容摘要和位置的向量可复用。旧附件只保存编号和名称，后续从每篇最新原文补齐下载链接。导入不调用模型。上线后 Worker 依配置进行正常的规则、事项、附件和向量处理。
 4. 发现待处理的旧队列、非空目标库或导入错误时停止切换。导入事务失败会回滚，部署脚本尝试恢复旧服务。若导入已提交而后续探活失败，应先核对数据库与回退期间的写入，再安排重试，禁止直接覆盖已有记录。
 
 首次发布后核对迁移汇总、应用健康、登录页及 Worker。保留旧容器和备份至验收完成，不要把备份复制到开发机或提交到仓库。
+
+### 升级到 Python 后端
+
+升级前备份 PostgreSQL 和文件卷。数据库早于 `add_agent_checkpoints` 时，先用该过渡版本对应的受限入口发布经过签名的过渡镜像并确认健康，再安装本版受限入口。已处于 `add_agent_checkpoints` 或 `remove_qq` 的部署可直接更新入口。切换到 Python 后端前，从服务器的 `agent.env` 移除旧机器人令牌配置。API 和 Worker 使用 Python 后端镜像。学校会话继续使用原卷路径及 `session.json` 格式。
+
+对于已有 PostgreSQL 多容器部署，入口在停服前运行 `python -m app.cli migrate --preserve-rollback`。Python 候选支持上述两个版本，切换过程保留当前版本和旧表，失败时可直接重启上一组容器。全新部署和从 SQLite 首次升级直接使用 `remove_qq`。
+
+验收通过且回退窗口结束后，管理员安排短暂停服，备份数据库和文件卷，以当前后端镜像及数据库配置运行 `python -m app.cli migrate`，再重启 API 和 Worker。`remove_qq` 永久删除机器人绑定、对话和回执。执行后若需要恢复依赖 QQ 表的旧版本，应按备份恢复流程处理当前写入和原数据库。
 
 ### 通知问答模型（可选）
 
@@ -128,7 +136,6 @@ LLM_API_KEY=<模型密钥>
 LLM_BASE_URL=https://api.deepseek.com/anthropic
 LLM_MODEL=deepseek-flash
 EMBEDDING_API_KEY=<硅基流动国内站独立密钥>
-DLUT_QQ_TOKEN=<工具箱和机器人共享的独立随机密钥>
 ```
 
 前两项必填。服务使用 Anthropic Messages 协议，基础地址可以带或不带末尾的 `/v1`。`LLM_MODEL` 省略时使用 `deepseek-flash`。
@@ -148,10 +155,6 @@ COZELOOP_TRACING_SAMPLING_RATE=1
 ```
 
 项目和环境标签均可省略，生产镜像默认上报 `dlut-devzone-aio` 和 `production`。同一镜像部署到预发布环境时应显式填写 `COZELOOP_ENVIRONMENT=staging`。重新发布后用一轮网页问答检查目标空间的 `agent.chat` 和子 Span，按 `project`、`environment` 筛选。采样率接受 0 到 1，省略时全量。停用时移除这组配置并重新发布。追踪失败只记录固定提示，不影响问答和健康检查。
-
-不用 QQ 时删除 `DLUT_QQ_TOKEN` 行。启用时，在同机 nl_robot 配置相同的独立随机值并启用 `dlut_assistant` 插件。机器人通过宿主机 `127.0.0.1:3000/api/internal/qq/` 访问工具箱，反向代理应拒绝对外转发该路径。
-
-机器人首次轮询 `outbox` 后，刷新「工具箱账号 → 主动助手」即可看到机器人 QQ 号。填入自己的 QQ 号并点击「绑定并开启推送」后，系统直接关联最近轮询的机器人，不校验号码归属。加机器人为好友后即可收发私聊。已有绑定、暂停状态、关注和对话随数据库保留。停用时先暂停推送，再禁用插件。
 
 向量检索使用[硅基流动国内站](https://cloud.siliconflow.cn/account/ak)独立的 `EMBEDDING_API_KEY`，不能复用对话密钥。容器需能通过 HTTPS 访问 `api.siliconflow.cn`。应用固定调用 [BAAI/bge-m3](https://docs.siliconflow.cn/docs/api/embeddings-post)，无需部署 Ollama 或开放向量服务端口。不要添加额外的模型地址变量。
 
@@ -182,7 +185,7 @@ install -o root -g deploy -m 0640 /root/agent.env /etc/dlut-deploy/agent.env
 - 只有签名任务获得 OIDC 和构建证明写权限。SSH 严格核对固定主机记录。预拉取命令为 `prepare <40 位小写提交 SHA>`，发布命令为 `release <40 位小写提交 SHA>`。标准输入依次为十进制证明长度及换行、对应字节的 JSONL 证明和镜像清单。证明上限 4 MiB，清单上限 4 KiB。
 - 服务器用 [gh attestation verify](https://cli.github.com/manual/gh_attestation_verify) 离线核对清单、`aimmetal-tech/dlut-all-in-one`、`.github/workflows/deploy.yml`、`refs/heads/main` 和指定提交。然后根据管理员配置的仓库逐一按 `sha256` 摘要拉取并验证镜像。三只镜像就绪后才停止旧服务。现有签名证明在允许范围内可被重放，继续保护 main 和工作流的写入权限。
 - 网关 `dlut-devzone-aio` 使用 nginx 用户，仅发布 `127.0.0.1:3000`。另三个容器名带 `-web`、`-api`、`-worker` 后缀，以非 root 身份运行。仅 API 和 Worker 接收模型及数据库配置。API 和 Worker 共用后端镜像，Next.js 与网关没有数据库或学校会话卷。
-- 受限入口核对全部镜像的来源、角色、SHA 及运行用户，先创建候选组，停止旧入口和写入者，再运行后端镜像中的 `python -m app.cli migrate`。迁移核对旧表结构及版本，保留旧记录，在同一事务中登记 Alembic 基线。不要手动 stamp 未核实的数据库。
+- 受限入口核对全部镜像的来源、角色、SHA 及运行用户。已有 PostgreSQL 部署先检查当前数据库版本，再创建候选组和停止旧入口。首次部署在启动新组前运行后端镜像中的 `python -m app.cli migrate`。迁移核对旧表结构及版本，在同一事务中登记 Alembic 基线。不要手动 stamp 未核实的数据库。
 - 按 API、前端、Worker、网关的顺序启动并检查各容器。Worker 先连接数据库、写入心跳，入口的 `/api/health` 和 `/sign-in` 通过后才开始同步和处理队列。启动失败时记录失败容器的状态、退出码和 OOM 标记。迁移或启动失败会清理候选组，恢复所有重命名为 `-previous` 的旧容器。支持从单容器首次升级。回退不会回滚数据库写入，后续数据库迁移需要保持向后兼容。
 - 在启用 cgroup v2、systemd 和 CPU、内存委托的 Rootless Docker 主机上，可由管理员设置 `/etc/dlut-deploy/worker-limits`，所有者为 `root:deploy`，权限为 `0640`。文件格式为单行 CPU 核数和内存 MiB，例如 `0.50 320`。限制仅应用于新创建的 Worker 容器，并关闭该容器的 swap 额度。[Rootless Docker 资源限制说明](https://docs.docker.com/engine/security/rootless/tips/#limiting-resources)
 - 命名卷 `dlut-devzone-aio-data` 挂载到 `/home/node/.local/share/DLUT-DevZone-AIO`。首次使用需要在服务器版工具箱里登录学校账号。切换版本不会删除数据卷，也不会回滚卷内数据。不要同时启动两个使用这一数据卷的实例。

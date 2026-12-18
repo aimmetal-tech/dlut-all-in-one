@@ -5,7 +5,7 @@ from sqlalchemy import text, update
 from sqlalchemy.dialects.postgresql import insert
 
 from app.api.access import Admin, now_ms
-from app.api.adapters import Input
+from app.api.models import Input
 from app.core.errors import ApiResponse, BusinessError, Code, ok
 
 from .metrics import RULES, report

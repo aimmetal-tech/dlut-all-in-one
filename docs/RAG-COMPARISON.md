@@ -2,18 +2,18 @@
 
 ## 当前版本回放
 
-网页和 QQ 默认使用 [ReAct](../backend/runtime/lib/agent/react.ts)，首轮允许模型直接回复、澄清或调用工具。单轮传统 RAG 仅用于离线对照。下文保留的是早期模型和检索版本的实测结果。
+网页使用 [ReAct](../backend/app/modules/agent/runtime/runtime.py)，首轮允许模型直接回复、澄清或调用工具。单轮传统 RAG 仅用于离线对照。下文保留的是早期模型和检索版本的实测结果。
 
 运行前先让本机 Worker 同步全部公开栏目和当前版本的 BGE-M3 向量，在项目根目录 `.env.local` 配置 `DATABASE_URL`、`LLM_API_KEY`、`LLM_BASE_URL` 和独立的 `EMBEDDING_API_KEY`。下列命令会调用真实模型并产生费用，仅在本机运行。
 
 | 命令 | 用途 |
 |---|---|
-| `node --env-file=.env.local scripts/replay-agentic.mjs` | 回放浏览、规则、时间、追问、改写等 8 个重点场景，个人资料和写操作使用模拟响应 |
-| `node --env-file=.env.local scripts/evaluate-answers.mjs` | 评测传统 RAG |
-| `node --env-file=.env.local scripts/evaluate-answers.mjs --agentic` | 评测 ReAct |
-| `node --env-file=.env.local scripts/evaluate-answers.mjs --compare` | 按同一题库交替运行两种流程，各自保留本次前置题的提问和引用 |
+| `node scripts/backend.mjs replay replay agentic` | 回放浏览、时间、追问和改写等 7 个重点场景，个人资料和写操作使用模拟响应 |
+| `node scripts/backend.mjs replay evaluate rag` | 评测传统 RAG |
+| `node scripts/backend.mjs replay evaluate agentic` | 评测 ReAct |
+| `node scripts/backend.mjs replay evaluate compare` | 按同一题库分别运行两种流程，各自保留本次前置题的提问和引用 |
 
-[评测脚本](../scripts/evaluate-answers.mjs)直接调用后端问答模块。正式计分前会检查数据是否就绪、标注是否匹配，运行结束会确认通知快照未发生变化。网关、登录和浏览器行为由[接口测试](../backend/tests/test_contract.py)与[前端回归](UI-COUPLING.md)覆盖。
+[评测脚本](../backend/scripts/replay.py)直接调用后端问答模块。运行前会检查公开库是否就绪，运行结束会确认通知快照未发生变化。网关、登录和浏览器行为由[接口测试](../backend/tests/test_contract.py)与[前端回归](UI-COUPLING.md)覆盖。
 
 ## BGE-M3 历史回归（2026-12-13）
 
@@ -33,9 +33,9 @@
 
 ## 同步期间的检索行为
 
-当前 [Worker](../backend/app/workers/runner.py) 调度通知同步与向量任务。[关键词检索](../backend/runtime/lib/notices/bm25.ts)与[语义检索](../backend/runtime/lib/agent/semantic.ts)按当前通知版本读取数据。正文和各附件分开判断编码进度，未完成的部分暂不进入语义召回，其他已就绪的内容仍可查询。
+当前 [Worker](../backend/app/workers/runner.py) 调度通知同步与向量任务。[关键词检索](../backend/app/modules/notices/bm25.py)与[语义检索](../backend/app/modules/agent/semantic.py)按当前通知版本读取数据。正文和各附件分开判断编码进度，未完成的部分暂不进入语义召回，其他已就绪的内容仍可查询。
 
-[通知工具](../backend/runtime/lib/agent/tools.ts)首次访问空库时最多等待 15 秒。查询向量编码限时 3 秒，失败时保留关键词结果。关键词排序与向量耗时可按[检索性能评测](RETRIEVAL-PERFORMANCE.md)单独复查。
+[通知工具](../backend/app/modules/agent/tools.py)首次访问空库时最多等待 15 秒。查询向量编码限时 3 秒，失败时保留关键词结果。关键词排序与向量耗时可按[检索性能评测](RETRIEVAL-PERFORMANCE.md)单独复查。
 
 ## Qwen3 历史对照（2026-12-13）
 
@@ -85,7 +85,7 @@
 | 2 | 传统 | 60/60 | 476.5 | 738.5 | 1149 | 55 / 59 | — |
 | 2 | Agentic | 56/60 | 1978.5 | 2264 | 3156 | 182 / 90 | M02、N01、N02、N04 |
 
-题库外另用 [考试周回放](../scripts/replay-notices.mjs)检查传统版。初测 5 次有 1 次漏引研究生通知，多列了较早的周考。随后只对考试周概览分开组织集中考试与最近三份本科周考资料。改动后连续 5 次都覆盖研究生第 19 周和本科第 16、15、14 周的四份依据，单次均为一次查询向量和一次对话请求。该分组未在上述 60 题中触发，专项结果单独计算。
+题库外另用 [考试周回放](../backend/scripts/replay.py)检查传统版。初测 5 次有 1 次漏引研究生通知，多列了较早的周考。随后只对考试周概览分开组织集中考试与最近三份本科周考资料。改动后连续 5 次都覆盖研究生第 19 周和本科第 16、15、14 周的四份依据，单次均为一次查询向量和一次对话请求。该分组未在上述 60 题中触发，专项结果单独计算。
 
 ## 历史评测口径
 

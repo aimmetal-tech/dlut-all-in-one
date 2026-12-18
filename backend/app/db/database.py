@@ -9,6 +9,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import registry
 
 CORE_TABLES = {"outcomes", "changes"}
+ROLLBACK_REVISION = "add_agent_checkpoints"
+QQ_REMOVED_REVISION = "remove_qq"
 
 
 def database_url(value: str | None = None):
@@ -69,8 +71,9 @@ class Database:
                 await conn.scalar(
                     text(
                         "SELECT to_regtype('vector') IS NOT NULL AND EXISTS "
-                        "(SELECT 1 FROM alembic_version WHERE version_num='add_agent_checkpoints')"
-                    )
+                        "(SELECT 1 FROM alembic_version WHERE version_num IN (:rollback, :current))"
+                    ),
+                    {"rollback": ROLLBACK_REVISION, "current": QQ_REMOVED_REVISION},
                 )
             )
 
@@ -88,10 +91,6 @@ TABLES = {
     "profiles",
     "follows",
     "proposals",
-    "robots",
-    "bindings",
-    "messages",
-    "incoming",
     "consumed",
     "matters",
     "matter_sources",
@@ -106,7 +105,6 @@ TABLES = {
     "rule_modes",
     "evaluations",
     "changes",
-    "deliveries",
     "feeds",
     "notices",
     "notice_versions",

@@ -35,7 +35,7 @@ check_agent_env() {
   # 不执行文件内容，也不允许覆盖容器启动参数或从宿主环境继承变量。
   awk -F= '
     /^$/ || /^#/ { next }
-    /^(LLM_(API_KEY|BASE_URL|MODEL)|EMBEDDING_API_KEY|DLUT_QQ_TOKEN|COZELOOP_(TRACING|CAPTURE_CONTENT|API_TOKEN|WORKSPACE_ID|API_BASE_URL|TRACING_SAMPLING_RATE|PROJECT|ENVIRONMENT))=[^[:space:]]+$/ && !seen[$1]++ {
+    /^(LLM_(API_KEY|BASE_URL|MODEL)|EMBEDDING_API_KEY|COZELOOP_(TRACING|CAPTURE_CONTENT|API_TOKEN|WORKSPACE_ID|API_BASE_URL|TRACING_SAMPLING_RATE|PROJECT|ENVIRONMENT))=[^[:space:]]+$/ && !seen[$1]++ {
       keys[$1] = substr($0, length($1) + 2)
       next
     }
@@ -45,7 +45,7 @@ check_agent_env() {
       value=keys[key]
       return (length(value)>64 || value !~ /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/ ||
               value==keys["COZELOOP_API_TOKEN"] || value==keys["LLM_API_KEY"] ||
-              value==keys["EMBEDDING_API_KEY"] || value==keys["DLUT_QQ_TOKEN"])
+              value==keys["EMBEDDING_API_KEY"])
     }
     END { exit (invalid_label("COZELOOP_PROJECT") || invalid_label("COZELOOP_ENVIRONMENT") || invalid || !seen["LLM_API_KEY"] || !seen["LLM_BASE_URL"] ||
                 (seen["COZELOOP_TRACING"] && keys["COZELOOP_TRACING"] !~ /^(true|false)$/) ||
@@ -55,9 +55,7 @@ check_agent_env() {
                 (seen["COZELOOP_TRACING_SAMPLING_RATE"] && keys["COZELOOP_TRACING_SAMPLING_RATE"] !~ /^(0([.][0-9]+)?|1([.]0+)?)$/) ||
                 (seen["COZELOOP_API_BASE_URL"] && keys["COZELOOP_API_BASE_URL"] !~ /^https:\/\/[a-zA-Z0-9.-]+(:[0-9]+)?\/?$/) ||
                 (seen["COZELOOP_API_TOKEN"] && (keys["COZELOOP_API_TOKEN"] == keys["LLM_API_KEY"] ||
-                  keys["COZELOOP_API_TOKEN"] == keys["EMBEDDING_API_KEY"] || keys["COZELOOP_API_TOKEN"] == keys["DLUT_QQ_TOKEN"])) ||
-                (seen["DLUT_QQ_TOKEN"] && (keys["DLUT_QQ_TOKEN"] == keys["LLM_API_KEY"] ||
-                  keys["DLUT_QQ_TOKEN"] == keys["EMBEDDING_API_KEY"])) ||
+                  keys["COZELOOP_API_TOKEN"] == keys["EMBEDDING_API_KEY"])) ||
                 (seen["EMBEDDING_API_KEY"] && keys["EMBEDDING_API_KEY"] == keys["LLM_API_KEY"])) }
   ' "$agent_env" || fail "请按部署说明检查 agent.env 的字段、独立密钥、CozeLoop 开关、项目、环境、空间 ID、地址及采样率，每项一行且不得重复"
   env_args+=(--env-file "$agent_env")
@@ -277,6 +275,11 @@ release() {
   local -a common=(--label "dlut.service=$app" --restart=unless-stopped "${security[@]}")
   local -a files=(--mount "type=volume,src=$app-files,dst=/files")
   containers=$(docker container ls --all --format '{{.Names}}')
+  if grep -Fxq "$app-api" <<<"$containers"; then
+    # Keep the live database at a revision the previous API can still use.
+    docker run --rm "${security[@]}" --user node --env-file "$database_env" \
+      "$backend" python -m app.cli migrate --preserve-rollback
+  fi
   id=$(docker create "${common[@]}" --network-alias dlut-api --user node "${files[@]}" \
     --mount "type=volume,src=$app-data,dst=/home/node/.local/share/DLUT-DevZone-AIO" \
     --env-file "$database_env" "${env_args[@]}" "$backend")
@@ -302,14 +305,16 @@ release() {
       docker stop --time 20 "$name-previous" >/dev/null
     fi
   done
-  docker run --rm "${security[@]}" --user node --env-file "$database_env" "$backend" python -m app.cli migrate
+  if [[ -z ${saved[$app-api]:-} ]]; then
+    docker run --rm "${security[@]}" --user node --env-file "$database_env" "$backend" python -m app.cli migrate
+  fi
   if [[ -n ${saved[$app]:-} && -z ${saved[$app-api]:-} ]]; then
     # Only a single-container predecessor may have SQLite. Keep a cold snapshot on this host.
     local snapshot="$app-pre-pg-${work##*.}"
     docker run --rm "${security[@]}" --user node --env-file "$database_env" \
       --mount "type=volume,src=$app-data,dst=/legacy,readonly" \
       --mount "type=volume,src=$snapshot,dst=/home/node/.local/share/DLUT-DevZone-AIO" \
-      "$backend" node runtime/import-sqlite.mjs
+      "$backend" python -m app.cli import-sqlite
     echo "切换前的快照卷 $snapshot"
   fi
   start_candidate "$app-api" api_ready

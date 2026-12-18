@@ -68,6 +68,13 @@ async def authenticated(request: Request):
 CurrentUser = Annotated[User, Depends(authenticated)]
 
 
+async def site_active(request: Request, user_id: str):
+    try:
+        return (await authenticated(request)).id == user_id and not await request.is_disconnected()
+    except BusinessError:
+        return False
+
+
 async def administrator(user: CurrentUser):
     if not user.admin:
         raise BusinessError(Code.FORBIDDEN)

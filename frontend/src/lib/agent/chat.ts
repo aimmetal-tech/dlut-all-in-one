@@ -1,7 +1,7 @@
 import type { components } from "../../api/schema";
 export type Exchange = { question: string; answer: string };
 export type Reference = { version?: number; key: string; number: number; title: string; date: string; files: string[] };
-export type ChatInput = { question: string; history: { question: string; references: Reference[]; publicAnswer?: string }[]; pinned?: Reference; channel?: "web" | "qq" };
+export type ChatInput = { question: string; history: { question: string; references: Reference[]; publicAnswer?: string }[]; pinned?: Reference; channel?: "web" };
 export const toolLabels = {
   list_notices: "浏览最新通知", search_notices: "检索通知", read_notice: "阅读通知原文",
   get_student_profile: "核对教务档案", get_timetable: "查询课表",

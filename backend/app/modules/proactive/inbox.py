@@ -80,7 +80,7 @@ async def read(db, user):
     return {
         **await items(db, user, profile["fresh"]),
         **profile,
-        **await svc.binding(db, user),
+        "today": svc.today(),
         "history": await history(db, user),
         "follows": await svc.follows(db, user),
         "suggestions": await suggestions(db, user),

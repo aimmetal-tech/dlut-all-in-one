@@ -89,11 +89,14 @@ done
 docker exec "$web" node -e 'if(process.getuid()===0 || process.env.DATABASE_URL || process.env.LLM_API_KEY)process.exit(1)'
 docker exec -i "$api" python - <<'PY'
 from pathlib import Path
-import os, secrets, subprocess, sys
+import os, secrets, shutil, subprocess, sys
 import httpx
 
 assert os.getuid()!=0 and not Path("/var/run/docker.sock").exists()
 assert not Path("/app/.env.local").exists()
+assert shutil.which("node") is None
+assert not Path("/app/node_modules").exists()
+assert Path("app/modules/notices/captcha_model.bin.gz").is_file()
 client=httpx.Client(base_url="http://gateway:3000",trust_env=False,
     headers={"Host":"127.0.0.1:3000","Origin":"http://127.0.0.1:3000"})
 assert client.get("/login").status_code==307
@@ -108,6 +111,8 @@ client.headers["Cookie"]=cookie
 for path in ("/account","/agent","/proactive"):
     r=client.get(path)
     assert r.status_code==200 and "data-site-user" in r.text, (path,r.status_code)
+    assert "绑定 QQ" not in r.text and "/proactive/bindings/qq" not in r.text
+assert client.get("/api/v1/proactive/bindings/qq").status_code==404
 r=client.post("/api/v1/agent/conversations/default/turns",json={"question":"test","revision":0})
 assert r.status_code==503 and r.json()["errcode"]==160002
 assert client.get("/api/v1/school/session").json()["data"]["stage"]=="idle"

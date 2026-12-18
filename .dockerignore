@@ -16,12 +16,14 @@
 !backend/pyproject.toml
 !backend/uv.lock
 !backend/app/**/*.py
+!backend/app/modules/notices/captcha_model.bin.gz
 !backend/tests/**/*.py
+!backend/tests/fixtures/*.png
+!backend/tests/fixtures/*.xls
+!backend/scripts/*.py
+!backend/scripts/*.json
 !backend/migrations/**/*.py
 !backend/migrations/legacy/*.sql
-!backend/runtime/tsconfig.json
-!backend/runtime/**/*.ts
-!backend/runtime/**/*.mjs
 !backend/openapi.json
 !deploy/nginx.conf
 !tests/*.ts

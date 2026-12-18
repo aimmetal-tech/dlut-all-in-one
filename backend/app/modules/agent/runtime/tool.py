@@ -32,6 +32,13 @@ class ToolContext:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class ToolOutput:
+    data: Any
+    count: int | None = None
+    direct_answer: str | None = None
+
+
 class Tool(ABC):
     @property
     @abstractmethod
@@ -109,6 +116,14 @@ def validate_arguments(schema: dict[str, Any], value: Any, path: str = "$") -> l
         for key, sub in props.items():
             if key in value and value[key] is not None:
                 errors.extend(validate_arguments(sub, value[key], f"{path}.{key}"))
+    if isinstance(value, list):
+        if (maximum := schema.get("maxItems")) is not None and len(value) > maximum:
+            errors.append(f"{path}: 最多包含 {maximum} 项")
+        if (minimum := schema.get("minItems")) is not None and len(value) < minimum:
+            errors.append(f"{path}: 至少包含 {minimum} 项")
+        if "items" in schema:
+            for index, item in enumerate(value):
+                errors.extend(validate_arguments(schema["items"], item, f"{path}[{index}]"))
     return errors
 
 

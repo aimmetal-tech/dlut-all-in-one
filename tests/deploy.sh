@@ -124,11 +124,13 @@ docker() {
       [[ $2 != "$app-api" || -z ${api_unready:-} || $(<"$names/$2") != "$unhealthy-api" ]]
       ;;
     run)
-      if [[ $last == runtime/import-sqlite.mjs ]]; then
+      if [[ $last == import-sqlite ]]; then
         [[ ! -e $running && " $* " == *"src=$app-data,dst=/legacy,readonly "* &&
            " $* " == *"src=$app-pre-pg-"* && " $* " != *" --env-file $agent_env "* && -z ${reject_import:-} ]]
+      elif [[ $last == --preserve-rollback ]]; then
+        [[ -e $running && " $* " == *" python -m app.cli migrate --preserve-rollback "* && -z ${reject_migration:-} ]]
       else
-        [[ " $* " == *" python -m app.cli migrate "* && -z ${reject_migration:-} ]]
+        [[ ! -e $running && $last == migrate && -z ${reject_migration:-} ]]
       fi
       ;;
     create)
@@ -234,7 +236,7 @@ packet "$first"
 (
   publish=$PWD/scripts/publish-acr.sh
   cd "$fixture"
-  export GITHUB_SHA="$first" ACR_IMAGE="acr-public.example.aliyuncs.com/$repository"
+  export ACR_IMAGE="acr-public.example.aliyuncs.com/$repository"
   export ACR_USERNAME=mock-ci-user ACR_PASSWORD=mock-ci-password
   # The publisher invokes this mock in its Bash process.
   # shellcheck disable=SC2329
@@ -258,7 +260,7 @@ packet "$first"
   }
   export -f docker digest
   cp images.txt expected.text
-  bash "$publish" >/dev/null
+  GITHUB_SHA="$first" bash "$publish" >/dev/null
   cmp -s images.txt expected.text
 )
 # 用真实发送脚本接入模拟 SSH，确保客户端和服务端对输入帧的约定一致。
@@ -341,7 +343,6 @@ invoke reject check
 printf 'LLM_API_KEY=mock-secret\nLLM_BASE_URL=https://example.invalid\nDLUT_QQ_TOKEN=mock-secret\n' > "$fixture/agent.env"
 invoke reject check
 printf 'LLM_API_KEY=mock-secret\nLLM_BASE_URL=https://example.invalid\nLLM_MODEL=deepseek-flash\nEMBEDDING_API_KEY=mock-vector-key\n' > "$fixture/agent.env"
-printf 'DLUT_QQ_TOKEN=mock-qq-token\n' >> "$fixture/agent.env"
 printf 'COZELOOP_TRACING=true\nCOZELOOP_API_TOKEN=mock-trace-key\n' >> "$fixture/agent.env"
 invoke reject check
 printf 'COZELOOP_WORKSPACE_ID=invalid\n' >> "$fixture/agent.env"
@@ -349,7 +350,7 @@ invoke reject check
 sed -i '/^COZELOOP_\(WORKSPACE_ID\|API_TOKEN\)=/d' "$fixture/agent.env"
 printf 'COZELOOP_WORKSPACE_ID=7512345678901234567\n' >> "$fixture/agent.env"
 invoke reject check
-for key in mock-secret mock-vector-key mock-qq-token; do
+for key in mock-secret mock-vector-key; do
   printf 'COZELOOP_API_TOKEN=%s\n' "$key" >> "$fixture/agent.env"
   invoke reject check
   sed -i '$d' "$fixture/agent.env"
@@ -357,7 +358,7 @@ done
 printf 'COZELOOP_API_TOKEN=mock-trace-key\n' >> "$fixture/agent.env"
 invoke ok check
 for bad in COZELOOP_PROJECT=bad/label COZELOOP_PROJECT=mock-secret COZELOOP_ENVIRONMENT=mock-trace-key \
-  COZELOOP_PROJECT=mock-qq-token COZELOOP_ENVIRONMENT=mock-vector-key COZELOOP_ENVIRONMENT=.hidden \
+  COZELOOP_ENVIRONMENT=mock-vector-key COZELOOP_ENVIRONMENT=.hidden \
   COZELOOP_TRACING_SAMPLING_RATE=1.1 COZELOOP_TRACING_SAMPLING_RATE=invalid COZELOOP_TRACING=false \
   COZELOOP_CAPTURE_CONTENT=yes COZELOOP_API_BASE_URL=http://api.coze.cn COZELOOP_API_BASE_URL=https://api.coze.cn/v1 COZELOOP_UNEXPECTED=yes; do
   printf '%s\n' "$bad" >> "$fixture/agent.env"
@@ -373,7 +374,7 @@ grep -Fq -- '--env DLUT_WORKER_RELEASE_GATE=/tmp/dlut-worker-enabled' "$fixture/
 gateway=$(awk -v app="$expected_app" '$0=="docker start " app {print NR}' "$fixture/log")
 activation=$(awk -v app="$expected_app-worker" '$0=="docker exec " app " touch /tmp/dlut-worker-enabled" {print NR}' "$fixture/log")
 [[ -n $gateway && -n $activation && $activation -gt $gateway ]] || fail "任务启动顺序错误"
-if grep -Fq 'runtime/import-sqlite.mjs' "$fixture/log"; then fail "多容器升级触发了历史导入"; fi
+if grep -Fq 'python -m app.cli import-sqlite' "$fixture/log"; then fail "多容器升级触发了历史导入"; fi
 grep -Fq -- " --env-file $fixture/agent.env " "$fixture/log" || fail "未传入管理员的模型配置"
 if grep -Eq 'mock-secret|mock-vector-key|mock-trace-key' "$fixture/log" "$fixture/out"; then fail "密钥出现在参数或日志中"; fi
 [[ $(<"$fixture/running") == "$second" && $(<"$fixture/names/$expected_app-previous") == "$first" ]] ||
@@ -396,6 +397,8 @@ unavailable_role=frontend invoke reject "release $third"
 [[ $(<"$fixture/running") == "$second" ]] || fail "拉取失败后旧服务失效"
 if grep -Fq 'docker stop' "$fixture/log"; then fail "镜像未拉齐就停止了旧服务"; fi
 invoke reject "release $third" "$third"
+grep -Fq 'python -m app.cli migrate --preserve-rollback' "$fixture/log" || fail "升级前未检查数据库回退兼容性"
+if grep -Eq 'python -m app.cli migrate$' "$fixture/log"; then fail "候选探活前执行了破坏性迁移"; fi
 grep -Fxq "docker image rm $(reference gateway "$third")" "$fixture/log" || fail "失败版本的镜像没有清理"
 if grep -Fxq "docker image rm $(reference gateway "$second")" "$fixture/log"; then fail "回滚版本被误删"; fi
 [[ $(<"$fixture/running") == "$second" && $(<"$fixture/names/$expected_app") == "$second" ]] ||
@@ -410,7 +413,8 @@ if grep -Fq "docker rename $third-worker $expected_app-worker" "$fixture/log"; t
 fi
 if grep -Fq 'touch /tmp/dlut-worker-enabled' "$fixture/log"; then fail "失败时仍放行后台任务"; fi
 reject_migration=1 invoke reject "release $third"
-[[ -e $fixture/running && $(<"$fixture/running") == "$second" ]] || fail "迁移失败后未恢复"
+[[ -e $fixture/running && $(<"$fixture/running") == "$second" ]] || fail "数据库兼容检查失败后旧服务中断"
+if grep -Eq '^docker (stop|rename) ' "$fixture/log"; then fail "数据库兼容检查失败后仍尝试切换"; fi
 # A pre-split installation only has the original application container.
 for role in web api worker; do
   rm -- "$fixture/names/$expected_app-$role"
@@ -418,7 +422,7 @@ done
 invoke reject "release $third" "$third"
 [[ $(<"$fixture/running") == "$second" ]] || fail "未能恢复单容器版本"
 grep -Fq "已恢复上一版本" "$fixture/out" || fail "回退至单容器时误判健康状态"
-grep -Fq 'runtime/import-sqlite.mjs' "$fixture/log" || fail "单容器升级未检查旧库"
+grep -Fq 'python -m app.cli import-sqlite' "$fixture/log" || fail "单容器升级未检查旧库"
 reject_import=1 invoke reject "release $third"
 [[ $(<"$fixture/running") == "$second" ]] || fail "导入失败后未恢复单容器版本"
 echo '部署模拟测试通过'
