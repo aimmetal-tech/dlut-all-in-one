@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import httpx
@@ -9,6 +10,7 @@ from app.modules.agent.runtime import (
     ModelError,
     ModelTruncatedError,
 )
+from app.modules.agent.runtime.model import model_deadline
 
 
 def provider(handler):
@@ -70,7 +72,8 @@ async def test_stream_blocks_tool_choice_and_cumulative_usage():
     )
     assert visible == ["测试"]
     assert blocks[1] == {"type": "tool_use", "id": "tool", "name": "fixture", "input": {"term": "校历"}}
-    assert metrics.keys() == {"input_tokens", "output_tokens", "first_token_at"}
+    assert metrics.keys() == {"input_tokens", "output_tokens", "first_token_at", "attempts"}
+    assert metrics["attempts"] == 1
     assert metrics["input_tokens"] == 12
     assert metrics["output_tokens"] == 9
 
@@ -111,3 +114,79 @@ async def test_rejects_out_of_order_and_classifies_truncated_arguments():
             {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}},
             {"type": "message_stop"},
         )
+
+
+@pytest.mark.parametrize("connection_failure", [True, False])
+async def test_retry_resends_one_identical_model_request(connection_failure):
+    requests = []
+
+    def handler(request):
+        requests.append(request.content)
+        if len(requests) == 1:
+            if connection_failure:
+                raise httpx.ConnectTimeout("private connection details")
+            return httpx.Response(503)
+        return httpx.Response(
+            200,
+            json={
+                "content": [{"type": "text", "text": "复查完成"}],
+                "stop_reason": "end_turn",
+            },
+        )
+
+    metrics = {}
+    result = await provider(handler).complete(
+        "提示词", [{"role": "user", "content": "问题"}], [], metrics=metrics
+    )
+    assert len(requests) == 2 and requests[0] == requests[1]
+    assert result[0]["text"] == "复查完成"
+    category = "connect" if connection_failure else "unavailable"
+    assert metrics[f"failure_{category}"] == metrics["retry_succeeded"] == 1
+    assert metrics["attempts"] == 2
+
+
+@pytest.mark.parametrize(("status", "attempts"), [(401, 1), (402, 1), (503, 2)])
+async def test_retry_terminal_statuses(status, attempts):
+    metrics = {}
+    with pytest.raises(ModelError):
+        await provider(lambda _: httpx.Response(status)).complete("", [], [], metrics=metrics)
+    assert metrics["attempts"] == attempts
+    assert "retry_succeeded" not in metrics
+
+
+async def test_retry_respects_deadline_and_cancellation():
+    metrics = {}
+    with model_deadline(asyncio.get_running_loop().time() + 0.01), pytest.raises(ModelError):
+        await provider(lambda _: httpx.Response(503)).complete("", [], [], metrics=metrics)
+    assert metrics["attempts"] == 1
+
+    failed = asyncio.Event()
+
+    def handler(_):
+        failed.set()
+        return httpx.Response(503)
+
+    metrics = {}
+    task = asyncio.create_task(provider(handler).complete("", [], [], metrics=metrics))
+    await failed.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert metrics["attempts"] == metrics["failure_cancelled"] == 1
+
+
+async def test_failure_after_text_does_not_retry():
+    class Interrupted(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield (
+                b'data: {"type":"content_block_start","index":0,'
+                b'"content_block":{"type":"text","text":"first"}}\n\n'
+            )
+            raise httpx.ReadError("private transport message")
+
+    metrics, visible = {}, []
+    model = provider(lambda _: httpx.Response(200, stream=Interrupted()))
+    with pytest.raises(ModelError, match="暂时无法连接"):
+        await model.complete("", [], [], metrics=metrics, on_text=visible.append)
+    assert visible == ["first"]
+    assert metrics["attempts"] == metrics["failure_transport"] == 1

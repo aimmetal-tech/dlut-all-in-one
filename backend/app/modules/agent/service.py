@@ -28,6 +28,7 @@ from app.modules.agent.runtime import (
     ToolExecutor,
     ToolRegistry,
 )
+from app.modules.agent.runtime.model import model_deadline
 from app.modules.agent.tools import ChatTurn
 from app.modules.notices.feed import notice_from_path
 from app.modules.proactive import learning
@@ -82,11 +83,16 @@ def context(turn):
     for source in turn.get("sources", []):
         ref = notice_from_path(source["href"])
         if ref and {"number", "title", "date"} <= source.keys():
-            references.append({
-                "key": ref.key, "number": source["number"], "title": source["title"],
-                "date": source["date"], "version": source.get("version"),
-                "files": [file["name"] for file in source.get("files", [])],
-            })
+            references.append(
+                {
+                    "key": ref.key,
+                    "number": source["number"],
+                    "title": source["title"],
+                    "date": source["date"],
+                    "version": source.get("version"),
+                    "files": [file["name"] for file in source.get("files", [])],
+                }
+            )
     result = {"question": turn["question"], "references": references}
     if turn.get("reusable") and references:
         result["publicAnswer"] = turn["answer"]
@@ -116,13 +122,17 @@ class Turns:
             return None
         last = turns[-1] if turns else None
         first = rows[0].first_position if rows else None
-        return Prepared([context(turn) for turn in (turns[:-1] if retry else turns)], last, first or current + 1)
+        return Prepared(
+            [context(turn) for turn in (turns[:-1] if retry else turns)], last, first or current + 1
+        )
 
-    async def save(
-        self, user_id, conversation_id, revision, event
-    ) -> int | None:
+    async def save(self, user_id, conversation_id, revision, event) -> int | None:
         question, retry = event["question"], event["retry"]
-        turn = {key: event[key] for key in ("question", "answer", "sources", "warning", "steps", "reusable") if key in event}
+        turn = {
+            key: event[key]
+            for key in ("question", "answer", "sources", "warning", "steps", "reusable")
+            if key in event
+        }
         turn.setdefault("sources", [])
         async with self.db.transaction() as tx:
             await tx.execute(
@@ -179,10 +189,11 @@ class Turns:
 class ObservedModel:
     def __init__(self, model, trace):
         self.model, self.trace = model, trace
+        self.round_number = 1
 
     async def complete(self, system, messages, tools):
         trace = self.trace
-        span = trace.start("agent.model", "model", round_number=sum(m["role"] == "assistant" for m in messages) + 1)
+        span = trace.start("agent.model", "model", round_number=self.round_number)
         if isinstance(self.model, AnthropicMessagesProvider):
             span["tags_string"]["model_name"] = self.model.model
         trace.content(span, {"system": system, "messages": messages, "tools": tools})
@@ -192,20 +203,28 @@ class ObservedModel:
                 blocks = await self.model.complete(system, messages, tools, metrics=metrics)
             else:
                 blocks = await self.model.complete(system, messages, tools)
-            span["output"]["decision"] = "tools" if any(b["type"] == "tool_use" for b in blocks) else "answer"
+            span["output"]["decision"] = (
+                "tools" if any(b["type"] == "tool_use" for b in blocks) else "answer"
+            )
             trace.content(span, blocks, output=True)
         except BaseException:
             trace.close(span, "model_failed")
             raise
-        trace.model_usage(span, metrics)
+        finally:
+            trace.model_usage(span, metrics)
         trace.close(span)
         return blocks
 
 
-def build_runtime(request: Request, model, turn: ChatTurn, trace: Trace | None = None) -> AsyncAgentRuntime:
+def build_runtime(
+    request: Request, model, turn: ChatTurn, trace: Trace | None = None
+) -> AsyncAgentRuntime:
     transport = getattr(request.app.state, "affairs_transport", None) or DirectAffairsTransport(
-        request.app.state.school_accounts, request.app.state.campus_access, turn.session.user_id,
-        turn.is_active, turn.guards,
+        request.app.state.school_accounts,
+        request.app.state.campus_access,
+        turn.session.user_id,
+        turn.is_active,
+        turn.guards,
     )
     registry = ToolRegistry()
     public_tools = turn.tools()
@@ -215,24 +234,43 @@ def build_runtime(request: Request, model, turn: ChatTurn, trace: Trace | None =
         for tool in public_tools:
             tool.trace = trace
     registry.register(*public_tools)
-    registry.register(*(tool for tool in daily_tools(transport) if not turn.retry or tool.spec.risk_level != "write"))
+    registry.register(
+        *(tool for tool in daily_tools(transport) if not turn.retry or tool.spec.risk_level != "write")
+    )
     auth = AuthRegistry()
     auth.register(AffairsAuthProvider(transport))
     executor = ToolExecutor(registry, auth, dry_run=dry_run_enabled())
+    observed = ObservedModel(model, trace) if trace else None
+
+    async def before_model_call(checkpoint):
+        await turn.guard(checkpoint)
+        if observed:
+            observed.round_number = checkpoint.round
+
     return AsyncAgentRuntime(
-        ObservedModel(model, trace) if trace else model, executor,
-        PostgresCheckpointStore(request.app.state.db), turn.prompt(SYSTEM),
-        hooks=RuntimeHooks(before_model_call=turn.guard, after_round=turn.after_round,
-                           validate_final=turn.validate, before_checkpoint=turn.save_state,
-                           before_tool_call=turn.before_tool),
+        observed or model,
+        executor,
+        PostgresCheckpointStore(request.app.state.db),
+        turn.prompt(SYSTEM),
+        hooks=RuntimeHooks(
+            before_model_call=before_model_call,
+            after_round=turn.after_round,
+            validate_final=turn.validate,
+            before_checkpoint=turn.save_state,
+            before_tool_call=turn.before_tool,
+        ),
     )
 
 
 def observe(request, session, prepared, question, retry):
     if config := TraceConfig.sampled():
         config = replace(config, credentials=(*config.credentials, *request.cookies.values()))
-        return Trace(config, [session.user_id, session.conversation_id, prepared.first_position], retry,
-                     {"question": question, "history": prepared.history, "retry": retry})
+        return Trace(
+            config,
+            [session.user_id, session.conversation_id, prepared.first_position],
+            retry,
+            {"question": question, "history": prepared.history, "retry": retry},
+        )
     return None
 
 
@@ -265,15 +303,24 @@ async def stream_turn(
     answer = ""
     citations = []
     try:
-        async with asyncio.timeout(90):
-            async for event in events:
+        async with asyncio.timeout(90) as timeout:
+            while True:
+                with model_deadline(timeout.when()):
+                    event = await anext(events, None)
+                if event is None:
+                    break
                 kind = event["type"]
+                if trace and kind == "repair":
+                    tags = trace.root["tags_long"]
+                    tags["repairs"] = tags.get("repairs", 0) + 1
                 if trace and kind == "step":
                     step = event["step"]
                     name = step["tool"]
                     if name.startswith("affairs_") or name in ("get_timetable", "get_student_profile"):
                         trace.private = True
-                    if name.startswith("affairs_") or not any(span["span_name"] == name and span["span_type"] == "tool" for span in trace.spans):
+                    if name.startswith("affairs_") or not any(
+                        span["span_name"] == name and span["span_type"] == "tool" for span in trace.spans
+                    ):
                         span = trace.start(name, "tool")
                         span["output"].update(count=step.get("count"), failed=bool(step.get("failed")))
                         trace.close(span, "tool_failed" if step.get("failed") else None)
@@ -296,7 +343,9 @@ async def stream_turn(
                         delivery = "conflict"
                         yield failure(Code.CONVERSATION_CONFLICT, kind="conflict")
                         return
-                    if not event["retry"] and not any(s["tool"] == "manage_follow" for s in event["steps"]):
+                    if not event["retry"] and not any(
+                        s["tool"] == "manage_follow" for s in event["steps"]
+                    ):
                         async with turns.db.transaction() as tx:
                             await learning.record(tx, user_id, event["question"], "提问")
                     sources = event.get("sources", [])
@@ -304,9 +353,20 @@ async def stream_turn(
                         ref = notice_from_path(source["href"])
                         citations.append({"number": source["number"], "key": ref.key if ref else None})
                     delivery = "saved"
-                    response: dict[str, Any] = {key: event[key] for key in ("warning", "reusable") if key in event}
-                    yield encode({**response, "type": "done", "sources": sources,
-                                  "steps": event["steps"], "revision": saved})
+                    if trace and trace.root["tags_long"].get("repairs") and sources:
+                        trace.root["tags_bool"]["repair_delivered"] = True
+                    response: dict[str, Any] = {
+                        key: event[key] for key in ("warning", "reusable") if key in event
+                    }
+                    yield encode(
+                        {
+                            **response,
+                            "type": "done",
+                            "sources": sources,
+                            "steps": event["steps"],
+                            "revision": saved,
+                        }
+                    )
                     return
                 elif kind == "error":
                     reason = event.get("reason")

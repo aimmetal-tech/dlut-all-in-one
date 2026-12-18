@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import re
 import unicodedata
+from collections import Counter
 from datetime import datetime
 from math import ceil
 from ssl import SSLError
@@ -23,7 +24,7 @@ from app.modules.agent.runtime import (
     ToolExecutor,
     ToolRegistry,
 )
-from app.modules.agent.runtime.model import USAGE_FIELDS
+from app.modules.agent.runtime.model import USAGE_FIELDS, model_timeout
 from app.modules.agent.runtime.types import Checkpoint
 from app.modules.agent.semantic import article_filter
 from app.modules.agent.tools import ChatTurn
@@ -134,8 +135,9 @@ async def answer(index, model, embedder, question, history, mode, *, now=None):
     encoding = CountedEmbedder(embedder) if embedder else None
     turn = OfflineTurn(index, question, history, now or datetime.now(BEIJING), encoding)
     started, end, result, first = perf_counter(), "error", {}, None
+    repairs = 0
     try:
-        async with asyncio.timeout(90):
+        async with model_timeout(90):
             if mode == "rag":
                 source, terms, groups = rag_query(turn.harness)
                 turn.retrieval.hybrid.groups = groups
@@ -168,6 +170,8 @@ async def answer(index, model, embedder, question, history, mode, *, now=None):
                     hooks=RuntimeHooks(after_round=turn.after_round, validate_final=turn.validate),
                 )
                 async for event in runtime.run(turn.session, question, []):
+                    if event["type"] == "repair":
+                        repairs += 1
                     if event["type"] == "delta" and first is None:
                         first = ms(started)
                     if event["type"] == "error":
@@ -192,6 +196,25 @@ async def answer(index, model, embedder, question, history, mode, *, now=None):
         "ms": ms(started),
         "firstMs": first,
         "calls": len(observe.inputs),
+        "httpAttempts": sum(entry.get("attempts", 0) for entry in observe.usage),
+        "retrySuccesses": sum(entry.get("retry_succeeded", 0) for entry in observe.usage),
+        "modelFailures": dict(
+            sum(
+                (
+                    Counter(
+                        {
+                            key.removeprefix("failure_"): value
+                            for key, value in entry.items()
+                            if key.startswith("failure_")
+                        }
+                    )
+                    for entry in observe.usage
+                ),
+                Counter(),
+            )
+        ),
+        "repairs": repairs,
+        "repairDelivered": bool(repairs and refs and end == "answered"),
         "usage": {
             field: sum(entry[field] for entry in observe.usage if field in entry)
             for field in USAGE_FIELDS
@@ -287,6 +310,11 @@ def summary(rows):
             if any(field in row["usage"] for row in rows)
         },
         "calls": sum(row["calls"] for row in rows),
+        "httpAttempts": sum(row.get("httpAttempts", 0) for row in rows),
+        "retrySuccesses": sum(row.get("retrySuccesses", 0) for row in rows),
+        "modelFailures": dict(sum((Counter(row.get("modelFailures", {})) for row in rows), Counter())),
+        "repairs": sum(row.get("repairs", 0) for row in rows),
+        "repairDelivered": sum(row.get("repairDelivered", False) for row in rows),
         "usageCalls": sum(row["usageCalls"] for row in rows),
         "embeddings": sum(row["embeddings"] for row in rows),
         "degradations": sum(row["semantic"] is not None for row in rows),

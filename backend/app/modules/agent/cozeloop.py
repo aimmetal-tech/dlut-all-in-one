@@ -172,6 +172,11 @@ class Trace:
 
     def model_usage(self, span, metrics):
         tags = span["tags_long"]
+        tags.update(
+            (key, value)
+            for key, value in metrics.items()
+            if key in ("attempts", "retry_succeeded") or key.startswith("failure_")
+        )
         if (first := metrics.get("first_token_at")) is not None:
             at = _micros(first)
             tags["start_time_first_resp"] = at

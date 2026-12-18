@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from time import monotonic
 from typing import Any, Protocol
 
@@ -30,6 +33,24 @@ USAGE_FIELDS = (
     "cache_read_input_tokens",
 )
 TRUNCATED = ("max_tokens", "model_context_window_exceeded")
+RETRY_DELAY = 0.2
+_deadline: ContextVar[float | None] = ContextVar("model_deadline", default=None)
+
+
+@contextmanager
+def model_deadline(deadline: float | None):
+    token = _deadline.set(deadline)
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
+
+
+@asynccontextmanager
+async def model_timeout(seconds: float):
+    async with asyncio.timeout(seconds) as budget:
+        with model_deadline(budget.when()):
+            yield
 
 
 def _object(value: Any) -> dict[str, Any]:
@@ -157,14 +178,19 @@ class AnthropicMessagesProvider:
         return cls(*config) if config else None
 
     async def complete(
-        self, system, messages, tools, *,
+        self,
+        system,
+        messages,
+        tools,
+        *,
         tool_choice: dict[str, str] | None = None,
         on_text: Callable[[str], None] | None = None,
         metrics: dict[str, int | float] | None = None,
+        max_tokens: int = 2048,
     ):
         body = {
             "model": self.model,
-            "max_tokens": 2048,
+            "max_tokens": max_tokens,
             "stream": True,
             "thinking": {"type": "disabled"},
             "system": system,
@@ -180,27 +206,76 @@ class AnthropicMessagesProvider:
             "content-type": "application/json",
         }
         try:
-            async with (
-                httpx.AsyncClient(transport=self.transport, timeout=60, follow_redirects=False, trust_env=False) as c,
-                c.stream("POST", self.url, json=body, headers=headers) as response,
-            ):
-                if response.status_code == 402:
-                    raise ModelBillingError
-                if response.status_code != 200:
-                    raise ModelError("模型服务响应异常")
-                message = _Message(on_text, metrics)
-                if response.headers.get("content-type", "").split(";", 1)[0] == "application/json":
-                    payload = _parse(await response.aread())
-                    message.usage(payload.get("usage"))
-                    content = payload.get("content")
-                    if not isinstance(content, list):
-                        raise ModelError("模型响应格式错误")
-                    for block in content:
-                        message.append(message.block(block))
-                    return message.finish(payload.get("stop_reason"))
-                return await self._read(response, message)
+            async with httpx.AsyncClient(
+                transport=self.transport, timeout=60, follow_redirects=False, trust_env=False
+            ) as client:
+                result = await self._request(client, body, headers, _Message(on_text, metrics), metrics)
+        except asyncio.CancelledError:
+            if metrics is not None:
+                metrics["failure_cancelled"] = 1
+            raise
         except httpx.HTTPError:
+            if metrics is not None:
+                metrics["failure_transport"] = metrics.get("failure_transport", 0) + 1
             raise ModelError("暂时无法连接模型服务") from None
+        if metrics is not None and metrics["attempts"] > 1:
+            metrics["retry_succeeded"] = 1
+        return result
+
+    async def _request(self, client, body, headers, message, metrics):
+        for attempt in (1, 2):
+            if metrics is not None:
+                metrics["attempts"] = attempt
+            received = False
+            retryable = False
+            try:
+                async with client.stream("POST", self.url, json=body, headers=headers) as response:
+                    received = True
+                    status = response.status_code
+                    if status == 200:
+                        return await self._response(response, message)
+                    error = ModelBillingError() if status == 402 else ModelError("模型服务响应异常")
+                    category = {
+                        401: "auth",
+                        403: "auth",
+                        402: "billing",
+                        503: "unavailable",
+                    }.get(status, "http")
+                    retryable = status == 503
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                error, category = ModelError("暂时无法连接模型服务"), "connect"
+                retryable = not received
+            except httpx.HTTPError:
+                error, category = ModelError("暂时无法连接模型服务"), "transport"
+            except ModelTruncatedError as exc:
+                error, category = exc, "truncated"
+            except ModelError as exc:
+                error, category = exc, "response"
+            if metrics is not None:
+                key = "failure_" + category
+                metrics[key] = metrics.get(key, 0) + 1
+            deadline = _deadline.get()
+            if (
+                not retryable
+                or attempt == 2
+                or deadline is not None
+                and asyncio.get_running_loop().time() + RETRY_DELAY >= deadline
+            ):
+                raise error
+            await asyncio.sleep(RETRY_DELAY)
+        raise AssertionError("model attempt budget exhausted")
+
+    async def _response(self, response: httpx.Response, message: _Message) -> list[dict[str, Any]]:
+        if response.headers.get("content-type", "").split(";", 1)[0] != "application/json":
+            return await self._read(response, message)
+        payload = _parse(await response.aread())
+        message.usage(payload.get("usage"))
+        content = payload.get("content")
+        if not isinstance(content, list):
+            raise ModelError("模型响应格式错误")
+        for block in content:
+            message.append(message.block(block))
+        return message.finish(payload.get("stop_reason"))
 
     @staticmethod
     async def _read(response: httpx.Response, message: _Message) -> list[dict[str, Any]]:
