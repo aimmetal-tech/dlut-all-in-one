@@ -48,8 +48,27 @@ class Capabilities(BaseModel):
     available: bool
 
 
+class CitationAnchor(BaseModel):
+    offset: int = Field(ge=0, description="最终回答中的 UTF-16 偏移")
+    numbers: list[int]
+
+
+class SavedTurn(BaseModel, extra="allow"):
+    question: str
+    answer: str
+    sources: list[dict]
+    citationAnchors: list[CitationAnchor] | None = None
+
+
+class ConversationHistory(BaseModel):
+    revision: int
+    turns: list[SavedTurn]
+    pendingInterrupt: dict | None = None
+
+
 class Event(BaseModel, extra="allow"):
     type: Literal["status", "step", "delta", "done", "error", "conflict", "interrupt"]
+    citationAnchors: list[CitationAnchor] | None = None
 
 
 def links(turn):
@@ -92,7 +111,11 @@ async def conversations(request: Request, user: CurrentUser) -> ApiResponse[list
         return ok([Summary.model_validate(row) for row in rows])
 
 
-@router.get("/conversations/{conversation_id}")
+@router.get(
+    "/conversations/{conversation_id}",
+    response_model=ApiResponse[ConversationHistory],
+    response_model_exclude_unset=True,
+)
 async def history(request: Request, user: CurrentUser, conversation_id: ConversationId) -> Payload:
     async with request.app.state.db.sessions() as tx:
         rows = (
@@ -215,18 +238,17 @@ async def ask(request: Request, user: CurrentUser, conversation_id: Conversation
     session = service.session_of(user.id, conversation_id, body.revision)
     turn = ChatTurn(request, session, question, prepared.history, body.retry)
     trace = service.observe(request, session, prepared, question, body.retry)
-    if body.retry and prepared.last and any(
-        step.get("tool") == "manage_follow" and not step.get("failed") for step in prepared.last.get("steps", [])
+    if (
+        body.retry
+        and prepared.last
+        and any(
+            step.get("tool") == "manage_follow" and not step.get("failed")
+            for step in prepared.last.get("steps", [])
+        )
     ):
         events = service.repeat(prepared.last)
     else:
-        runtime = service.build_runtime(request, model, turn, trace)
-        events = runtime.run(
-            session,
-            question,
-            [],
-            retry=body.retry,
-        )
+        events = service.run_turn(request, model, turn, trace)
     return StreamingResponse(
         service.stream_turn(request, user.id, conversation_id, body.revision, events, trace),
         media_type="application/x-ndjson",
@@ -269,10 +291,13 @@ async def resume(request: Request, user: CurrentUser, conversation_id: Conversat
     except BusinessError as exc:
         if exc.code is Code.SCHOOL_EXPIRED and saved.pending.interrupt.id == body.interrupt_id:
             async with db.transaction() as tx:
-                await tx.execute(text("""
+                await tx.execute(
+                    text("""
                     DELETE FROM agent_checkpoints WHERE user_id=:u AND conversation_id=:c
                       AND revision=:r AND interrupt_id=:i AND NOT(state ? 'claimed')
-                """), {"u": user.id, "c": conversation_id, "r": body.revision, "i": body.interrupt_id})
+                """),
+                    {"u": user.id, "c": conversation_id, "r": body.revision, "i": body.interrupt_id},
+                )
         raise
     trace = service.observe(request, session, prepared, saved.question, saved.retry)
     if trace:

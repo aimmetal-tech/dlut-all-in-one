@@ -5,11 +5,12 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
+from ..native_citations import Document
 from .approval import ApprovalDecision
 from .auth import AuthChallenge
 from .checkpoint import CheckpointStore
 from .executor import Outcome, ToolExecutor, auth_interrupt
-from .model import Model, ModelError
+from .model import Model, ModelBudgetError, ModelError
 from .tool import validate_arguments
 from .types import (
     Checkpoint,
@@ -35,9 +36,13 @@ class Repair:
 class RuntimeHooks:
     before_model_call: Callable[[Checkpoint], Awaitable[None]] | None = None
     after_round: Callable[[Checkpoint], Awaitable[str | None]] | None = None
-    validate_final: Callable[[Checkpoint, str, int], Awaitable[Event | Repair]] | None = None
+    validate_final: (
+        Callable[[Checkpoint, str, int, list[dict] | None, list[Document]], Awaitable[Event | Repair]]
+        | None
+    ) = None
     before_checkpoint: Callable[[Checkpoint], None] | None = None
     before_tool_call: Callable[[str], None] | None = None
+    documents: Callable[[], Awaitable[list[Document]]] | None = None
 
 
 class AsyncAgentRuntime:
@@ -69,11 +74,18 @@ class AsyncAgentRuntime:
         *,
         retry: bool = False,
         system: str | None = None,
+        starting_round: int = 0,
     ) -> AsyncIterator[Event]:
         self.memo.clear()
         messages = [*history, {"role": "user", "content": [{"type": "text", "text": question}]}]
         cp = Checkpoint(
-            session.user_id, session.conversation_id, session.revision, question, retry, messages
+            session.user_id,
+            session.conversation_id,
+            session.revision,
+            question,
+            retry,
+            messages,
+            round=starting_round,
         )
         async for event in self._loop(cp, system):
             yield event
@@ -206,7 +218,15 @@ class AsyncAgentRuntime:
                 tools = [] if forced else self.executor.registry.anthropic()
                 if repair:
                     tools = [spec for spec in tools if repair.keys and spec["name"] == "read_notice"]
-                blocks = await self.model.complete(prompt, cp.messages, tools)
+                documents = await self.hooks.documents() if self.hooks.documents else []
+                messages = cp.messages
+                if documents:
+                    last = messages[-1]
+                    messages = [
+                        *messages[:-1],
+                        {**last, "content": [*last["content"], *(doc.block() for doc in documents)]},
+                    ]
+                blocks = await self.model.complete(prompt, messages, tools)
                 calls = [
                     ToolCall(b["id"], b["name"], b["input"] or {})
                     for b in blocks
@@ -216,7 +236,9 @@ class AsyncAgentRuntime:
                     answer = "".join(b["text"] for b in blocks if b["type"] == "text").strip()
                     if not answer:
                         raise ModelError("模型没有完成回答")
-                    checked = await self._validate(cp, answer, self.max_rounds - cp.round)
+                    checked = await self._validate(
+                        cp, answer, self.max_rounds - cp.round, blocks, documents
+                    )
                     if isinstance(checked, Repair):
                         repair = checked
                         cp.messages.extend(
@@ -234,7 +256,7 @@ class AsyncAgentRuntime:
                         yield event
                     return
                 if forced or len(calls) > 8:
-                    raise ModelError("工具调用超出预算")
+                    raise ModelBudgetError("工具调用超出预算")
                 if repair:
                     call = calls[0]
                     keys = call.arguments.get("keys")
@@ -279,7 +301,7 @@ class AsyncAgentRuntime:
                 cp.messages.append({"role": "assistant", "content": assistant})
                 await self._observations(cp, pending)
                 cp.pending = None
-            raise ModelError("推理步数超出预算")
+            raise ModelBudgetError("推理步数超出预算")
         except ModelError as exc:
             yield {"type": "error", "reason": "model", "cause": exc}
 
@@ -289,9 +311,16 @@ class AsyncAgentRuntime:
         async for event in self._emit(cp, detail):
             yield event
 
-    async def _validate(self, cp: Checkpoint, answer: str, remaining: int) -> Event | Repair:
+    async def _validate(
+        self,
+        cp: Checkpoint,
+        answer: str,
+        remaining: int,
+        blocks: list[dict] | None = None,
+        documents: list[Document] | None = None,
+    ) -> Event | Repair:
         if self.hooks.validate_final:
-            return await self.hooks.validate_final(cp, answer, remaining)
+            return await self.hooks.validate_final(cp, answer, remaining, blocks, documents or [])
         return {"answer": answer}
 
     async def _emit(self, cp: Checkpoint, detail: Event):

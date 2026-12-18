@@ -131,6 +131,8 @@
 
 清空和提交新一轮都需要当前 `revision`。初始版本为 `0`。提问时同时提交 `question`，重答时加 `retry: true` 并保留原问题。升级前的单会话对应 `default`。打开流前的错误返回普通 JSON。打开流后每行是独立的 NDJSON 记录，事件类型在 `data.type`。进度、工具步骤、回答、完成分别使用 `status`、`step`、`delta`、`done`。只有收到 `done` 才更新本地已保存的对话和版本。流内错误与冲突使用非零业务码并终止流。
 
+原生引用模式下，完成事件和相应的历史回合可带 `citationAnchors`。每项 `offset` 对应最终 `answer` 的 UTF-16 字符偏移，`numbers` 对应 `sources[].number`。空数组表示该回合没有行内引用。字段缺失时按历史的文本编号处理。
+
 ```json
 {"errcode":0,"errmsg":"success","data":{"type":"delta","text":"你好！"}}
 {"errcode":0,"errmsg":"success","data":{"type":"done","revision":1,"sources":[]}}

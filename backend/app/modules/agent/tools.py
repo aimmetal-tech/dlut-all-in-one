@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable
@@ -18,6 +19,7 @@ from .calendar import BEIJING, academic_calendar
 from .cozeloop import Trace
 from .harness import ORDINALS, build_harness
 from .markdown import remap_citations
+from .native_citations import Document, native_anchors, utf16_length
 from .retrieval import ATTACHMENT_RULE, CitationError, Evidence, Retrieval
 from .runtime import Tool, ToolContext, ToolError, ToolSpec
 from .runtime.runtime import Repair
@@ -121,12 +123,14 @@ class ChatTurn:
     ):
         self.request, self.session, self.retry = request, session, retry
         self.history = history
+        self.native = os.getenv("LLM_NATIVE_CITATIONS") == "true"
         state = checkpoint.metadata if checkpoint else {}
         self.now = datetime.fromisoformat(state["now"]) if state.get("now") else datetime.now(BEIJING)
         self.calendar = academic_calendar(self.now)
         self.harness = build_harness(question, history, self.calendar, self.now)
         self.index = NoticeIndex(request.app.state.db)
-        self.retrieval = Retrieval(self.index, self.harness, Embedder.from_env())
+        self.embedder = Embedder.from_env()
+        self.retrieval = Retrieval(self.index, self.harness, self.embedder)
         hits = state.get("hits", {})
         self.retrieval.hits.update((key, hits[key]) for key in state.get("hit_order", hits))
         self.retrieval.opened.update(state.get("opened", []))
@@ -169,7 +173,7 @@ class ChatTurn:
             "exam_checked": self.retrieval.checked_exam_week,
             # The model already observed these public records. Keep their citation numbers across approval.
             "evidence": {
-                key: [value.article, value.number, value.snippet]
+                key: [value.article, value.number, value.snippet, value.document]
                 for key, value in self.retrieval.selected.items()
             },
         }
@@ -302,8 +306,13 @@ class ChatTurn:
         context = json.dumps(
             {**self.harness.data, "history": public_history}, ensure_ascii=False, separators=(",", ":")
         )
+        prompt = PUBLIC_PROMPT
+        if self.native:
+            prompt = prompt.replace(
+                "引用使用正文 [1]。", "使用请求中文档的原生引用，不在正文写引用编号。"
+            )
         return (
-            f"{PUBLIC_PROMPT}\n{daily_instructions}\n{SOURCE_GUIDE}\n{ATTACHMENT_RULE}\n"
+            f"{prompt}\n{daily_instructions}\n{SOURCE_GUIDE}\n{ATTACHMENT_RULE}\n"
             f"{self.calendar.prompt}\n{course}\n{term}\n上下文只供理解指代。用户本轮请求优先。\n{context}"
         )
 
@@ -401,7 +410,20 @@ class ChatTurn:
     async def read(self, args, _only):
         await self._ready()
         result = await self.retrieval.read(args["keys"])
+        if self.native:
+            for document in result["documents"]:
+                document.pop("text", None)
+                document.pop("已解析附件", None)
         return ToolOutput(result, len(result["documents"]))
+
+    async def documents(self) -> list[Document]:
+        return [
+            Document(item.number, item.article["title"], item.document)
+            for item in self.retrieval.selected.values()
+            if item.document
+            and item.article["version"]
+            and await self.index.current(item.article["key"], item.article["version"])
+        ]
 
     async def _student(self, **args):
         self.personal = True
@@ -492,7 +514,10 @@ class ChatTurn:
         ):
             raise ToolError("仅支持明确改写本会话上一条公开回答。")
         articles = []
-        for ref in last["references"]:
+        refs = last["references"]
+        if self.harness.reference:
+            refs = [ref for ref in refs if ref["key"] == self.harness.reference["key"]]
+        for ref in refs:
             article = await self.index.read(ref["key"])
             version = ref.get("version")
             if (
@@ -505,10 +530,19 @@ class ChatTurn:
             articles.append((ref, article))
         if not articles:
             raise ToolError("上次没有公开来源。")
-        mapping = {
-            ref["number"]: self.retrieval.select(article, ref["title"]).number
-            for ref, article in articles
-        }
+        if self.native and len(articles) > 5:
+            raise ToolError("请指定要改写的通知范围，最多核对 5 篇原文。")
+        mapping = {}
+        for ref, article in articles:
+            document = ""
+            if self.native:
+                attachment = await self.index.evidence(
+                    ref["key"], article["version"], [last["question"], self.harness.question]
+                )
+                document = article["title"] + "\n" + article["text"][:12000]
+                if attachment:
+                    document += "\n已解析附件\n" + attachment[:3000]
+            mapping[ref["number"]] = self.retrieval.select(article, ref["title"], document).number
         self.previous_used = True
         return ToolOutput({"answer": remap_citations(last["publicAnswer"], mapping)}, len(articles))
 
@@ -539,17 +573,23 @@ class ChatTurn:
             and await self.index.current(item.article["key"], item.article["version"])
         ]
         if numbers:
-            return Repair(
-                reason, "请依据以下仍有效的已读来源改写，并引用对应编号：" + "、".join(numbers)
-            )
+            instruction = "使用已读文档的原生引用：" if self.native else "并引用对应编号："
+            return Repair(reason, "请依据以下仍有效的已读来源改写，" + instruction + "、".join(numbers))
         return None
 
-    async def validate(self, checkpoint, answer, remaining):
+    async def validate(self, checkpoint, answer, remaining, blocks=None, documents=()):
         await self.guard(checkpoint)
         warning = ""
         selected = self.retrieval.selected
+        anchors, numbers, invalid = [], None, False
+        if self.native and blocks is not None:
+            numbers, anchors, invalid = native_anchors(answer, blocks, documents)
         if clarified := self.clarification(answer):
-            return {"answer": clarified, "sources": []}
+            return {
+                "answer": clarified,
+                "sources": [],
+                **({"citationAnchors": []} if self.native else {}),
+            }
         if answer.startswith("CLARIFY:"):
             answer = "NO_EVIDENCE"
         if self.public:
@@ -573,7 +613,7 @@ class ChatTurn:
             notice_answer
             and not self.previous_used
             and answer != "NO_EVIDENCE"
-            and self.retrieval.period_gap(answer)
+            and self.retrieval.period_gap(answer, numbers)
         ):
             period = self.retrieval.period_candidates()
             if remaining and (
@@ -599,10 +639,18 @@ class ChatTurn:
                     and article["attachments"]
                 ):
                     files = "、".join(f"《{f['name']}》" for f in article["attachments"])
-                    answer = f"{self.harness.data['period']}是{self.harness.week_term}，见《{article['title']}》及附件{files}[{item.number}]。"
+                    answer = f"{self.harness.data['period']}是{self.harness.week_term}，见《{article['title']}》及附件{files}"
+                    if self.native:
+                        numbers, invalid = {item.number}, False
+                        anchors = [{"offset": utf16_length(answer), "numbers": [item.number]}]
+                    else:
+                        answer += f"[{item.number}]"
+                    answer += "。"
                     break
         unsupported = answer.startswith("NO_EVIDENCE") or missing and not self.personal
         if unsupported:
+            if self.native:
+                numbers, anchors, invalid = set(), [], False
             if "同步失败" in warning and not self.retrieval.hits:
                 raise BusinessError(Code.CHAT_FAILED, message="部分通知同步失败，暂未找到相关内容。")
             scope = self.harness.scope
@@ -612,9 +660,12 @@ class ChatTurn:
                 else "暂未找到能回答这个问题的通知。可以补充学期、年级或事项名称吗？"
             )
         try:
+            if invalid:
+                raise CitationError("invalid-citation", "回答引用无效")
             sources = await self.retrieval.citations(
                 answer,
                 require=bool(selected and not unsupported and not attendance and not self.managed),
+                numbers=numbers,
             )
         except CitationError as exc:
             if remaining and notice_answer:
@@ -624,7 +675,9 @@ class ChatTurn:
                     return Repair(
                         exc.reason, "请用 read_notice 核对以下其他候选后再作答：" + "、".join(keys), keys
                     )
-            raise
+            if not self.native:
+                raise
+            return {"answer": "暂未找到可核实的通知依据。", "sources": [], "citationAnchors": []}
         if not self.managed and re.search(
             r"已经?(?:为你|帮你)?(?:设置提醒|添加关注|关注了|取消关注|订阅成功)", answer
         ):
@@ -632,7 +685,15 @@ class ChatTurn:
         reusable = bool(
             sources and all(s["version"] for s in sources) and not self.personal and not self.managed
         )
-        return {"answer": answer, "sources": sources, "warning": warning or None, "reusable": reusable}
+        if self.native and self.direct_list:
+            answer = re.sub(r" \[\d+\](?=\n|$)", "", answer)
+        return {
+            "answer": answer,
+            "sources": sources,
+            "warning": warning or None,
+            "reusable": reusable,
+            **({"citationAnchors": anchors} if self.native else {}),
+        }
 
 
 def normalize_question(value: str):

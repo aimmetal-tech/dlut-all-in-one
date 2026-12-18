@@ -9,7 +9,7 @@ import { loadGroupCodes } from "@/lib/notices/client";
 import type { GroupCode } from "@/lib/notices/group-codes";
 import { noticeFromPath, sourceLabel } from "@/lib/notices/feed";
 import { questionLimit, toolLabels, type Citation, type ConversationSummary } from "@/lib/agent/chat";
-import { remarkCitations } from "@/lib/agent/markdown";
+import { remarkCitationAnchors, remarkCitations } from "@/lib/agent/markdown";
 import { useChat, type Turn } from "./use-chat";
 import CitationPreview from "./citation-preview";
 import InterruptCard from "./interrupt-card";
@@ -93,7 +93,10 @@ function Answer({ turn, selected, open }: {
         {turn.status && <p role="status" className={styles.status}>{turn.status}</p>}
         {turn.error ? <p role="alert" className="text-sm text-secondary">{turn.error}</p> : !listing && (
           <div className={styles.markdown}>
-            <Markdown skipHtml remarkPlugins={[remarkGfm, remarkCitations]} components={{
+            <Markdown skipHtml remarkPlugins={[
+              remarkGfm,
+              turn.citationAnchors ? [remarkCitationAnchors, turn.citationAnchors, turn.answer] : remarkCitations,
+            ]} components={{
               button({children}) {
                 const source=turn.sources.find(item=>item.number===Number(children));
                 if (!source) return <>[{children}]</>;

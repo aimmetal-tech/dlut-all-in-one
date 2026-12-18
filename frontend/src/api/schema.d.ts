@@ -996,6 +996,14 @@ export interface components {
             errmsg: string;
             data: components["schemas"]["Capabilities"];
         };
+        /** ApiResponse[ConversationHistory] */
+        ApiResponse_ConversationHistory_: {
+            /** Errcode */
+            errcode: number;
+            /** Errmsg */
+            errmsg: string;
+            data: components["schemas"]["ConversationHistory"];
+        };
         /** ApiResponse[CoursePage] */
         ApiResponse_CoursePage_: {
             /** Errcode */
@@ -1277,6 +1285,16 @@ export interface components {
             /** Label */
             label: string;
         };
+        /** CitationAnchor */
+        CitationAnchor: {
+            /**
+             * Offset
+             * @description 最终回答中的 UTF-16 偏移
+             */
+            offset: number;
+            /** Numbers */
+            numbers: number[];
+        };
         /** ClassSession */
         ClassSession: {
             /** Courseindex */
@@ -1301,6 +1319,17 @@ export interface components {
              * @constant
              */
             confirm: true;
+        };
+        /** ConversationHistory */
+        ConversationHistory: {
+            /** Revision */
+            revision: number;
+            /** Turns */
+            turns: components["schemas"]["SavedTurn"][];
+            /** Pendinginterrupt */
+            pendingInterrupt?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** Counter */
         Counter: {
@@ -1957,6 +1986,21 @@ export interface components {
             negative: number;
             /** Review */
             review: string | null;
+        };
+        /** SavedTurn */
+        SavedTurn: {
+            /** Question */
+            question: string;
+            /** Answer */
+            answer: string;
+            /** Sources */
+            sources: {
+                [key: string]: unknown;
+            }[];
+            /** Citationanchors */
+            citationAnchors?: components["schemas"]["CitationAnchor"][] | null;
+        } & {
+            [key: string]: unknown;
         };
         /** SchoolStatus */
         SchoolStatus: {
@@ -7271,7 +7315,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ApiResponse_Any_"];
+                    "application/json": components["schemas"]["ApiResponse_ConversationHistory_"];
                 };
             };
             /** @description 请求格式错误。 */

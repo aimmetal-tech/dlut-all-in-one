@@ -1,5 +1,5 @@
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import quote
 
 from app.modules.notices.bm25 import Query, normalize
@@ -59,6 +59,7 @@ class Evidence:
     article: dict
     number: int
     snippet: str
+    document: str = ""
 
     def citation(self, answer: str, question: str):
         article = self.article
@@ -122,12 +123,15 @@ class Retrieval:
         self.hits: dict[str, dict] = {}
         self.selected: dict[str, Evidence] = {}
         self.opened: set[str] = set()
+        self.preloaded: set[str] = set()
+        self.expandable: set[str] = set()
         self.checked_exam_week = False
+        self.use_global_period = True
 
-    def select(self, item: dict, snippet: str):
+    def select(self, item: dict, snippet: str, document: str = ""):
         key = item["key"]
         if key not in self.selected:
-            self.selected[key] = Evidence(item, len(self.selected) + 1, snippet)
+            self.selected[key] = Evidence(item, len(self.selected) + 1, snippet, document)
         return self.selected[key]
 
     def repair_keys(self, candidates: tuple[str, ...] = ()) -> tuple[str, ...]:
@@ -139,13 +143,14 @@ class Retrieval:
         return tuple(
             key
             for key in ordered
-            if key not in self.opened
+            if (key not in self.opened or key in self.expandable)
             and (
-                not self.scope.strict
+                not self.use_global_period
+                or not self.scope.strict
                 or key not in self.hits
                 or self.scope.matches(self.hits[key]["title"])
             )
-        )[: min(3, 5 - len(self.opened))]
+        )[: min(3, 5 - len(self.opened - self.preloaded))]
 
     async def lookup(self, terms: list[str], source: str | None, start: str | None, end: str | None):
         weekly = self.harness.weekly_exam
@@ -179,16 +184,16 @@ class Retrieval:
             raise ToolError("每次只能选择本轮候选或已指定历史引用的最多 3 篇。")
         documents = []
         for key in dict.fromkeys(keys):
-            if key in self.opened:
+            if key in self.opened and key not in self.expandable:
                 documents.append({"key": key, "number": self.selected[key].number, "reused": True})
                 continue
-            if len(self.opened) >= 5:
+            if len(self.opened - self.preloaded) >= 5:
                 break
             article = await self.index.read(key)
             version = article["version"] if article else None
             if not article or not version or not await self.index.current(key, version):
                 continue
-            if self.scope.strict and not self.scope.matches(article["title"]):
+            if self.use_global_period and self.scope.strict and not self.scope.matches(article["title"]):
                 continue
             hit = self.hits.get(key, {})
             if hit.get("version") and version != hit["version"]:
@@ -196,7 +201,13 @@ class Retrieval:
             body = await self.index.evidence(
                 key, version, [self.harness.question, *hit.get("matchedTerms", [])]
             )
-            selected = self.select(article, hit.get("snippet", ""))
+            text = article["text"][:12000]
+            document_text = f"{article['title']}\n{text}" + ("\n" + body[:3000] if body else "")
+            selected = self.select(article, hit.get("snippet", ""), document_text)
+            if key in self.expandable:
+                self.selected[key] = replace(selected, document=document_text)
+                self.expandable.remove(key)
+                self.preloaded.discard(key)
             self.opened.add(key)
             document = {
                 "key": key,
@@ -205,7 +216,7 @@ class Retrieval:
                 "title": article["title"],
                 "date": article["date"],
                 "snippet": selected.snippet,
-                "text": article["text"][:12000],
+                "text": text,
                 "truncated": len(article["text"]) > 12000,
                 "attachments": [f["name"] for f in article["attachments"]],
                 "reused": False,
@@ -213,7 +224,7 @@ class Retrieval:
             if body:
                 document["已解析附件"] = body[:3000]
             documents.append(document)
-        return {"documents": documents, "remaining": 5 - len(self.opened)}
+        return {"documents": documents, "remaining": 5 - len(self.opened - self.preloaded)}
 
     def gaps(self) -> list[str]:
         if not self.opened:
@@ -258,7 +269,7 @@ class Retrieval:
 
     def period_candidates(self) -> tuple[str, ...]:
         scope = self.harness.scope
-        if not scope or not scope.strict or not self.selected:
+        if not self.use_global_period or not scope or not scope.strict or not self.selected:
             return ()
         return tuple(
             hit["key"]
@@ -286,17 +297,17 @@ class Retrieval:
                 evidence.append(item)
         return evidence
 
-    def period_gap(self, answer: str = ""):
+    def period_gap(self, answer: str = "", numbers: set[int] | None = None):
         keys = self.period_candidates()
         if not keys:
             return None
-        numbers = citation_numbers(answer)
+        numbers = citation_numbers(answer) if numbers is None else numbers
         if any(not answer or item.number in numbers for item in self.period_evidence(keys)):
             return None
         return "请核对并引用当期的具体通知。可读候选：" + "、".join(keys[:3])
 
-    async def citations(self, answer: str, *, require: bool):
-        numbers = citation_numbers(answer)
+    async def citations(self, answer: str, *, require: bool, numbers: set[int] | None = None):
+        numbers = citation_numbers(answer) if numbers is None else numbers
         indexed = {item.number: item for item in self.selected.values()}
         if require and not numbers or numbers - indexed.keys():
             raise CitationError("invalid-citation", "回答引用无效")

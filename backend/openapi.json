@@ -5832,7 +5832,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_Any_"
+                  "$ref": "#/components/schemas/ApiResponse_ConversationHistory_"
                 }
               }
             }
@@ -6180,6 +6180,29 @@
                 },
                 "x-item-schema": {
                   "$defs": {
+                    "CitationAnchor": {
+                      "properties": {
+                        "offset": {
+                          "description": "最终回答中的 UTF-16 偏移",
+                          "minimum": 0,
+                          "title": "Offset",
+                          "type": "integer"
+                        },
+                        "numbers": {
+                          "items": {
+                            "type": "integer"
+                          },
+                          "title": "Numbers",
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "offset",
+                        "numbers"
+                      ],
+                      "title": "CitationAnchor",
+                      "type": "object"
+                    },
                     "Event": {
                       "additionalProperties": true,
                       "properties": {
@@ -6195,6 +6218,20 @@
                           ],
                           "title": "Type",
                           "type": "string"
+                        },
+                        "citationAnchors": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "$ref": "#/$defs/CitationAnchor"
+                              },
+                              "type": "array"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "title": "Citationanchors"
                         }
                       },
                       "required": [
@@ -6400,6 +6437,29 @@
                 },
                 "x-item-schema": {
                   "$defs": {
+                    "CitationAnchor": {
+                      "properties": {
+                        "offset": {
+                          "description": "最终回答中的 UTF-16 偏移",
+                          "minimum": 0,
+                          "title": "Offset",
+                          "type": "integer"
+                        },
+                        "numbers": {
+                          "items": {
+                            "type": "integer"
+                          },
+                          "title": "Numbers",
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "offset",
+                        "numbers"
+                      ],
+                      "title": "CitationAnchor",
+                      "type": "object"
+                    },
                     "Event": {
                       "additionalProperties": true,
                       "properties": {
@@ -6415,6 +6475,20 @@
                           ],
                           "title": "Type",
                           "type": "string"
+                        },
+                        "citationAnchors": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "$ref": "#/$defs/CitationAnchor"
+                              },
+                              "type": "array"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "title": "Citationanchors"
                         }
                       },
                       "required": [
@@ -10400,6 +10474,28 @@
         ],
         "title": "ApiResponse[Capabilities]"
       },
+      "ApiResponse_ConversationHistory_": {
+        "properties": {
+          "errcode": {
+            "type": "integer",
+            "title": "Errcode"
+          },
+          "errmsg": {
+            "type": "string",
+            "title": "Errmsg"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ConversationHistory"
+          }
+        },
+        "type": "object",
+        "required": [
+          "errcode",
+          "errmsg",
+          "data"
+        ],
+        "title": "ApiResponse[ConversationHistory]"
+      },
       "ApiResponse_CoursePage_": {
         "properties": {
           "errcode": {
@@ -11217,6 +11313,29 @@
         ],
         "title": "Choice"
       },
+      "CitationAnchor": {
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset",
+            "description": "最终回答中的 UTF-16 偏移"
+          },
+          "numbers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Numbers"
+          }
+        },
+        "type": "object",
+        "required": [
+          "offset",
+          "numbers"
+        ],
+        "title": "CitationAnchor"
+      },
       "ClassSession": {
         "properties": {
           "courseIndex": {
@@ -11277,6 +11396,39 @@
           "confirm"
         ],
         "title": "Confirmation"
+      },
+      "ConversationHistory": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "turns": {
+            "items": {
+              "$ref": "#/components/schemas/SavedTurn"
+            },
+            "type": "array",
+            "title": "Turns"
+          },
+          "pendingInterrupt": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pendinginterrupt"
+          }
+        },
+        "type": "object",
+        "required": [
+          "revision",
+          "turns"
+        ],
+        "title": "ConversationHistory"
       },
       "Counter": {
         "properties": {
@@ -13027,6 +13179,48 @@
           "review"
         ],
         "title": "Sample"
+      },
+      "SavedTurn": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "answer": {
+            "type": "string",
+            "title": "Answer"
+          },
+          "sources": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "citationAnchors": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CitationAnchor"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Citationanchors"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "question",
+          "answer",
+          "sources"
+        ],
+        "title": "SavedTurn"
       },
       "SchoolStatus": {
         "properties": {

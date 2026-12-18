@@ -4,11 +4,16 @@ import json
 import re
 import unicodedata
 from collections import defaultdict
+from dataclasses import dataclass
+from itertools import zip_longest
 
 from app.modules.notices.feed import SOURCES, source_label
+from app.modules.notices.rerank import RerankError
 
+from .harness import build_harness
 from .retrieval import ATTACHMENT_RULE, Retrieval, exam_groups
 from .runtime import ModelError
+from .semantic import PRIVATE_SEARCH_TEXT, article_filter
 
 
 def rag_query(harness):
@@ -55,7 +60,7 @@ def rag_query(harness):
     return source, [] if browse else list(dict.fromkeys(terms))[:8], list(groups.values())
 
 
-async def _context(harness, search: Retrieval):
+async def _context(harness, search: Retrieval, *, online=False):
     hits = list(search.hits.values())
     categories: dict[str, str] = {}
     if (
@@ -78,6 +83,8 @@ async def _context(harness, search: Retrieval):
             not article
             or not article["version"]
             or any(hit[k] != article[k] for k in ("version", "date", "title"))
+            or online
+            and not await search.index.current(key, article["version"])
         ):
             continue
         attachments = await search.index.evidence(
@@ -97,7 +104,12 @@ async def _context(harness, search: Retrieval):
                 body = snippet
             body = body[:limit]
         remaining -= len(body)
-        search.select(article, body[:160])
+        search.select(article, body[:160], article["title"] + "\n" + body if online else "")
+        if online:
+            search.opened.add(key)
+            search.preloaded.add(key)
+            if len(body) < len(raw):
+                search.expandable.add(key)
         sources.append(
             {
                 "number": number,
@@ -113,10 +125,11 @@ async def _context(harness, search: Retrieval):
     return sources
 
 
-async def complete_rag(harness, calendar, search, model):
-    sources = await _context(harness, search)
+async def complete_rag(harness, calendar, search, model, *, sources=None, online=False, native=None):
+    if sources is None:
+        sources = await _context(harness, search)
     if not sources:
-        return "NO_EVIDENCE"
+        return ("NO_EVIDENCE", []) if native is not None else "NO_EVIDENCE"
     prompt = f"""{calendar.prompt}
 以下 JSON 仅用来理解当前问题和追问。当前问题优先。
 {json.dumps(harness.data, ensure_ascii=False)}
@@ -126,7 +139,19 @@ async def complete_rag(harness, calendar, search, model):
 不输出网址、脚注列表或 Markdown。明确已过的截止时间。truncated 表示节选。
 考试周先按校历说明集中考试周及日期，区分研究生和本科生。再列最近三份本科分周考试通知的周次、发布日期和附件名，并逐项引用。
 分周考试通知不能证明集中考试时间，研究生通知不能证明本科安排。{harness.attendance or ""}"""
-    messages = [
+    if online:
+        prompt += (
+            "\n如果只能核实部分事项，先输出单独一行 PARTIAL_EVIDENCE，"
+            "随后给出有引用的回答，明确哪些事项还缺证据。"
+        )
+    if native is not None:
+        prompt = prompt.replace(
+            "每项通知事实引用对应编号，例如 [1]。", "使用文档原生引用，不要写引用编号。"
+        )
+        sources = [
+            {name: value for name, value in source.items() if name != "text"} for source in sources
+        ]
+    messages: list[dict] = [
         {
             "role": "user",
             "content": [
@@ -140,10 +165,95 @@ async def complete_rag(harness, calendar, search, model):
             ],
         }
     ]
+    if native:
+        messages[-1]["content"].extend(document.block() for document in native)
     blocks = await model.complete(prompt, messages, [])
     if any(block["type"] == "tool_use" for block in blocks):
         raise ModelError("通知回答格式无效")
     answer = "".join(block["text"] for block in blocks if block["type"] == "text").strip()
     if not answer:
         raise ModelError("通知回答格式无效")
-    return answer
+    return (answer, blocks) if native is not None else answer
+
+
+@dataclass
+class PublicAnswer:
+    answer: str
+    evidence: list[dict]
+    partial: bool = False
+    model_calls: int = 0
+    rerank_calls: int = 0
+    rerank_failed: bool = False
+    multiple: bool = False
+    blocks: list[dict] | None = None
+    documents: list | None = None
+
+
+async def public_answer(turn, model, reranker=None) -> PublicAnswer:
+    harness = turn.harness
+    search = turn.retrieval
+    if (
+        harness.attendance
+        and re.search(r"年级限制|跨年级|年级|大[一二三四]|旁听", harness.question)
+        and not re.search(r"场次|几点|哪天|选课|考勤|签到|学分|教室|时间|地点", harness.question)
+    ):
+        return PublicAnswer(harness.attendance, [])
+    await turn._ready()
+    source, terms, _ = rag_query(harness)
+    if not terms:
+        listing = await turn.list_notices({"source": source} if source else {}, True)
+        if listing.direct_answer:
+            return PublicAnswer(listing.direct_answer, [])
+    clauses = [
+        part.strip()
+        for part in re.split(r"[?？。；;]+|[,，]\s*(?=同时|顺便|另外)", harness.question)
+        if part.strip() and not re.match(r"\s*请(?:分别|逐[一项]|给出|附上|列出)", part)
+    ]
+    questions = (
+        [build_harness(part, turn.history, turn.calendar, turn.now) for part in clauses[:3]]
+        if len(clauses) > 1 and not harness.reference
+        else [harness]
+    )
+    groups = []
+    rerank_calls, rerank_failed = 0, False
+    for part in questions:
+        source, terms, identifiers = rag_query(part)
+        branch = Retrieval(search.index, part, search.hybrid.embedder)
+        branch.hybrid.cache = search.hybrid.cache
+        branch.hybrid.error = search.hybrid.error
+        branch.hybrid.accepts = article_filter(identifiers, part.data["audience"], part.weekly_exam)
+        hits = await branch.lookup(terms, source, None, None)
+        search.hybrid.error = branch.hybrid.error
+        query = part.query(terms, [])
+        if reranker and len(hits) > 1 and not PRIVATE_SEARCH_TEXT.search(query):
+            rerank_calls += 1
+            try:
+                order = await reranker.order(
+                    query, [hit["title"] + "\n" + hit["snippet"] for hit in hits]
+                )
+            except RerankError:
+                rerank_failed = True
+            else:
+                hits = [hits[index] for index in order]
+        groups.append(hits)
+    search.hits = {hit["key"]: hit for row in zip_longest(*groups) for hit in row if hit is not None}
+    if len(questions) > 1:
+        search.use_global_period = all(part.scope == questions[0].scope for part in questions)
+    evidence = await _context(harness, search, online=True)
+    documents = await turn.documents() if turn.native else None
+    output = await complete_rag(
+        harness, turn.calendar, search, model, sources=evidence, online=True, native=documents
+    )
+    answer, blocks = output if isinstance(output, tuple) else (output, None)
+    prefix = "PARTIAL_EVIDENCE\n"
+    return PublicAnswer(
+        answer.removeprefix(prefix).strip(),
+        evidence,
+        answer.startswith(prefix),
+        int(bool(evidence)),
+        rerank_calls,
+        rerank_failed,
+        len(questions) > 1,
+        blocks,
+        documents,
+    )

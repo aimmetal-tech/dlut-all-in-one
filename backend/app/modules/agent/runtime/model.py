@@ -18,6 +18,10 @@ class ModelError(Exception):
     pass
 
 
+class ModelBudgetError(ModelError):
+    pass
+
+
 class ModelBillingError(ModelError):
     """Upstream 402. Always surfaced to users as a generic internal error."""
 
@@ -113,7 +117,13 @@ class _Message:
         kind = raw.get("type")
         if kind == "text":
             self.emit(raw.get("text"))
-            return {"type": kind, "text": raw["text"]}
+            block = {"type": kind, "text": raw["text"]}
+            citations = raw.get("citations")
+            if citations is not None:
+                if not isinstance(citations, list):
+                    raise ModelError("模型引用格式错误")
+                block["citations"] = list(citations)
+            return block
         if kind == "tool_use":
             if any(not isinstance(raw.get(k), str) or not raw[k] for k in ("id", "name")):
                 raise ModelError("工具调用无效")
@@ -317,6 +327,10 @@ class AnthropicMessagesProvider:
                     if block["type"] != "tool_use" or not isinstance(piece, str):
                         raise ModelError("工具参数无效")
                     partial += piece
+                elif delta.get("type") == "citations_delta":
+                    if block["type"] != "text":
+                        raise ModelError("模型引用增量无效")
+                    block.setdefault("citations", []).append(delta.get("citation"))
             elif kind == "content_block_stop":
                 if block is None:
                     raise ModelError("模型内容顺序无效")

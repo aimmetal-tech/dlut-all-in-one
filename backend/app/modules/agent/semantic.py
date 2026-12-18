@@ -16,6 +16,10 @@ from app.modules.notices.index import NoticeIndex
 from .harness import Harness, WeeklyExam
 
 THRESHOLD = 0.61
+PRIVATE_SEARCH_TEXT = re.compile(
+    r"(?:学号|工号|身份证|手机号|联系电话|密码|住址|请假原因|紧急联系人)"
+    r"\s*(?:是|为|[:：])\s*\S+|(?<!\d)\d{8,18}[xX]?(?!\d)"
+)
 
 
 def exam_in_week(value: str, published: str, start: str, end: str):
@@ -211,6 +215,8 @@ class HybridSearch:
         if client is None or self.error or not query.terms or query.key:
             return await self.index.search(filtered)
         value = self.harness.query(query.terms, gaps)
+        if PRIVATE_SEARCH_TEXT.search(value):
+            return await self.index.search(filtered)
         vector = self.cache.get(value)
         if vector is None and len(self.cache) >= 2:
             return await self.index.search(filtered)

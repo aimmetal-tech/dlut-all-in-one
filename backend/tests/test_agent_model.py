@@ -190,3 +190,33 @@ async def test_failure_after_text_does_not_retry():
         await model.complete("", [], [], metrics=metrics, on_text=visible.append)
     assert visible == ["first"]
     assert metrics["attempts"] == metrics["failure_transport"] == 1
+
+
+async def test_messages_json_and_stream_preserve_citations_in_their_text_blocks():
+    citation = {
+        "type": "char_location",
+        "document_index": 1,
+        "start_char_index": 0,
+        "end_char_index": 2,
+        "cited_text": "通知",
+    }
+    block = {"type": "text", "text": "正文", "citations": [citation]}
+    plain = provider(lambda _: httpx.Response(200, json={"content": [block], "stop_reason": "end_turn"}))
+    streaming = provider(
+        lambda _: stream(
+            {
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {"type": "text", "text": "正文"},
+            },
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "citations_delta", "citation": citation},
+            },
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn"}},
+            {"type": "message_stop"},
+        )
+    )
+    assert await plain.complete("", [], []) == await streaming.complete("", [], []) == [block]

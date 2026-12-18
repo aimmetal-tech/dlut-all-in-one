@@ -44,6 +44,10 @@ FastAPI 和 Worker 均使用 Python。Node.js 用于 Next.js、前端单测和�
 | --- | --- |
 | `LLM_API_KEY`、`LLM_BASE_URL` | 同时配置后启用智能助手。模型服务需兼容 Anthropic Messages API |
 | `LLM_MODEL` | 对话模型名称，默认使用 `deepseek-flash` |
+| `LLM_ROUTER_MODEL` | 可选的远端语义分类模型。启用后公开问答走 RAG，个人、任务和混合请求走 ReAct |
+| `LLM_ROUTER_LOCAL_DIR` | 可选的本地语义分类器目录，需安装 `uv sync --project backend --frozen --extra intent-local`。包含 `encoder.onnx`、`tokenizer.json`、`linear.npz` |
+| `NOTICE_RERANK` | 设为 `true` 时在线 RAG 使用独立硅基流动重排，复用 `EMBEDDING_API_KEY` |
+| `LLM_NATIVE_CITATIONS` | 使用已通过文档引用验收的 Messages 端点时可设为 `true`，为网页新回答启用结构化引用 |
 | `EMBEDDING_API_KEY` | 硅基流动的独立密钥，用于 BGE-M3 语义检索。未配置时仍可使用关键词检索 |
 | `COZELOOP_TRACING`、`COZELOOP_WORKSPACE_ID`、`COZELOOP_API_TOKEN` | [在线问答追踪](#cozeloop-在线问答追踪)默认关闭。开启需设为 `true` 并填写数字空间 ID 和独立访问令牌 |
 | `COZELOOP_CAPTURE_CONTENT` | 默认 `false`（仅报结构化元数据）；设为 `true` 时在 网页在线问答中额外上报 `input`/提示词/回答正文与工具入参出参（仍过滤密钥、Cookie 与浮点向量） |

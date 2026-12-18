@@ -7,10 +7,12 @@ import pytest
 from app.modules.agent.calendar import academic_calendar, relative_week
 from app.modules.agent.harness import build_harness
 from app.modules.agent.markdown import citation_numbers, remap_citations
+from app.modules.agent.native_citations import Document, native_anchors
 from app.modules.agent.runtime import Session, ToolError
 from app.modules.agent.runtime.types import Checkpoint
-from app.modules.agent.semantic import article_filter
+from app.modules.agent.semantic import HybridSearch, article_filter
 from app.modules.agent.tools import ChatTurn
+from app.modules.notices.bm25 import Query
 
 
 def test_calendar_and_followup_scope():
@@ -99,3 +101,53 @@ async def test_repair_prioritizes_the_refined_search_after_resuming():
     checkpoint.metadata["hits"] = dict(sorted(hits.items()))
     resumed = ChatTurn(request, session, question, [], False, checkpoint)
     assert resumed.retrieval.repair_keys()[0] == exact["key"]
+
+
+async def test_public_followup_with_a_private_history_fragment_uses_local_search():
+    now = datetime(2026, 12, 18, tzinfo=UTC)
+    history = [{"question": "学号:2026000101。校园网公开报修电话在哪里查？", "references": []}]
+    harness = build_harness("那报修窗口几点关门？", history, academic_calendar(now), now)
+    index = SimpleNamespace(search=AsyncMock(return_value=[]))
+    embedder = SimpleNamespace(embed=AsyncMock())
+    search = HybridSearch(index, harness, embedder)
+    assert "2026000101" in harness.query(["报修"], [])
+    assert await search.search(Query(["报修"]), []) == []
+    embedder.embed.assert_not_awaited()
+
+
+def test_native_citations_validate_document_range_and_measure_answer_offsets():
+    answer = "📅 上午九点。下午两点。"
+    documents = [Document(3, "入场通知", "上午九点截止。"), Document(7, "六级通知", "下午两点开始。")]
+    blocks = [
+        {
+            "type": "text",
+            "text": "📅 上午九点。",
+            "citations": [
+                {
+                    "type": "char_location",
+                    "document_index": 0,
+                    "start_char_index": 0,
+                    "end_char_index": 4,
+                    "cited_text": "上午九点",
+                }
+            ],
+        },
+        {
+            "type": "text",
+            "text": "下午两点。",
+            "citations": [
+                {
+                    "type": "char_location",
+                    "document_index": 1,
+                    "start_char_index": 0,
+                    "end_char_index": 4,
+                    "cited_text": "下午两点",
+                }
+            ],
+        },
+    ]
+    numbers, anchors, invalid = native_anchors(answer, blocks, documents)
+    assert numbers == {3, 7} and not invalid
+    assert anchors == [{"offset": 8, "numbers": [3]}, {"offset": 13, "numbers": [7]}]
+    blocks[1]["citations"][0]["end_char_index"] = 999
+    assert native_anchors(answer, blocks, documents) == ({3}, anchors[:1], True)

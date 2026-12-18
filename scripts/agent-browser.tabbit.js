@@ -2,7 +2,8 @@
 async function verifyAgentTurn(sample) {
   const composer = page.getByRole("textbox", { name: "向智能助手提问" });
   if (!sample.parent && new URL(page.url()).searchParams.get("conversation") !== "new") {
-    await page.getByRole("button", { name: "新对话" }).click();
+    const newConversation = page.getByRole("button", { name: "新对话" });
+    if (await newConversation.count()) await newConversation.click();
   }
   await composer.fill(sample.question);
   const response = page.waitForResponse(
@@ -16,6 +17,7 @@ async function verifyAgentTurn(sample) {
   const answer = events.filter((event) => event.data?.type === "delta").map((event) => event.data.text).join("");
   const sources = (terminal.data?.sources ?? []).map((source) => ({
     key: source.href.replace(/^\/notices\//, ""),
+    number: source.number,
     title: source.title,
     files: source.files.map((file) => file.name),
   }));
@@ -30,13 +32,20 @@ async function verifyAgentTurn(sample) {
   if (done) {
     const storage = await page.fetch(`/api/v1/agent/conversations/${conversation}`, { as: "json" });
     const turns = storage.json?.data?.turns ?? [];
+    const anchors = terminal.data.citationAnchors;
     ui.saved = storage.ok && storage.json.data.revision === terminal.data.revision
-      && turns.at(-1)?.question === sample.question && turns.at(-1)?.answer === answer;
+      && turns.at(-1)?.question === sample.question && turns.at(-1)?.answer === answer
+      && JSON.stringify(turns.at(-1)?.citationAnchors) === JSON.stringify(anchors);
     try {
       if (sample.id === "E01" || sample.file) {
         const citation = sources.find((source) => sample.sources[0].includes(source.key));
         if (!citation) throw new Error("回答缺少预期引用");
-        await page.getByRole("list", { name: "引用通知" }).last().getByRole("button", { name: citation.title }).click();
+        const anchorName = `引用 ${citation.number}，${citation.title}`;
+        if (anchors) {
+          await page.getByRole("button", { name: anchorName, exact: true }).last().click();
+        } else {
+          await page.getByRole("list", { name: "引用通知" }).last().getByRole("button", { name: citation.title }).click();
+        }
         const preview = page.getByRole("complementary", { name: "通知预览" });
         await preview.getByRole("region", { name: "通知正文" }).waitFor({ timeout: 15000 });
         ui.preview = await preview.getByText(citation.title, { exact: true }).count() > 0;
@@ -46,6 +55,11 @@ async function verifyAgentTurn(sample) {
           ui.attachment = href?.startsWith(`/api/v1/notices/${citation.key}/attachments/`) === true;
         }
         await page.getByRole("button", { name: "关闭预览", exact: true }).click();
+        if (anchors && !sample.parent) {
+          await page.waitForURL((url) => url.searchParams.get("conversation") === conversation);
+          await page.reload({ waitUntil: "domcontentloaded" });
+          await page.getByRole("button", { name: anchorName, exact: true }).last().waitFor({ timeout: 12000 });
+        }
       }
       if (sample.parent) {
         await page.waitForURL((url) => url.searchParams.get("conversation") === conversation);

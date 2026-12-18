@@ -140,6 +140,10 @@ EMBEDDING_API_KEY=<硅基流动国内站独立密钥>
 
 前两项必填。服务使用 Anthropic Messages 协议，基础地址可以带或不带末尾的 `/v1`。`LLM_MODEL` 省略时使用 `deepseek-flash`。
 
+通过意图路由验收后，可追加 `LLM_ROUTER_MODEL` 启用配对评测中选定的远端模型，复用 Messages 连接和整轮超时。验证独立重排后，可追加 `NOTICE_RERANK=true` 使用同一硅基流动配置，暂时不可用时沿用融合顺序。
+
+仅在当前 Messages 端点通过文档引用的流式和非流式验收后，追加 `LLM_NATIVE_CITATIONS=true`。DeepSeek 默认模式继续使用文本编号。更改容器上的模型前，按隔离验收流程检查问答和 Worker 的结构化工具调用。
+
 CozeLoop（扣子罗盘）默认关闭。`agent.env` 只接受本节列出的字段。预检会拒绝遗留的 `LANGSMITH_*` 配置。
 
 启用前按 [在线问答追踪](../README.md#cozeloop-在线问答追踪) 确认采集范围，按需追加以下配置至 `agent.env`。访问令牌须独立且有目标空间的 Trace 上报权限，不加 `Bearer`。容器需能出站访问 API 根地址，生产环境只接受 HTTPS。不要保留空白占位行。

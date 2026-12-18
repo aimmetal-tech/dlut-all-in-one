@@ -2,6 +2,8 @@ import hashlib
 import json
 import os
 import secrets
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -18,6 +20,7 @@ from app.db.migrate import ROOT, apply_legacy, migrate
 from app.main import create_app
 from app.modules.affairs_daily.client import MockTransport
 from app.modules.agent.router import ndjson
+from app.modules.agent.routing import Intent
 from app.modules.agent.runtime import MockModel
 from app.modules.agent.runtime.model import text as say
 from app.modules.agent.runtime.model import use
@@ -574,6 +577,85 @@ async def test_native_search_and_vector_queue(web, database):
         async with db.transaction() as tx:
             for table in ("jobs", "passages", "notices", "notice_versions"):
                 await tx.execute(text(f"DELETE FROM {table} WHERE key=:key"), {"key": key})
+        await db.close()
+
+
+async def test_public_route_uses_read_only_handoff_and_saves_once(web, database, monkeypatch):
+    db = Database(database)
+    await db.open()
+    index = NoticeIndex(db)
+    first, second = "campus/9893", "campus/9913"
+    fixtures = [
+        (first, "开发区英语六级入场通知", "2026年12月12日，六级14:30开始入场。"),
+        (second, "教学楼封楼期间开放自习教室", "2026年12月12日，封楼期间C101教室开放自习。"),
+    ]
+    try:
+        for key, title, body in fixtures:
+            await index.merge([{
+                "source": "campus",
+                "status": "ok",
+                "notices": [{
+                    "source": "campus", "title": title, "date": "2026-12-10",
+                    "url": f"https://jxyxbzzx.dlut.edu.cn/info/1389/{key.split('/')[-1]}.htm",
+                }],
+            }], archive=False)
+            await index.save(key, body, [])
+        classifier = SimpleNamespace(classify=AsyncMock(return_value=Intent.PUBLIC))
+        model = MockModel([
+            [say("PARTIAL_EVIDENCE\n六级14:30开始入场。[1] 暂未核实自习教室。")],
+            [use("read", "read_notice", keys=[second])],
+            [say("六级14:30开始入场。[1] 封楼期间C101开放自习。[2]")],
+        ])
+        monkeypatch.setattr(web.app.state, "agent_classifier", classifier, raising=False)
+        monkeypatch.setattr(web.app.state, "agent_model", model, raising=False)
+        endpoint = "/api/v1/agent/conversations/" + str(uuid4())
+        question = "六级几点开始入场？同时核对封楼时哪个教室开放自习。"
+        response = web.post(endpoint + "/turns", json={"question": question, "revision": 0})
+        events = [json.loads(line)["data"] for line in response.iter_lines()]
+        assert events[-1]["type"] == "done", response.text
+        assert {source["href"] for source in events[-1]["sources"]} == {"/notices/" + first, "/notices/" + second}
+        assert [event["text"] for event in events if event["type"] == "delta"] == [
+            "六级14:30开始入场。[1] 封楼期间C101开放自习。[2]"
+        ]
+        assert {tool["name"] for tool in model.calls[1]["tools"]} == {"search_notices", "read_notice"}
+        assert len(data(web.get(endpoint))["turns"]) == 1
+
+        monkeypatch.setenv("LLM_NATIVE_CITATIONS", "true")
+
+        class NativeFixture:
+            async def complete(self, system, messages, tools):
+                docs = [block for block in messages[-1]["content"] if block["type"] == "document"]
+                blocks = []
+                for title, answer, quote in [
+                    ("六级入场通知", "📅 六级14:30开始入场。", "六级14:30开始入场。"),
+                    ("开放自习教室", "封楼期间C101开放自习。", "封楼期间C101教室开放自习。"),
+                ]:
+                    index = next(i for i, doc in enumerate(docs) if title in doc["title"])
+                    source = docs[index]["source"]["data"]
+                    start = source.index(quote)
+                    blocks.append({
+                        "type": "text", "text": answer,
+                        "citations": [{
+                            "type": "char_location", "document_index": index, "cited_text": quote,
+                            "start_char_index": start, "end_char_index": start + len(quote),
+                        }],
+                    })
+                return blocks
+
+        web.app.state.agent_model = NativeFixture()
+        endpoint = "/api/v1/agent/conversations/" + str(uuid4())
+        response = web.post(endpoint + "/turns", json={"question": question, "revision": 0})
+        events = [json.loads(line)["data"] for line in response.iter_lines()]
+        done = events[-1]
+        assert done["type"] == "done", response.text
+        assert {source["href"] for source in done["sources"]} == {"/notices/" + first, "/notices/" + second}
+        assert len(done["citationAnchors"]) == 2
+        assert done["citationAnchors"][0]["offset"] == len("📅 六级14:30开始入场。") + 1
+        assert data(web.get(endpoint))["turns"][0]["citationAnchors"] == done["citationAnchors"]
+    finally:
+        async with db.transaction() as tx:
+            for table in ("jobs", "passages", "notices", "notice_versions"):
+                await tx.execute(text(f"DELETE FROM {table} WHERE key IN (:first,:second)"), {"first": first, "second": second})
         await db.close()
 
 

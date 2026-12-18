@@ -42,6 +42,23 @@
 
 同摘要的独立 Web 库使用 Tabbit 验收，8 轮全部完成并持久化，7 轮通过事实与交互检查。E03 问四级停止入场时间，两次检索后未读取通知并回答未找到，缺少 09:00 和必要引用。CozeLoop 环境 `agent-eval-f8bca06-frozen` 读回 8 条完整公开问答 Trace。E06 和 E07 使用同一 Thread ID 和不同 Trace ID，刷新后回读两轮成功。
 
+## 2026-12-18 语义分流和独立重排验收
+
+两种语义分类器使用相同的 25 道封存题。远端候选通过 Messages 调用 `deepseek-flash`，本地候选冻结 `BAAI/bge-small-zh-v1.5` 的量化 ONNX 编码器，只训练线性分类头。封存题覆盖公开问答、本人资料、办理、混合请求、公开改写、澄清和一般对话。
+
+| 分类器 | 分类正确 | 纯公开问答送入 RAG | 私人、办理或混合误入 RAG | 分类 P95 |
+| --- | ---: | ---: | ---: | ---: |
+| 本地编码器与线性头 | 21/25 | 4/6 | 1 | 3.6 ms |
+| DeepSeek Flash | 22/25 | 5/6 | 0 | 2.99 s |
+
+首轮网页验收选远端分类器。复现命令为 `node scripts/backend.mjs intent_eval --remote`，需配置 `LLM_ROUTER_MODEL`。本地对照安装 `intent-local` 额外依赖，从 [固定模型版本](https://huggingface.co/Xenova/bge-small-zh-v1.5/tree/75c43b069aac4d136ba6bc1122f995fedcfd2781) 将 `onnx/model_quantized.onnx` 保存为 `encoder.onnx`，与 `tokenizer.json` 放在同一目录。运行 `node scripts/backend.mjs intent_eval --fit --local <目录> --remote`。训练权重生成在该目录。
+
+用历史相同摘要的 1,053 篇公开通知和 2,442 个向量分片比较 8 轮网页题的读文证据。RRF 融合覆盖 8/8 个必要来源组，独立重排覆盖 7/8，E02 少了一份支持自习教室的通知。检索和读文 P95 分别为 3.71 秒和 4.54 秒，未计入回答生成。独立重排默认关闭，保留显式启用的配置。
+
+关闭独立重排后，Tabbit 实测 8/8 通过并保存。E02 同时返回入场通知和自习教室通知，E03 给出 09:00 和原文，E04 的附件入口可打开，E07 刷新后可回读前后两轮。隔离环境启用了 CozeLoop 上报，使用现有令牌查询 Trace 时平台返回 HTTP 403，线上回读待具备读权限后核验。模拟追踪端点已通过。
+
+使用两篇合成公开通知探测 DeepSeek 的文本 `document` 输入。流式和非流式均返回 HTTP 200，均未观察到文档原生引用。独立测试已验证 `char_location` 解析、消息保存与 Markdown 行内位置。真实兼容供应商验收需要可用的 Messages 端点与密钥，生产配置保持关闭。
+
 ## BGE-M3 历史回归（2026-12-13）
 
 当前默认使用 `BAAI/bge-m3`，下方两轮架构对照使用的是此前的本机 Qwen3。两次实验不在同一时段，不能据此判断两家服务的速度差异。

@@ -15,7 +15,8 @@ export const toolLabels = {
 } as const;
 export type AgentTool = keyof typeof toolLabels;
 export type ToolStep = { tool: AgentTool; ms: number; count?: number; failed?: true };
-export type AnswerDetails = { sources: Citation[]; warning?: string; steps?: ToolStep[]; reusable?: true };
+export type CitationAnchor = { offset: number; numbers: number[] };
+export type AnswerDetails = { sources: Citation[]; citationAnchors?: CitationAnchor[]; warning?: string; steps?: ToolStep[]; reusable?: true };
 export type SavedTurn = Exchange & AnswerDetails;
 export type Conversation = { revision: number; turns: SavedTurn[]; pendingInterrupt?: AgentInterrupt };
 export type InterruptField = { name: string; label: string; value: unknown; editable: boolean };

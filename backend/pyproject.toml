@@ -27,6 +27,9 @@ dependencies = [
     "pyjson5>=1.6,<3",
 ]
 
+[project.optional-dependencies]
+intent-local = ["onnxruntime>=1.20,<2", "tokenizers>=0.20,<1"]
+
 [dependency-groups]
 dev = [
     "pytest>=8.3",

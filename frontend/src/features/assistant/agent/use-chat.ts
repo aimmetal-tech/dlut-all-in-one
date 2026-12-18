@@ -168,7 +168,8 @@ export function useChat(available: boolean) {
         if (event.type === "done") {
           if (current.current !== controller) return;
           const previous = retry ? conversation!.turns.slice(0, -1) : conversation!.turns;
-          const saved = { question: start.question, answer: turn.answer, sources: event.sources, warning: event.warning, steps: event.steps };
+          const saved = { question: start.question, answer: turn.answer, sources: event.sources,
+            citationAnchors: event.citationAnchors, warning: event.warning, steps: event.steps };
           const turns=[...previous,saved];
           const id=conversation!.id;
           setConversation({id,revision:event.revision,turns});

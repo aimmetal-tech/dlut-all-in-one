@@ -11,6 +11,7 @@ from app.api.access import origin
 from app.core.errors import HTTP_CODES, ApiResponse, BusinessError, Code, register_handlers
 from app.db.database import Database
 from app.modules.agent import router as agent
+from app.modules.agent.local_intent import LocalIntentClassifier
 from app.modules.campus import router as campus
 from app.modules.campus.network import NetworkDetector
 from app.modules.campus.service import CampusAccess
@@ -43,6 +44,7 @@ async def lifespan(app: FastAPI):
     app.state.campus_network = NetworkDetector()
     try:
         await db.open()
+        app.state.agent_classifier = await asyncio.to_thread(LocalIntentClassifier.from_env)
         app.state.accounts = Accounts(db)
         tasks: set[asyncio.Task] = set()
 
