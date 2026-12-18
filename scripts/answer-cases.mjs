@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-const fixtures = JSON.parse(readFileSync(new URL("../backend/scripts/samples.json", import.meta.url), "utf8"));
+const fixtures = JSON.parse(readFileSync(new URL("../backend/datasets/samples.json", import.meta.url), "utf8"));
 const pattern = entry => new RegExp(entry.pattern, entry.flags);
 
 export const groups = fixtures.groups;

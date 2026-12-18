@@ -3,19 +3,22 @@ import json
 import os
 import re
 from array import array
+from datetime import datetime
+from ssl import SSLError
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import text
 
-from app.modules.agent.runtime import MockModel
+from app.modules.agent.runtime import MockModel, ModelError
 from app.modules.agent.runtime.model import text as say
 from app.modules.agent.runtime.model import use
-from app.modules.notices.embedding import VERSION
+from app.modules.notices.embedding import VERSION, EmbeddingError
 from app.modules.notices.feed import notice_ref
 from app.modules.notices.index import NoticeIndex
 from app.workers import runner
+from scripts import replay as answer_replay
 from scripts.common import SAMPLES, scratch
 from scripts.proactive import main as proactive_replay
 from scripts.replay import answer, grade
@@ -69,6 +72,55 @@ def test_shared_answer_labels_and_regexp_are_compatible():
     assert grade(sample, "2026-09-14 下午5点 [1]", [{"key": "courses/8943", "files": []}], "answered")[
         "pass"
     ]
+
+
+async def test_compare_alternates_modes_and_retains_each_modes_parent(monkeypatch):
+    parent = SAMPLES["answers"][0]
+    follow = next(case for case in SAMPLES["answers"] if case.get("parent") == parent["id"])
+    follow = {**follow, "file": None}
+    monkeypatch.setattr(answer_replay, "SAMPLES", {**SAMPLES, "answers": [parent, follow]})
+    now = datetime.fromisoformat("2026-12-18T12:00:00+08:00")
+    calls, report = [], []
+
+    async def fake_answer(index, model, embedder, question, history, mode, *, now):
+        calls.append((mode, history, now))
+        stats = {
+            "mode": mode,
+            "ms": 10,
+            "firstMs": None,
+            "searchMs": 0,
+            "readMs": 0,
+            "modelMs": 8,
+            "encodingMs": 0,
+            "calls": 1,
+            "usageCalls": 1,
+            "usage": {"input_tokens": 8},
+            "embeddings": 0,
+            "semantic": None,
+            "end": "answered",
+        }
+        return stats, {"answer": mode, "reusable": True}, [], [], []
+
+    monkeypatch.setattr(answer_replay, "answer", fake_answer)
+    monkeypatch.setattr(answer_replay, "report", report.append)
+    assert not await answer_replay.evaluate(None, None, None, ["rag", "agentic"], now, 1)
+    assert [mode for mode, _, _ in calls] == ["rag", "agentic", "rag", "agentic", "agentic", "rag"]
+    assert all(clock == now for _, _, clock in calls)
+    assert [history[0]["publicAnswer"] for _, history, _ in calls[-2:]] == ["agentic", "rag"]
+    results = [row for row in report if row["type"] == "summary"]
+    assert [(row["overall"]["total"], row["overall"]["usage"]) for row in results] == [
+        (2, {"input_tokens": 16})
+    ] * 2
+    assert [row["attachments"] for row in results] == [{"total": 1, "pass": 0}] * 2
+
+
+async def test_live_replay_classifies_tls_read_errors():
+    model = SimpleNamespace(complete=AsyncMock(side_effect=SSLError("test")))
+    embedder = SimpleNamespace(version=VERSION, embed=AsyncMock(side_effect=SSLError("test")))
+    with pytest.raises(ModelError):
+        await answer_replay.CountedModel(model).complete("", [], [])
+    with pytest.raises(EmbeddingError):
+        await answer_replay.CountedEmbedder(embedder).embed(["公开通知"])
 
 
 async def test_offline_rag_and_react_read_public_sample_without_saving_turn(tmp_path):

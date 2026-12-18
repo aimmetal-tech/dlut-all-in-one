@@ -21,7 +21,7 @@
 !backend/tests/fixtures/*.png
 !backend/tests/fixtures/*.xls
 !backend/scripts/*.py
-!backend/scripts/*.json
+!backend/datasets/*.json
 !backend/migrations/**/*.py
 !backend/migrations/legacy/*.sql
 !backend/openapi.json

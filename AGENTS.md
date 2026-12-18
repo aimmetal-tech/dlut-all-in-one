@@ -132,7 +132,15 @@ ReAct 每轮由模型选择直接答复、追问或调用工具，观察结果�
 
 已配置对话模型时运行 `node scripts/backend.mjs replay replay rag`，以传统 RAG 真实提问 5 次考试周和 1 次 CSP，每题应各调用一次对话模型和向量模型。核验 2026 年秋季集中考试周和近期三份本科分周通知、适用人群、CSP 引用及两类模型调用预算。更换验收学期时同步更新固定标注。调试输出包括公开编号、匹配类型、各路排名、BM25 分值、余弦相似度、RRF 得分、阅读与复用、模型轮数、检索和总耗时、降级及结束原因。两种回放均只读公开资料，不读写账号和会话，不持久化调试记录。模型密钥、账号会话、查询向量及问答正文不得写入日志。日常 `pnpm test` 仍使用本地模拟。
 
-完整回答评测使用 [60 道固定题](backend/scripts/samples.json)，含 52 道有据题和 8 道无依据题，其中有 6 道追问。两版各自保留本次前置题的提问与引用，错误计入分母。运行命令、所需密钥和真实调用范围见[当前版本回放](docs/RAG-COMPARISON.md#当前版本回放)。不要在生产环境回放。
+完整回答评测使用 [60 道固定题](backend/datasets/samples.json)，含 52 道有据题和 8 道无依据题，其中有 6 道追问。两版各自保留本次前置题的提问与引用，错误计入分母。运行命令、所需密钥和真实调用范围见[当前版本回放](docs/RAG-COMPARISON.md#当前版本回放)。不要在生产环境回放。
+
+`node scripts/backend.mjs replay evaluate compare --as-of <含时区的日期时间> --warmup 2` 交替运行两版并输出 NDJSON 逐题评分和汇总。`backend/datasets/browser-samples.json` 定义 8 轮公开题，`scripts/agent-browser.tabbit.js` 通过 Tabbit 运行真实网页，核对流式交付、引用、附件和会话回读。端到端验收使用固定公开快照和独立工具箱账号，按 [真实浏览器验收](docs/RAG-COMPARISON.md#真实浏览器验收) 核对 CozeLoop Trace。
+
+```text
+backend/datasets/
+|-- samples.json          # 通知检索与 60 题答复回归标注
+`-- browser-samples.json  # 8 轮浏览器端到端验收标注
+```
 
 ## 个人生活 · 门禁
 

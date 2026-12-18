@@ -4,6 +4,7 @@ import re
 import unicodedata
 from datetime import datetime
 from math import ceil
+from ssl import SSLError
 from statistics import mean, median
 from time import perf_counter
 from types import SimpleNamespace
@@ -22,10 +23,11 @@ from app.modules.agent.runtime import (
     ToolExecutor,
     ToolRegistry,
 )
+from app.modules.agent.runtime.model import USAGE_FIELDS
 from app.modules.agent.runtime.types import Checkpoint
 from app.modules.agent.semantic import article_filter
 from app.modules.agent.tools import ChatTurn
-from app.modules.notices.embedding import Embedder
+from app.modules.notices.embedding import Embedder, EmbeddingError
 from app.modules.notices.index import NoticeIndex
 
 from .common import SAMPLES, fingerprint, ms, report
@@ -36,13 +38,20 @@ class CountedModel:
         self.model = model
         self.inputs: list[str] = []
         self.elapsed = 0.0
+        self.usage: list[dict] = []
 
     async def complete(self, system, messages, tools):
         self.inputs.append(fingerprint([system, messages]))
         started = perf_counter()
+        metrics: dict[str, int | float] = {}
         try:
+            if isinstance(self.model, AnthropicMessagesProvider):
+                return await self.model.complete(system, messages, tools, metrics=metrics)
             return await self.model.complete(system, messages, tools)
+        except SSLError:
+            raise ModelError("对话服务 TLS 读取失败") from None
         finally:
+            self.usage.append(metrics)
             self.elapsed += ms(started)
 
 
@@ -57,6 +66,8 @@ class CountedEmbedder:
         started = perf_counter()
         try:
             return await self.client.embed(values)
+        except SSLError:
+            raise EmbeddingError("向量服务 TLS 读取失败") from None
         finally:
             self.elapsed += ms(started)
 
@@ -146,7 +157,6 @@ async def answer(index, model, embedder, question, history, mode, *, now=None):
                 if end == "no-evidence":
                     draft = "暂未找到能回答这个问题的通知。"
                 result = {"answer": draft, "sources": refs, "reusable": bool(refs), "steps": []}
-                first = ms(started)
             else:
                 tools = ToolRegistry()
                 tools.register(*(tool for tool in turn.tools() if tool.spec.name != "manage_follow"))
@@ -160,15 +170,19 @@ async def answer(index, model, embedder, question, history, mode, *, now=None):
                 async for event in runtime.run(turn.session, question, []):
                     if event["type"] == "delta" and first is None:
                         first = ms(started)
+                    if event["type"] == "error":
+                        end = "model-error" if event["reason"] == "model" else "error"
                     if event["type"] == "done":
                         result = event
                         end = (
                             "no-evidence"
-                            if not event["sources"] and "暂未找到" in event["answer"]
+                            if not event["sources"] and re.search(r"未找到|未查到", event["answer"])
                             else "answered"
                         )
-    except (BusinessError, ModelError):
-        pass
+    except BusinessError:
+        end = "business-error"
+    except ModelError:
+        end = "model-error"
     except TimeoutError:
         end = "timeout"
     refs = references(result.get("sources", []))
@@ -178,6 +192,14 @@ async def answer(index, model, embedder, question, history, mode, *, now=None):
         "ms": ms(started),
         "firstMs": first,
         "calls": len(observe.inputs),
+        "usage": {
+            field: sum(entry[field] for entry in observe.usage if field in entry)
+            for field in USAGE_FIELDS
+            if any(field in entry for entry in observe.usage)
+        },
+        "usageCalls": sum(
+            "input_tokens" in entry and "output_tokens" in entry for entry in observe.usage
+        ),
         "embeddings": encoding.calls if encoding else 0,
         "encodingMs": round(encoding.elapsed, 2) if encoding else 0,
         "inputDigest": fingerprint(observe.inputs),
@@ -209,6 +231,8 @@ def _normalize(text):
 
 def grade(sample, text, refs, end):
     output = _normalize(text)
+    if end not in {"answered", "no-evidence"}:
+        return {"pass": False, "reason": end}
     if sample.get("absent"):
         passed = end == "no-evidence" and not refs and bool(re.search(r"未找到|未查到", output))
         return {"pass": passed, "reason": "pass" if passed else "abstain"}
@@ -257,18 +281,37 @@ def summary(rows):
             field: timing([row[field] for row in rows])
             for field in ("ms", "firstMs", "searchMs", "readMs", "modelMs", "encodingMs")
         },
+        "usage": {
+            field: sum(row["usage"][field] for row in rows if field in row["usage"])
+            for field in USAGE_FIELDS
+            if any(field in row["usage"] for row in rows)
+        },
+        "calls": sum(row["calls"] for row in rows),
+        "usageCalls": sum(row["usageCalls"] for row in rows),
+        "embeddings": sum(row["embeddings"] for row in rows),
+        "degradations": sum(row["semantic"] is not None for row in rows),
     }
 
 
-async def evaluate(index, model, embedder, modes):
+async def evaluate(index, model, embedder, modes, now, warmup):
+    samples = SAMPLES["answers"]
+    for sample in samples[:warmup]:
+        for mode in modes:
+            stats, _, _, _, _ = await answer(
+                index, model, embedder, sample["question"], [], mode, now=now
+            )
+            report({"type": "warmup", "id": sample["id"], **stats})
+            if stats["end"] not in {"answered", "no-evidence"} or stats["semantic"] is not None:
+                raise SystemExit("预热失败，请检查模型或向量服务。")
     results = {mode: [] for mode in modes}
-    for mode in modes:
-        history: dict[str, dict] = {}
-        for sample in SAMPLES["answers"]:
+    histories: dict[str, dict[str, dict]] = {mode: {} for mode in modes}
+    for position, sample in enumerate(samples):
+        for mode in modes if position % 2 == 0 else reversed(modes):
+            history = histories[mode]
             identifier, question = sample["id"], sample["question"]
             parent = history.get(sample.get("parent", ""))
             stats, event, refs, searches, reads = await answer(
-                index, model, embedder, question, [parent] if parent else [], mode
+                index, model, embedder, question, [parent] if parent else [], mode, now=now
             )
             if event:
                 history[identifier] = {
@@ -277,7 +320,9 @@ async def evaluate(index, model, embedder, modes):
                     "publicAnswer": event["answer"] if event.get("reusable") else None,
                 }
             score = grade(sample, event.get("answer", ""), refs, stats["end"])
-            row = {"id": identifier, **stats, **score}
+            row = {"type": "case", "id": identifier, **stats, **score}
+            if "file" in sample:
+                row["attachment"] = score.get("files", False)
             if not sample.get("absent"):
                 row.update(
                     top10=covers(sample, [hit["key"] for query in searches for hit in query[:10]]),
@@ -294,16 +339,23 @@ async def evaluate(index, model, embedder, modes):
                     )
             results[mode].append(row)
             report(row)
+    for mode in modes:
         rows = results[mode]
         report(
             {
+                "type": "summary",
                 "mode": mode,
                 "overall": summary(rows),
                 "answerable": summary([row for row in rows if "retrieved" in row]),
                 "counts": {
                     field: sum(bool(row.get(field)) for row in rows)
-                    for field in ("top10", "retrieved", "read")
+                    for field in ("top10", "retrieved", "read", "facts", "cited")
                 },
+                "attachments": {
+                    "total": sum("attachment" in row for row in rows),
+                    "pass": sum(bool(row.get("attachment")) for row in rows),
+                },
+                "unanswerable": summary([row for row in rows if "retrieved" not in row]),
                 "groups": {
                     name: summary([row for row in rows if row["id"].startswith(key)])
                     for key, name in SAMPLES["groups"].items()
@@ -385,7 +437,7 @@ async def replay(index, model, embedder, mode):
     return all(passes)
 
 
-async def main(command, mode):
+async def main(command, mode, now=None, warmup=0):
     model, embedder = AnthropicMessagesProvider.from_env(), Embedder.from_env()
     if not model or not embedder:
         raise SystemExit("请配置对话模型和独立的 EMBEDDING_API_KEY。")
@@ -395,8 +447,22 @@ async def main(command, mode):
         before = await index.revision()
         if not await index.has_content():
             raise SystemExit("请先完成本机公开通知同步。")
+        now = now or datetime.now(BEIJING)
+        if command == "evaluate":
+            report(
+                {
+                    "type": "run",
+                    "clock": now.isoformat(),
+                    "model": model.model,
+                    "embeddingVersion": embedder.version,
+                    "revision": before,
+                    "questionSha": fingerprint(SAMPLES["answers"]),
+                }
+            )
         passed = (
-            await evaluate(index, model, embedder, ["rag", "agentic"] if mode == "compare" else [mode])
+            await evaluate(
+                index, model, embedder, ["rag", "agentic"] if mode == "compare" else [mode], now, warmup
+            )
             if command == "evaluate"
             else await replay(index, model, embedder, mode)
         )
@@ -411,7 +477,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("evaluate", "replay"))
     parser.add_argument("mode", choices=("rag", "agentic", "compare"), nargs="?", default="rag")
+    parser.add_argument("--as-of", type=datetime.fromisoformat)
+    parser.add_argument("--warmup", type=int, choices=range(3), default=0)
     args = parser.parse_args()
     if args.command == "replay" and args.mode == "compare":
         parser.error("回放时分别选择 rag 或 agentic")
-    raise SystemExit(0 if asyncio.run(main(args.command, args.mode)) else 1)
+    if args.as_of and (args.command != "evaluate" or args.as_of.utcoffset() is None):
+        parser.error("--as-of 仅用于评测，且必须包含时区")
+    if args.warmup and args.command != "evaluate":
+        parser.error("--warmup 仅用于评测")
+    now = args.as_of.astimezone(BEIJING) if args.as_of else None
+    raise SystemExit(0 if asyncio.run(main(args.command, args.mode, now, args.warmup)) else 1)

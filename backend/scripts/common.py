@@ -12,7 +12,9 @@ from sqlalchemy import create_engine
 from app.db.database import Database, database_url
 from app.db.migrate import migrate
 
-SAMPLES = json.loads(Path(__file__).with_name("samples.json").read_text(encoding="utf-8"))
+SAMPLES = json.loads(
+    (Path(__file__).parents[1] / "datasets" / "samples.json").read_text(encoding="utf-8")
+)
 
 
 def report(value):
