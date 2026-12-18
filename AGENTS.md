@@ -148,6 +148,28 @@ backend/datasets/
 
 `node scripts/backend.mjs intent_eval --remote` 对照远端语义分类器。`--fit --local <目录>` 使用本地编码器评测线性分类头，目录保存公开模型文件及训练产物。
 
+`node scripts/backend.mjs baseline` 执行 Router、通知检索、配对公开问答和 Agent 工具评测。`baseline_corpus` 在独立本机测试库中恢复冻结的公开快照。复跑、成本与 Trace 验收见 [Agent baseline-v3 评测](docs/BASELINE-V3.md)。
+
+```text
+.
+|-- backend/
+|   |-- datasets/
+|   |   |-- baseline-v3-intent.json      # Router 独立意图标签
+|   |   |-- baseline-v3-judgments.json  # 混合候选的人工相关性标注
+|   |   |-- baseline-v3-retrieval.json  # 公开证据组和无据题
+|   |   `-- baseline-v3-tools.json      # 工具、审批与副作用预期
+|   |-- scripts/
+|   |   |-- baseline.py                 # 评测入口和 Router 判分
+|   |   |-- baseline_corpus.py          # 公开快照导入与向量构建
+|   |   |-- baseline_fixtures.py        # 模拟教务与学工服务
+|   |   |-- baseline_trace.py           # 用量计费、Trace 采集与回读
+|   |   `-- baseline_web.py             # 网页入口、两版回放与检索判分
+|   `-- tests/
+|       `-- test_baseline_benchmark.py  # 证据、工具与计费判分回归
+`-- scripts/
+    `-- baseline-v2.mjs                 # 运行隔离检出的 v2 公开回答
+```
+
 ```text
 backend/
 |-- app/modules/agent/
