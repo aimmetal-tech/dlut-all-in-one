@@ -476,7 +476,7 @@ async def test_native_search_and_vector_queue(web, database):
     db = Database(database)
     index = NoticeIndex(db)
     key = "campus/978002"
-    title, body = "CCF CSP 认证报名", "报名条件和缴费说明"
+    title, body = "2026年秋季学期 CCF CSP 认证报名", "报名条件和缴费说明"
     url = "https://jxyxbzzx.dlut.edu.cn/info/1389/978002.htm"
     calls = []
 
@@ -539,6 +539,35 @@ async def test_native_search_and_vector_queue(web, database):
         rewrite = web.post(endpoint + "/turns", json={"question": "把上条回答改短些，简要一点", "revision": 1})
         events = [json.loads(line) for line in rewrite.iter_lines()]
         assert events[-1]["data"]["sources"][0]["href"] == "/notices/" + key
+
+        model = MockModel([
+            [use("search1", "search_notices", terms=["CCF CSP"])],
+            [use("search2", "search_notices", terms=["CSP", "报名"])],
+            [say("CSP 已公布报名办法，对吗？")],
+            [use("repair", "read_notice", keys=[key])],
+            [say("已公布 CSP 报名和缴费说明。")],
+            [say("已公布 CSP 报名和缴费说明。[1]")],
+        ])
+        web.app.state.agent_model = model
+        endpoint = "/api/v1/agent/conversations/" + str(uuid4())
+        question = "2026年秋季 CSP 认证报名有什么通知"
+        response = web.post(endpoint + "/turns", json={"question": question, "revision": 0})
+        events = [json.loads(line)["data"] for line in response.iter_lines()]
+        assert [item["text"] for item in events if item["type"] == "delta"] == [
+            "已公布 CSP 报名和缴费说明。[1]"
+        ]
+        assert events[-1]["sources"][0]["href"] == "/notices/" + key
+        assert [tool["name"] for tool in model.calls[3]["tools"]] == ["read_notice"]
+        assert not model.calls[5]["tools"]
+        assert len(data(web.get(endpoint))["turns"]) == 1
+
+        web.app.state.agent_model = MockModel([[say("CLARIFY:topic")]])
+        response = web.post(
+            "/api/v1/agent/conversations/" + str(uuid4()) + "/turns",
+            json={"question": "能帮忙查一下吗？", "revision": 0},
+        )
+        events = [json.loads(line)["data"] for line in response.iter_lines()]
+        assert next(item["text"] for item in events if item["type"] == "delta") == "你想查哪项通知或校园事项？"
     finally:
         if hasattr(web.app.state, "agent_model"):
             del web.app.state.agent_model

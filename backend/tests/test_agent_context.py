@@ -81,3 +81,21 @@ async def test_empty_notice_index_waits_once_even_after_resuming():
     with pytest.raises(ToolError, match="暂无可用内容"):
         await resumed.read({"keys": ["campus/1"]}, True)
     resumed.index.wait_for_content.assert_not_awaited()
+
+
+async def test_repair_prioritizes_the_refined_search_after_resuming():
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db=object())))
+    session = Session("user", "default", 0)
+    question = "四级几点停止入场？"
+    turn = ChatTurn(request, session, question, [], False)
+    broad = [{"key": f"campus/{key}", "title": "考试安排"} for key in (1, 2, 3)]
+    exact = {"key": "campus/9893", "title": "四级入场时间"}
+    turn.retrieval.hybrid.search = AsyncMock(side_effect=[broad, [exact, broad[0]]])
+    await turn.retrieval.lookup(["考试"], None, None, None)
+    await turn.retrieval.lookup(["四级入场"], None, None, None)
+    checkpoint = Checkpoint(session.user_id, session.conversation_id, 0, question, False, [])
+    turn.save_state(checkpoint)
+    hits = checkpoint.metadata["hits"]
+    checkpoint.metadata["hits"] = dict(sorted(hits.items()))
+    resumed = ChatTurn(request, session, question, [], False, checkpoint)
+    assert resumed.retrieval.repair_keys()[0] == exact["key"]

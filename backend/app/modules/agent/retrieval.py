@@ -21,6 +21,12 @@ ATTACHMENT_RULE = (
 )
 
 
+class CitationError(ModelError):
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
 @dataclass(frozen=True)
 class _Scope:
     term: TermScope | None
@@ -124,6 +130,23 @@ class Retrieval:
             self.selected[key] = Evidence(item, len(self.selected) + 1, snippet)
         return self.selected[key]
 
+    def repair_keys(self, candidates: tuple[str, ...] = ()) -> tuple[str, ...]:
+        refs = self.harness.data["references"]
+        if self.harness.reference:
+            refs = [self.harness.reference]
+            candidates = (self.harness.reference["key"],)
+        ordered = candidates or tuple(dict.fromkeys([*self.hits, *(ref["key"] for ref in refs)]))
+        return tuple(
+            key
+            for key in ordered
+            if key not in self.opened
+            and (
+                not self.scope.strict
+                or key not in self.hits
+                or self.scope.matches(self.hits[key]["title"])
+            )
+        )[: min(3, 5 - len(self.opened))]
+
     async def lookup(self, terms: list[str], source: str | None, start: str | None, end: str | None):
         weekly = self.harness.weekly_exam
         if weekly and weekly.label not in terms:
@@ -144,7 +167,8 @@ class Retrieval:
             results.sort(
                 key=lambda hit: not ("考试" in hit["title"] and weekly.label in normalize(hit["title"]))
             )
-        self.hits.update((hit["key"], hit) for hit in results)
+        recent = {hit["key"]: hit for hit in results}
+        self.hits = {**recent, **{key: hit for key, hit in self.hits.items() if key not in recent}}
         return results
 
     async def read(self, keys: list[str]):
@@ -232,25 +256,25 @@ class Retrieval:
                 missing.append("待核对的考试通知：" + "、".join(unread) + "，每次最多读3篇。")
         return missing
 
-    def period_gap(self, answer: str = ""):
+    def period_candidates(self) -> tuple[str, ...]:
         scope = self.harness.scope
         if not scope or not scope.strict or not self.selected:
-            return None
-        relevant = [
-            hit
+            return ()
+        return tuple(
+            hit["key"]
             for hit in self.hits.values()
             if ((term := semester_label(hit["title"])) and term.number and scope.matches(hit["title"]))
-        ]
-        if not relevant:
-            return None
-        keys = {hit["key"] for hit in relevant}
-        numbers = citation_numbers(answer)
+        )
+
+    def period_evidence(self, keys: tuple[str, ...]) -> list[Evidence]:
+        scope = self.harness.scope
+        assert scope is not None
+        evidence = []
         for item in self.selected.values():
             article = item.article
             body_term = semester_label(article["text"])
             if (
                 article["key"] in self.opened
-                and (not answer or item.number in numbers)
                 and scope.matches(article["title"])
                 and (
                     article["key"] in keys
@@ -259,21 +283,28 @@ class Retrieval:
                     and scope.matches(article["text"])
                 )
             ):
-                return None
-        return f"请核对并引用{scope.name}的具体通知。可读候选：" + "、".join(
-            hit["key"] for hit in relevant[:3]
-        )
+                evidence.append(item)
+        return evidence
+
+    def period_gap(self, answer: str = ""):
+        keys = self.period_candidates()
+        if not keys:
+            return None
+        numbers = citation_numbers(answer)
+        if any(not answer or item.number in numbers for item in self.period_evidence(keys)):
+            return None
+        return "请核对并引用当期的具体通知。可读候选：" + "、".join(keys[:3])
 
     async def citations(self, answer: str, *, require: bool):
         numbers = citation_numbers(answer)
         indexed = {item.number: item for item in self.selected.values()}
         if require and not numbers or numbers - indexed.keys():
-            raise ModelError("回答引用无效")
+            raise CitationError("invalid-citation", "回答引用无效")
         result = []
         for number in sorted(numbers):
             item = indexed[number]
             key, version = item.article["key"], item.article["version"]
             if version and not await self.index.current(key, version):
-                raise ModelError("引用来源已更新")
+                raise CitationError("stale-citation", "引用来源已更新")
             result.append(item.citation(answer, self.harness.question))
         return result

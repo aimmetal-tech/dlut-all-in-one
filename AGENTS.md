@@ -76,6 +76,8 @@ Python Worker 调度后台同步八个公开栏目。PostgreSQL 保存通知、�
 
 ## 智能助手
 
+网页分流、证据补查、模型重试、重排和原生引用见 [Agent 可靠性与网页分流实施计划](docs/AGENT-ROUTING-IMPLEMENTATION-PLAN.md)。ReAct 在正文交付前可用剩余轮次补读候选或补齐引用，补读阶段仅允许读取指定候选。澄清使用明确意图字段，句尾标点不参与证据校验。
+
 网页在线问答可选接入 [CozeLoop](README.md#cozeloop-在线问答追踪)。仅显式启用并配置空间 ID 和独立访问令牌后按整轮抽样，结束时异步批量上报。所有 Span 携带 `project`、`environment` 和 `channel`，按项目、环境、账号、渠道和会话分组，清空后换组。默认只采集结构化模型用量、耗时、工具状态、公开通知编号、检索分数与交付结果，不记录问答、提示词、原始工具数据、身份资料、凭据或向量；仅显式设置 `COZELOOP_CAPTURE_CONTENT=true` 时额外采集在线问答的 `input`/`output`（问答正文、提示词、工具入参/出参及检索词），且仍强制过滤密钥、Cookie 与浮点向量数组。后台、回放和评测不接入，`pnpm test --backend tests/test_agent_trace.py` 通过本机模拟端点检查实际载荷。
 
 

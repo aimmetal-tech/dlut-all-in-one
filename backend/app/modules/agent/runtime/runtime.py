@@ -25,10 +25,17 @@ Event = dict[str, Any]
 
 
 @dataclass(frozen=True)
+class Repair:
+    reason: str
+    instruction: str
+    keys: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class RuntimeHooks:
     before_model_call: Callable[[Checkpoint], Awaitable[None]] | None = None
     after_round: Callable[[Checkpoint], Awaitable[str | None]] | None = None
-    validate_final: Callable[[Checkpoint, str], Awaitable[dict[str, Any] | None]] | None = None
+    validate_final: Callable[[Checkpoint, str, int], Awaitable[Event | Repair]] | None = None
     before_checkpoint: Callable[[Checkpoint], None] | None = None
     before_tool_call: Callable[[str], None] | None = None
 
@@ -88,7 +95,11 @@ class AsyncAgentRuntime:
             if response.action == ApprovalDecision.EDIT:
                 args = response.data.get("arguments")
                 tool = self.executor.registry.get(call.name)
-                if not isinstance(args, dict) or tool is None or validate_arguments(tool.spec.input_schema, args):
+                if (
+                    not isinstance(args, dict)
+                    or tool is None
+                    or validate_arguments(tool.spec.input_schema, args)
+                ):
                     yield {"type": "error", "reason": "invalid", "text": "请提供有效的修改内容。"}
                     return
                 call = ToolCall(call.id, call.name, args)
@@ -184,6 +195,7 @@ class AsyncAgentRuntime:
 
     async def _loop(self, cp: Checkpoint, system: str | None) -> AsyncIterator[Event]:
         prompt = system if system is not None else self.system
+        repair = None
         try:
             while cp.round < self.max_rounds:
                 forced = cp.round == self.max_rounds - 1
@@ -191,9 +203,10 @@ class AsyncAgentRuntime:
                 yield {"type": "status", "text": "正在理解问题…" if cp.round == 1 else "正在整理回答…"}
                 if self.hooks.before_model_call:
                     await self.hooks.before_model_call(cp)
-                blocks = await self.model.complete(
-                    prompt, cp.messages, [] if forced else self.executor.registry.anthropic()
-                )
+                tools = [] if forced else self.executor.registry.anthropic()
+                if repair:
+                    tools = [spec for spec in tools if repair.keys and spec["name"] == "read_notice"]
+                blocks = await self.model.complete(prompt, cp.messages, tools)
                 calls = [
                     ToolCall(b["id"], b["name"], b["input"] or {})
                     for b in blocks
@@ -203,13 +216,37 @@ class AsyncAgentRuntime:
                     answer = "".join(b["text"] for b in blocks if b["type"] == "text").strip()
                     if not answer:
                         raise ModelError("模型没有完成回答")
-                    async for event in self._deliver(cp, answer):
+                    checked = await self._validate(cp, answer, self.max_rounds - cp.round)
+                    if isinstance(checked, Repair):
+                        repair = checked
+                        cp.messages.extend(
+                            [
+                                {"role": "assistant", "content": [{"type": "text", "text": answer}]},
+                                {
+                                    "role": "user",
+                                    "content": [{"type": "text", "text": repair.instruction}],
+                                },
+                            ]
+                        )
+                        yield {"type": "repair", "reason": repair.reason}
+                        continue
+                    async for event in self._emit(cp, checked):
                         yield event
-                        if event["type"] == "done":
-                            return
-                    continue
+                    return
                 if forced or len(calls) > 8:
                     raise ModelError("工具调用超出预算")
+                if repair:
+                    call = calls[0]
+                    keys = call.arguments.get("keys")
+                    if (
+                        len(calls) != 1
+                        or call.name != "read_notice"
+                        or not isinstance(keys, list)
+                        or not keys
+                        or any(key not in repair.keys for key in keys)
+                    ):
+                        raise ModelError("补查工具调用超出范围")
+                    repair = replace(repair, keys=())
                 # Text emitted before tool calls is an unverified preamble and is not delivered.
                 assistant = [b for b in blocks if b["type"] == "tool_use"]
                 pending = Pending(assistant, calls, 0, [], None)  # type: ignore[arg-type]
@@ -247,17 +284,24 @@ class AsyncAgentRuntime:
             yield {"type": "error", "reason": "model", "cause": exc}
 
     async def _deliver(self, cp: Checkpoint, answer: str):
-        detail = {}
+        detail = await self._validate(cp, answer, 0)
+        assert not isinstance(detail, Repair)
+        async for event in self._emit(cp, detail):
+            yield event
+
+    async def _validate(self, cp: Checkpoint, answer: str, remaining: int) -> Event | Repair:
         if self.hooks.validate_final:
-            checked = await self.hooks.validate_final(cp, answer)
-            if checked is None:
-                return
-            detail = checked
-            answer = detail.get("answer", answer)
-        yield {"type": "delta", "text": answer}
+            return await self.hooks.validate_final(cp, answer, remaining)
+        return {"answer": answer}
+
+    async def _emit(self, cp: Checkpoint, detail: Event):
+        yield {"type": "delta", "text": detail["answer"]}
         yield {
-            **detail, "type": "done", "answer": answer, "steps": cp.steps,
-            "question": cp.question, "retry": cp.retry,
+            **detail,
+            "type": "done",
+            "steps": cp.steps,
+            "question": cp.question,
+            "retry": cp.retry,
         }
 
     async def _observations(self, cp: Checkpoint, pending: Pending):
@@ -270,7 +314,11 @@ class AsyncAgentRuntime:
         if self.hooks.before_tool_call:
             self.hooks.before_tool_call(call.name)
         tool = self.executor.registry.get(call.name)
-        if tool is None or tool.spec.risk_level == "write" or call.name in {"manage_follow", "read_notice"}:
+        if (
+            tool is None
+            or tool.spec.risk_level == "write"
+            or call.name in {"manage_follow", "read_notice"}
+        ):
             self.memo.clear()
             return await self.executor.execute(call, session, only=only)
         key = (call.name, json.dumps([call.arguments, only], sort_keys=True, ensure_ascii=False))
