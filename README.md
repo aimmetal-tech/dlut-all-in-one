@@ -44,18 +44,22 @@ FastAPI 和 Worker 均使用 Python。Node.js 用于 Next.js、前端单测和�
 | --- | --- |
 | `LLM_API_KEY`、`LLM_BASE_URL` | 同时配置后启用智能助手。模型服务需兼容 Anthropic Messages API |
 | `LLM_MODEL` | 对话模型名称，默认使用 `deepseek-flash` |
-| `LLM_ROUTER_MODEL` | 可选的远端语义分类模型。启用后公开问答走 RAG，个人、任务和混合请求走 ReAct |
+| `LLM_ROUTER_MODEL` | 远端语义分类模型，留空时复用 `LLM_MODEL`。网页默认由 Router 将公开问答分给 RAG，将个人、任务和混合请求分给 ReAct |
 | `LLM_ROUTER_LOCAL_DIR` | 可选的本地语义分类器目录，需安装 `uv sync --project backend --frozen --extra intent-local`。包含 `encoder.onnx`、`tokenizer.json`、`linear.npz` |
-| `NOTICE_RERANK` | 设为 `true` 时在线 RAG 使用独立硅基流动重排，复用 `EMBEDDING_API_KEY` |
+| `NOTICE_MODEL_PROVIDER` | `ollama`（默认）使用本地千问嵌入与重排，`siliconflow` 使用原云端 BGE-M3 嵌入与 BGE 重排 |
+| `NOTICE_RERANK` | 网页 RAG 默认调用当前后端重排。设为 `false` 时使用融合顺序 |
 | `LLM_NATIVE_CITATIONS` | 使用已通过文档引用验收的 Messages 端点时可设为 `true`，为网页新回答启用结构化引用 |
-| `EMBEDDING_API_KEY` | 硅基流动的独立密钥，用于 BGE-M3 语义检索。未配置时仍可使用关键词检索 |
+| `OLLAMA_BASE_URL` | 宿主机 Ollama 的地址，省略时为 `http://127.0.0.1:11434`。通知嵌入使用 `qwen3-embedding:0.6b`，留空或服务暂不可用时保留关键词检索 |
+| `EMBEDDING_API_KEY` | 切到 `siliconflow` 时，向量和重排共用独立的硅基流动密钥 |
 | `COZELOOP_TRACING`、`COZELOOP_WORKSPACE_ID`、`COZELOOP_API_TOKEN` | [在线问答追踪](#cozeloop-在线问答追踪)默认关闭。开启需设为 `true` 并填写数字空间 ID 和独立访问令牌 |
 | `COZELOOP_CAPTURE_CONTENT` | 默认 `false`（仅报结构化元数据）；设为 `true` 时在 网页在线问答中额外上报 `input`/提示词/回答正文与工具入参出参（仍过滤密钥、Cookie 与浮点向量） |
 | `COZELOOP_PROJECT`、`COZELOOP_ENVIRONMENT` | 追踪的项目和环境标签，默认项目 `dlut-devzone-aio`，本地默认 `development`，生产镜像默认 `production` |
 | `COZELOOP_API_BASE_URL` | 默认使用扣子罗盘 API 根地址 `https://api.coze.cn` |
 | `COZELOOP_TRACING_SAMPLING_RATE` | 按整次问答抽样，默认 `1` 全量，`0.1` 约为 10%，`0` 不采集 |
 
-服务每 5 分钟检查公开栏目，优先分析新通知。配置独立向量密钥后，pgvector 按当前版本检索。没有可用向量时仍能查关键词。
+在宿主机启动 `ollama serve` 后，执行 `ollama pull qwen3-embedding:0.6b` 和 `ollama pull qwen3:4b`。在另一终端按正常方式启动工具箱。默认由前一个模型编码，后一个模型给通知候选排序。API 和 Worker 通过本机 HTTP 使用 Ollama，应用镜像只包含调用代码。切换到 `siliconflow` 后使用原来的云端入口。Worker 启动时将旧版向量加入重建队列，新旧模型的向量按版本区分。
+
+服务每 5 分钟检查公开栏目，优先分析新通知。pgvector 按当前通知和嵌入模型版本检索。没有可用向量时仍能查关键词。
 
 站内下载和后台归档遇到校方图形验证码时，自动在本次校方会话中取图、本地识别并提交，错误后换图重试；自动验证未通过时仍保留学校原站入口。归档默认在数据目录下的 `attachments/`，可用 `ATTACHMENT_DIR` 指定独立挂载点。相同内容只存一份，失效原件退出下载与检索。公开规则和安排的 PDF、Word、Excel 在本地提取，符合范围的片段可发给模型服务。名单、成绩和含个人标识的附件只归档。
 

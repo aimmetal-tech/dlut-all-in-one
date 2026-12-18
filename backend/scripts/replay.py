@@ -468,7 +468,7 @@ async def replay(index, model, embedder, mode):
 async def main(command, mode, now=None, warmup=0):
     model, embedder = AnthropicMessagesProvider.from_env(), Embedder.from_env()
     if not model or not embedder:
-        raise SystemExit("请配置对话模型和独立的 EMBEDDING_API_KEY。")
+        raise SystemExit("请配置对话模型及当前嵌入服务。")
     db = Database()
     index = NoticeIndex(db)
     try:

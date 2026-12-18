@@ -14,7 +14,7 @@ from time import time
 from sqlalchemy import text
 
 from app.db.database import Database
-from app.modules.notices.embedding import DIMENSIONS, VERSION
+from app.modules.notices.embedding import DIMENSIONS, LEGACY_VERSION
 from app.modules.notices.feed import SOURCES, notice_path
 from app.modules.notices.index import WECHAT, NoticeIndex
 
@@ -106,7 +106,11 @@ async def _vectors(tx, source):
     vector_type = struct.Struct(f"<{DIMENSIONS}f")
     for row in source.execute("SELECT * FROM chunks"):
         raw = row["vector"]
-        if row["model_digest"] != VERSION or not isinstance(raw, bytes) or len(raw) != vector_type.size:
+        if (
+            row["model_digest"] != LEGACY_VERSION
+            or not isinstance(raw, bytes)
+            or len(raw) != vector_type.size
+        ):
             continue
         values = vector_type.unpack(raw)
         if not all(map(math.isfinite, values)):
@@ -119,7 +123,7 @@ async def _vectors(tx, source):
             AND p.embedding IS NULL RETURNING p.key
         """),
             {
-                "model": VERSION,
+                "model": LEGACY_VERSION,
                 "vector": json.dumps(values, separators=(",", ":")),
                 "key": row["notice_key"],
                 "position": row["chunk_index"],

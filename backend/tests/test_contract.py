@@ -2,7 +2,6 @@ import hashlib
 import json
 import os
 import secrets
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -21,14 +20,14 @@ from app.main import create_app
 from app.modules.affairs_daily.client import MockTransport
 from app.modules.agent.router import ndjson
 from app.modules.agent.routing import Intent
-from app.modules.agent.runtime import MockModel
+from app.modules.agent.runtime import AnthropicMessagesProvider, MockModel
 from app.modules.agent.runtime.model import text as say
 from app.modules.agent.runtime.model import use
 from app.modules.notices.bm25 import Query, terms_for
-from app.modules.notices.embedding import DIMENSIONS, MODEL, VERSION, Embedder
+from app.modules.notices.embedding import DIMENSIONS, LEGACY_VERSION, MODEL, VERSION, Embedder
 from app.modules.notices.index import NoticeIndex
-from app.modules.notices.jobs import Job, drain, enqueue
-from app.modules.notices.vectors import chunks, sync_vectors, write_passages
+from app.modules.notices.jobs import Job, drain
+from app.modules.notices.vectors import chunks, enqueue_stale_vectors, sync_vectors, write_passages
 from app.modules.proactive.delivery import Proactive
 from app.modules.proactive.facts import EXTRACTOR
 from app.modules.proactive.follow import manage_follow
@@ -425,9 +424,10 @@ def test_stream_through_fastapi(web, database, monkeypatch):
 
         def do_POST(self):
             assert self.path == "/v1/messages"
-            self.rfile.read(int(self.headers["content-length"]))
+            request = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            assert request["tool_choice"] == {"type": "tool", "name": "classify_intent"}
             payload = json.dumps(
-                {"content": [{"type": "text", "text": "你好！"}], "stop_reason": "end_turn"}
+                {"content": [use("route", "classify_intent", intent=Intent.DIRECT)], "stop_reason": "tool_use"}
             ).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -440,6 +440,7 @@ def test_stream_through_fastapi(web, database, monkeypatch):
         thread.start()
         monkeypatch.setenv("LLM_API_KEY", "fixture")
         monkeypatch.setenv("LLM_BASE_URL", f"http://127.0.0.1:{mock.server_port}")
+        monkeypatch.delenv("LLM_ROUTER_MODEL", raising=False)
         try:
             with TestClient(
                 create_app(database),
@@ -484,16 +485,14 @@ async def test_native_search_and_vector_queue(web, database):
     calls = []
 
     def embed(request):
+        assert request.url.path == "/api/embed" and "Authorization" not in request.headers
         values = json.loads(request.content)["input"]
         calls.extend(values)
         return httpx.Response(200, json={
-            "model": MODEL, "data": [
-                {"index": i, "embedding": [2] + [0] * (DIMENSIONS - 1)}
-                for i in reversed(range(len(values)))
-            ],
+            "model": MODEL, "embeddings": [[2] + [0] * (DIMENSIONS - 1) for _ in values],
         })
 
-    client = Embedder("mock-vector-key", httpx.MockTransport(embed))
+    client = Embedder("http://localhost:11434", httpx.MockTransport(embed))
 
     async def encode(job: Job):
         await sync_vectors(db, client, job)
@@ -513,11 +512,16 @@ async def test_native_search_and_vector_queue(web, database):
             await write_passages(tx, key, version, "body", chunks({
                 "key": key, "source": "campus", "title": title, "text": body, "attachments": [],
             }))
-            await enqueue(tx, "vectors", key, version, 10)
+            await tx.execute(
+                text("UPDATE passages SET model=:model,embedding=CAST(:unit AS vector) WHERE key=:key"),
+                {"model": LEGACY_VERSION, "unit": json.dumps([0, 1] + [0] * (DIMENSIONS - 2)), "key": key},
+            )
         hits = await index.search(Query(["CSP"], source="campus"))
         assert [(hit["key"], hit["ranks"]) for hit in hits] == [(key, {"relevance": 1, "latest": 1})]
         assert (await index.list_recent(source="campus", start="2026-12-17"))[0]["key"] == key
         assert await index.current(key, version)
+        await enqueue_stale_vectors(db, client.version)
+        await enqueue_stale_vectors(db, client.version)
         await drain(db, "vectors", encode, only=(key, version))
         assert calls == ["校区通知 · " + title + "\n" + body]
         async with db.sessions() as tx:
@@ -613,19 +617,24 @@ async def test_public_route_uses_read_only_handoff_and_saves_once(web, database,
                 }],
             }], archive=False)
             await index.save(key, body, [])
-        classifier = SimpleNamespace(classify=AsyncMock(return_value=Intent.PUBLIC))
+        monkeypatch.setenv("LLM_API_KEY", "router-fixture-key")
+        monkeypatch.setenv("LLM_BASE_URL", "https://example.invalid")
+        monkeypatch.setenv("LLM_MODEL", "router-fixture-model")
+        monkeypatch.delenv("LLM_ROUTER_MODEL", raising=False)
+        classify = AsyncMock(return_value=[use("route", "classify_intent", intent=Intent.PUBLIC)])
+        monkeypatch.setattr(AnthropicMessagesProvider, "complete", classify)
         model = MockModel([
             [say("PARTIAL_EVIDENCE\n六级14:30开始入场。[1] 暂未核实自习教室。")],
             [use("read", "read_notice", keys=[second])],
             [say("六级14:30开始入场。[1] 封楼期间C101开放自习。[2]")],
         ])
-        monkeypatch.setattr(web.app.state, "agent_classifier", classifier, raising=False)
         monkeypatch.setattr(web.app.state, "agent_model", model, raising=False)
         endpoint = "/api/v1/agent/conversations/" + str(uuid4())
         question = "六级几点开始入场？同时核对封楼时哪个教室开放自习。"
         response = web.post(endpoint + "/turns", json={"question": question, "revision": 0})
         events = [json.loads(line)["data"] for line in response.iter_lines()]
         assert events[-1]["type"] == "done", response.text
+        assert classify.await_args.kwargs["tool_choice"] == {"type": "tool", "name": "classify_intent"}
         assert {source["href"] for source in events[-1]["sources"]} == {"/notices/" + first, "/notices/" + second}
         assert [event["text"] for event in events if event["type"] == "delta"] == [
             "六级14:30开始入场。[1] 封楼期间C101开放自习。[2]"

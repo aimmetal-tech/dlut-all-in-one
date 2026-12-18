@@ -10,7 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from app.modules.notices.bm25 import Query, Scope, literal, normalize
-from app.modules.notices.embedding import Embedder, EmbeddingError
+from app.modules.notices.embedding import Embedder, EmbeddingError, query_input
 from app.modules.notices.index import NoticeIndex
 
 from .harness import Harness, WeeklyExam
@@ -205,7 +205,7 @@ class HybridSearch:
     async def _encode(self, embedder: Embedder, value: str):
         try:
             async with asyncio.timeout(3):
-                return (await embedder.embed([value]))[0]
+                return (await embedder.embed([query_input(value, embedder.version)]))[0]
         except (TimeoutError, EmbeddingError) as exc:
             return exc
 

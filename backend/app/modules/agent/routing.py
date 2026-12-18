@@ -54,9 +54,12 @@ class RemoteIntentClassifier:
 
     @classmethod
     def from_env(cls):
-        name = os.getenv("LLM_ROUTER_MODEL", "").strip()
-        config = model_config() if name else None
-        return cls(AnthropicMessagesProvider(config[0], config[1], name)) if config else None
+        config = model_config()
+        if config is None:
+            return None
+        key, base, model = config
+        name = os.getenv("LLM_ROUTER_MODEL", "").strip() or model
+        return cls(AnthropicMessagesProvider(key, base, name))
 
     async def classify(self, question, history, *, metrics=None):
         payload = intent_input(question, history)

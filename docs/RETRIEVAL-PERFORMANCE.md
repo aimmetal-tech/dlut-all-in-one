@@ -2,7 +2,7 @@
 
 ## 本机 PostgreSQL 复测
 
-先在本机完成八个公开栏目的通知同步和 BGE-M3 向量构建。样本脚本使用 `DATABASE_URL`，仅导出当前有效通知和文档向量。样本保存在数据目录的 `benchmarks/postgres-v1/python-public.json`，已有文件不会被覆盖。不要提交样本、原件或向量，禁止在生产服务器回放或压测。
+先在本机完成八个公开栏目的通知同步，并为当前嵌入模型构建向量。样本脚本使用 `DATABASE_URL`，仅导出当前有效通知及对应模型的向量。Ollama 快照默认保存在数据目录的 `benchmarks/postgres-v1/python-qwen3-public.json`，硅基流动沿用 `python-public.json`。已有文件不会被覆盖。不要提交样本、原件或向量，禁止在生产服务器回放或压测。
 
 ```sh
 node scripts/backend.mjs retrieval snapshot
@@ -18,9 +18,9 @@ node scripts/backend.mjs retrieval benchmark smoke
 | `baseline` | PostgreSQL 关键词检索 |
 | `compare` | 混合检索，使用样本中的文档向量作探针，不衡量真实问题的召回率 |
 | `smoke` | 用第一题和模拟模型检查传统 RAG 是否给出一条有效引用 |
-| `rank` | 使用独立的 `EMBEDDING_API_KEY` 对问题实时编码，输出各证据组排名。排名 0 表示未命中，脚本以非零状态结束 |
+| `rank` | 使用当前嵌入后端对问题实时编码，要求向量快照的模型版本与后端一致。排名 0 表示未命中，脚本以非零状态结束 |
 
-需要真实查询向量时运行 `node scripts/backend.mjs retrieval benchmark rank`。该命令调用硅基流动。评测完整回答见[问答回放](RAG-COMPARISON.md#当前版本回放)。HTTP 接口和镜像验收见[部署说明](DEPLOYMENT.md#本地检查)。
+需要真实查询向量时运行 `node scripts/backend.mjs retrieval benchmark rank`。服务默认使用宿主机 Ollama。评测完整回答见[问答回放](RAG-COMPARISON.md#当前版本回放)。HTTP 接口和镜像验收见[部署说明](DEPLOYMENT.md#本地检查)。
 
 ## 历史测量
 

@@ -216,6 +216,7 @@ async def public_answer(turn, model, reranker=None) -> PublicAnswer:
     )
     groups = []
     rerank_calls, rerank_failed = 0, False
+    retained = 2 if len(questions) > 1 else 0
     for part in questions:
         source, terms, identifiers = rag_query(part)
         branch = Retrieval(search.index, part, search.hybrid.embedder)
@@ -225,16 +226,17 @@ async def public_answer(turn, model, reranker=None) -> PublicAnswer:
         hits = await branch.lookup(terms, source, None, None)
         search.hybrid.error = branch.hybrid.error
         query = part.query(terms, [])
-        if reranker and len(hits) > 1 and not PRIVATE_SEARCH_TEXT.search(query):
+        candidates = hits[retained:]
+        if reranker and len(candidates) > 1 and not PRIVATE_SEARCH_TEXT.search(query):
             rerank_calls += 1
             try:
                 order = await reranker.order(
-                    query, [hit["title"] + "\n" + hit["snippet"] for hit in hits]
+                    query, [hit["title"] + "\n" + hit["snippet"] for hit in candidates]
                 )
             except RerankError:
                 rerank_failed = True
             else:
-                hits = [hits[index] for index in order]
+                hits = [*hits[:retained], *(candidates[index] for index in order)]
         groups.append(hits)
     search.hits = {hit["key"]: hit for row in zip_longest(*groups) for hit in row if hit is not None}
     if len(questions) > 1:

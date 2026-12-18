@@ -12,7 +12,7 @@ from sqlalchemy.exc import DBAPIError
 from app.db.database import Database, database_url
 from app.db.import_sqlite import LegacyImportError, import_legacy, snapshot
 from app.db.migrate import migrate
-from app.modules.notices.embedding import DIMENSIONS, VERSION
+from app.modules.notices.embedding import DIMENSIONS, LEGACY_VERSION
 from app.modules.notices.index import NoticeIndex
 
 FILE = {"id": "file1", "name": "考试通知.pdf"}
@@ -125,7 +125,7 @@ def legacy(tmp_path):
                 KEY,
                 0,
                 CHUNK_HASH,
-                VERSION,
+                LEGACY_VERSION,
                 BODY + "\n考试通知.pdf",
                 struct.pack(f"<{DIMENSIONS}f", *([0.03125] * DIMENSIONS)),
             ),
@@ -158,7 +158,7 @@ async def test_import_preserves_accounts_turns_and_matching_vectors(target, lega
         assert await tx.scalar(text("SELECT revision FROM conversations WHERE id='default'")) == 7
         assert await tx.scalar(text("SELECT to_regclass(current_schema()||'.bindings')")) is None
         assert await tx.scalar(text("SELECT silent FROM notice_versions")) == 1
-        assert await tx.scalar(text("SELECT model FROM passages")) == VERSION
+        assert await tx.scalar(text("SELECT model FROM passages")) == LEGACY_VERSION
         assert await tx.scalar(text("SELECT count(*) FROM jobs WHERE task='vectors'")) == 0
     index = NoticeIndex(target)
     fresh = [{**FILE, "url": "https://jxyxbzzx.dlut.edu.cn/system/_content/download.jsp?wbfileid=file1"}]

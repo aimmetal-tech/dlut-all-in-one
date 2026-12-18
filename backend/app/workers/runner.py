@@ -15,7 +15,7 @@ from app.modules.notices.index import NoticeIndex
 from app.modules.notices.jobs import Job, Task, drain
 from app.modules.notices.server import FeedReader
 from app.modules.notices.sync import NoticeSync
-from app.modules.notices.vectors import sync_vectors
+from app.modules.notices.vectors import enqueue_stale_vectors, sync_vectors
 from app.modules.proactive.delivery import Proactive
 from app.modules.proactive.facts import EXTRACTOR
 
@@ -99,9 +99,12 @@ async def main():
                 except Exception as exc:  # noqa: BLE001 - next recheck can retry
                     logger.error("job_failed task=recheck kind=%s", type(exc).__name__)
 
-        async def queue(name: Task, work):
+        async def queue(name: Task, work, *, vector_version: str | None = None):
             while True:
                 try:
+                    if vector_version is not None:
+                        await enqueue_stale_vectors(database, vector_version)
+                        vector_version = None
                     await drain(database, name, work)
                 except Exception as exc:  # noqa: BLE001 - a queue failure must not block the heartbeat
                     logger.error("job_failed task=%s kind=%s", name, type(exc).__name__)
@@ -121,7 +124,9 @@ async def main():
             if model:
                 group.create_task(events())
             if embedder:
-                group.create_task(queue("vectors", lambda job: encode(embedder, job)))
+                group.create_task(
+                    queue("vectors", lambda job: encode(embedder, job), vector_version=embedder.version)
+                )
     finally:
         await synchronizer.close()
         await feeds.close()

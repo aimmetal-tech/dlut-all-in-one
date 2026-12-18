@@ -7,12 +7,13 @@ from sqlalchemy import text
 from app.db.database import Database
 
 from .bm25 import terms_for
-from .embedding import DIMENSIONS, MODEL, Embedder
+from .embedding import DIMENSIONS, Embedder
 from .feed import source_label
 from .jobs import Job
 
 SIZE, OVERLAP, BATCH = 500, 60, 8
-FORMAT = f"{MODEL}:{DIMENSIONS}:{SIZE}:{OVERLAP}:notice-v1"
+# Keep passage hashes compatible with older archives. The model column versions the vectors.
+FORMAT = f"BAAI/bge-m3:{DIMENSIONS}:{SIZE}:{OVERLAP}:notice-v1"
 
 
 def embedding_input(key: str, source: str, title: str, part: str, location: str, body: str):
@@ -91,6 +92,22 @@ async def write_passages(tx, key: str, version: int, part: str, pieces: list[Pas
                 "terms": terms_for(piece.body),
                 "hash": digest,
             },
+        )
+
+
+async def enqueue_stale_vectors(db: Database, model: str):
+    async with db.transaction() as tx:
+        await tx.execute(
+            text("""
+            INSERT INTO jobs(task,key,version,priority)
+            SELECT 'vectors',n.key,n.version,0 FROM notices n
+            WHERE NOT n.stale AND EXISTS(
+              SELECT 1 FROM passages p WHERE p.key=n.key AND p.version=n.version
+              AND (p.model IS DISTINCT FROM :model OR p.embedding IS NULL)
+            )
+            ON CONFLICT(task,key) DO NOTHING
+            """),
+            {"model": model},
         )
 
 

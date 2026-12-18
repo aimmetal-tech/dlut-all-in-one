@@ -129,18 +129,19 @@ ssh -T -o StrictHostKeyChecking=yes -i <部署私钥路径> -p <SSH端口> deplo
 
 管理员在服务器上单独配置模型。模型密钥只保存在服务器，不写入仓库、Actions Secrets、镜像或发布包。
 
-在 root 的私有目录中准备 `/root/agent.env`，使用 LF 换行，直接填写值，不加引号或 `export`。用对应平台的密钥替换占位符。仅使用关键词检索时删除 `EMBEDDING_API_KEY` 行。
+在 root 的私有目录中准备 `/root/agent.env`，使用 LF 换行，直接填写值，不加引号或 `export`。用对应平台的密钥替换占位符。
 
 ```dotenv
 LLM_API_KEY=<模型密钥>
 LLM_BASE_URL=https://api.deepseek.com/anthropic
 LLM_MODEL=deepseek-flash
-EMBEDDING_API_KEY=<硅基流动国内站独立密钥>
+NOTICE_MODEL_PROVIDER=ollama
+OLLAMA_BASE_URL=http://<容器可访问的宿主机地址>:11434
 ```
 
 前两项必填。服务使用 Anthropic Messages 协议，基础地址可以带或不带末尾的 `/v1`。`LLM_MODEL` 省略时使用 `deepseek-flash`。
 
-通过意图路由验收后，可追加 `LLM_ROUTER_MODEL` 启用配对评测中选定的远端模型，复用 Messages 连接和整轮超时。验证独立重排后，可追加 `NOTICE_RERANK=true` 使用同一硅基流动配置，暂时不可用时沿用融合顺序。
+网页默认运行语义 Router。远端分类复用 `LLM_MODEL`、Messages 连接和整轮超时，可用 `LLM_ROUTER_MODEL` 指定其他分类模型。在线 RAG 使用 Ollama 重排。重排暂时不可用或设置 `NOTICE_RERANK=false` 时沿用融合顺序。
 
 仅在当前 Messages 端点通过文档引用的流式和非流式验收后，追加 `LLM_NATIVE_CITATIONS=true`。DeepSeek 默认模式继续使用文本编号。更改容器上的模型前，按隔离验收流程检查问答和 Worker 的结构化工具调用。
 
@@ -160,7 +161,7 @@ COZELOOP_TRACING_SAMPLING_RATE=1
 
 项目和环境标签均可省略，生产镜像默认上报 `dlut-devzone-aio` 和 `production`。同一镜像部署到预发布环境时应显式填写 `COZELOOP_ENVIRONMENT=staging`。重新发布后用一轮网页问答检查目标空间的 `agent.chat` 和子 Span，按 `project`、`environment` 筛选。采样率接受 0 到 1，省略时全量。停用时移除这组配置并重新发布。追踪失败只记录固定提示，不影响问答和健康检查。
 
-向量检索使用[硅基流动国内站](https://cloud.siliconflow.cn/account/ak)独立的 `EMBEDDING_API_KEY`，不能复用对话密钥。容器需能通过 HTTPS 访问 `api.siliconflow.cn`。应用固定调用 [BAAI/bge-m3](https://docs.siliconflow.cn/docs/api/embeddings-post)，无需部署 Ollama 或开放向量服务端口。不要添加额外的模型地址变量。
+Ollama 在宿主机独立运行，先拉取 `qwen3-embedding:0.6b` 和 `qwen3:4b`。容器内的 `127.0.0.1` 指向容器自身，因此容器部署时用 `OLLAMA_HOST` 绑定容器可达的宿主机私有接口，再把该地址写入 `OLLAMA_BASE_URL`。用 API 或 Worker 容器请求该地址的 `/api/version` 验证连接。开发环境的 API 与 Ollama 都在同一宿主机时，默认使用 `http://127.0.0.1:11434`。使用云端入口时，设置 `NOTICE_MODEL_PROVIDER=siliconflow` 和独立的 `EMBEDDING_API_KEY`，由硅基流动提供 `BAAI/bge-m3` 嵌入及 `BAAI/bge-reranker-v2-m3` 重排。
 
 以 root 执行以下命令，`deploy` 组应仅包含部署账号。
 
@@ -170,7 +171,9 @@ install -o root -g deploy -m 0640 /root/agent.env /etc/dlut-deploy/agent.env
 
 预检拒绝符号链接、非 root 所有、权限不符或包含额外变量的配置。服务器上的部署脚本在创建容器时通过 `--env-file` 传入配置，更新后重新发布才会生效。回滚会恢复旧容器创建时的配置。未安装此文件时仍可发布并使用普通通知检索，登录后提交符合当前会话版本的提问时返回 HTTP 503 和业务码 `160002`。健康检查不调用模型。
 
-后台每 5 分钟检查通知。附件写入独立的 `dlut-devzone-aio-files` 卷，挂载到 `/files`。原站验证受阻时保留下载入口，只有允许检索的公开正文和附件片段进入编码。pgvector 保存 1024 维 BGE-M3 向量。向量服务不可用时保留关键词检索，文件解析异常不阻塞新通知。
+后台每 5 分钟检查通知。附件写入独立的 `dlut-devzone-aio-files` 卷，挂载到 `/files`。原站验证受阻时保留下载入口，只有允许检索的公开正文和附件片段进入编码。pgvector 保存 1024 维向量。Worker 在启动后重新排队旧模型和缺失的向量，本轮查询仅使用匹配模型的向量。向量服务不可用时保留关键词检索，文件解析异常不阻塞新通知。
+
+回退到尚无向量重建检查的旧镜像时，容器回退不会恢复已替换的 BGE-M3 向量。若要在回退时保持云端语义检索，先用本版 Worker 切到 `NOTICE_MODEL_PROVIDER=siliconflow` 并完成旧模型向量重建，再运行旧版。紧急回退时仍可使用关键词检索。
 
 ## 学校会话与旧版升级
 

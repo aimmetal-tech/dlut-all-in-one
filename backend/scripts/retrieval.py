@@ -14,14 +14,20 @@ from app.modules.agent.harness import build_harness
 from app.modules.agent.rag import rag_query
 from app.modules.agent.semantic import THRESHOLD, HybridSearch
 from app.modules.notices.bm25 import Query, normalize
-from app.modules.notices.embedding import VERSION, Embedder
+from app.modules.notices.embedding import (
+    LEGACY_VERSION,
+    VERSION,
+    Embedder,
+    notice_model_provider,
+    query_input,
+)
 from app.modules.notices.index import NoticeIndex
 from app.modules.school.session import data_directory
 
 from .common import SAMPLES, fingerprint, metrics, ms, ranks, report, scratch
 from .replay import answer, timing
 
-SNAPSHOT = data_directory() / "benchmarks" / "postgres-v1" / "python-public.json"
+SNAPSHOT = data_directory() / "benchmarks" / "postgres-v1"
 CLOCK = datetime.fromisoformat("2026-12-14T14:30:00+08:00")
 ALIASES = {
     "考试周": ["期末考试", "考试安排", "校内本科考试"],
@@ -48,12 +54,13 @@ async def save_snapshot(db, path):
             .one()
         )
     data = dict(snapshot)
+    version = LEGACY_VERSION if notice_model_provider() == "siliconflow" else VERSION
     if (
         not data["docs"]
         or not data["parts"]
-        or any(row["model"] != VERSION or not row["embedding"] for row in data["parts"])
+        or any(row["model"] != version or not row["embedding"] for row in data["parts"])
     ):
-        raise SystemExit("请先完成公开通知和 BGE-M3 同步。")
+        raise SystemExit("请先完成公开通知和当前嵌入模型的向量同步。")
     sha = fingerprint(data)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as output:
@@ -63,10 +70,9 @@ async def save_snapshot(db, path):
 
 
 class Probe:
-    version = VERSION
-
-    def __init__(self, embedding):
+    def __init__(self, embedding, version):
         self.vector = array("f", json.loads(embedding))
+        self.version = version
 
     async def embed(self, _):
         return [self.vector]
@@ -84,7 +90,9 @@ async def benchmark(path, mode):
         raise SystemExit("公开快照校验失败。")
     embedder = Embedder.from_env() if mode == "rank" else None
     if mode == "rank" and not embedder:
-        raise SystemExit("rank 需要独立向量密钥。")
+        raise SystemExit("rank 需要可用的嵌入服务。")
+    if embedder and any(part["model"] != embedder.version for part in data["parts"]):
+        raise SystemExit("快照的向量模型与当前嵌入模型不同，请导出新快照。")
     campus = [
         sample for sample in SAMPLES["answers"] if not sample.get("parent") and not sample.get("absent")
     ]
@@ -116,11 +124,8 @@ async def benchmark(path, mode):
             question = sample["question"]
             harness = build_harness(question, [], calendar, CLOCK)
             source, terms_, groups = rag_query(harness)
-            client = (
-                None
-                if mode == "baseline"
-                else embedder or Probe(data["parts"][i % len(data["parts"])]["embedding"])
-            )
+            part = data["parts"][i % len(data["parts"])]
+            client = None if mode == "baseline" else embedder or Probe(part["embedding"], part["model"])
             started = perf_counter()
             hits = await HybridSearch(index, harness, client, groups).search(
                 Query(terms_, source=source, scope=harness.scope), []
@@ -252,13 +257,13 @@ async def evaluate_notices(index):
 async def evaluate_semantic(index):
     client = Embedder.from_env()
     if not client:
-        raise SystemExit("请配置独立的 EMBEDDING_API_KEY。")
+        raise SystemExit("请配置并启动当前嵌入服务。")
     now = datetime.fromisoformat("2026-12-13T12:00:00+08:00")
     calendar, latencies = academic_calendar(now), []
     positive, negative = [], []
     for question, *targets in SAMPLES["calibration"]:
         harness = build_harness(question, [], calendar, now)
-        vector = (await client.embed([harness.query([question], [])]))[0]
+        vector = (await client.embed([query_input(harness.query([question], []), client.version)]))[0]
         async with index.db.sessions() as tx:
             score = await tx.scalar(
                 text("""
@@ -373,6 +378,9 @@ if __name__ == "__main__":
     parser.add_argument(
         "mode", choices=("baseline", "compare", "rank", "smoke"), nargs="?", default="compare"
     )
-    parser.add_argument("--snapshot", type=Path, default=SNAPSHOT)
+    name = (
+        "python-public.json" if notice_model_provider() == "siliconflow" else "python-qwen3-public.json"
+    )
+    parser.add_argument("--snapshot", type=Path, default=SNAPSHOT / name)
     args = parser.parse_args()
     raise SystemExit(0 if asyncio.run(main(args.command, args.mode, args.snapshot)) else 1)
