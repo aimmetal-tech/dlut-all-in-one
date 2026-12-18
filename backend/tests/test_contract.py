@@ -564,6 +564,19 @@ async def test_native_search_and_vector_queue(web, database):
         assert not model.calls[5]["tools"]
         assert len(data(web.get(endpoint))["turns"]) == 1
 
+        model = MockModel([
+            [use("candidate", "search_notices", terms=["CSP"])],
+            [say("NO_EVIDENCE")],
+        ])
+        web.app.state.agent_model = model
+        response = web.post(
+            "/api/v1/agent/conversations/" + str(uuid4()) + "/turns",
+            json={"question": "本学期的 CSP 有校外补报名通道吗？", "revision": 0},
+        )
+        events = [json.loads(line)["data"] for line in response.iter_lines()]
+        assert events[-1]["type"] == "done" and events[-1]["sources"] == []
+        assert len(model.calls) == 2
+
         web.app.state.agent_model = MockModel([[say("CLARIFY:topic")]])
         response = web.post(
             "/api/v1/agent/conversations/" + str(uuid4()) + "/turns",

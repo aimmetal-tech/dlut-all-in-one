@@ -581,6 +581,7 @@ class ChatTurn:
         await self.guard(checkpoint)
         warning = ""
         selected = self.retrieval.selected
+        abstained = answer.strip() == "NO_EVIDENCE"
         anchors, numbers, invalid = [], None, False
         if self.native and blocks is not None:
             numbers, anchors, invalid = native_anchors(answer, blocks, documents)
@@ -603,7 +604,7 @@ class ChatTurn:
         notice_answer = not (self.direct_list or self.managed or attendance)
         public = self.public or bool(self.harness.data["topic"] or self.harness.reference)
         missing = notice_answer and public and not selected
-        if missing and remaining > 1 and (keys := self.retrieval.repair_keys()):
+        if missing and not abstained and remaining > 1 and (keys := self.retrieval.repair_keys()):
             return Repair(
                 "unread-evidence",
                 "先用 read_notice 核对以下候选，再根据原文作答并引用：" + "、".join(keys),
